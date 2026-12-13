@@ -27,7 +27,9 @@ elements:
     # initiative: kyc-uplift   # optional, on any element, relationship or open question: the initiative it belongs to;
     # initiatives: [kyc-uplift, cloud-move]  # or several. Untagged items are shared enterprise content, in every
                            # initiative's scope. `--initiative <id>` on check, render, publish and handoff keeps the
-                           # shared items plus those tagged with <id>.
+                           # shared items plus those tagged with <id>. `promote` makes delivered `new` and
+                           # `enhanced` elements baseline (drops gap, gap_note and these tags; a target_maturity
+                           # becomes the baseline_maturity) and removes `eliminated` ones with their relationships.
   # An Objective keeps `type: Objective` here; which ArchiMate element it maps to is the organisation's
   # decision, recorded once in the rule pack's Objective entry (E07: `archimate`, `note` and its
   # verification), not per model.
@@ -66,6 +68,11 @@ open_questions:
 #     type: Work Package
 #     name: KYC platform
 #     source: "Migration Plan, Work Packages, WP1"
+#     cost_estimate: "GBP 1.2m"  # optional, as are the two below: a number or text such as 450k; rolled up by
+#                          # Plateau and initiative in views/business-case.md (also read from `attributes`)
+#     benefit_summary: Cuts manual identity checks by 80%  # optional text; on a Goal too
+#     readiness: conditional # optional text: ready | conditional (or at risk) | not ready (or blocked), or your own
+#                          # words; `gate-check --gate ef` fails a Work Package marked not ready
 #   - id: dlv-kyc-service-live
 #     type: Deliverable
 #     name: KYC service in production
@@ -94,5 +101,15 @@ open_questions:
 # initiatives:
 #   - id: kyc-uplift         # kebab-case, unique
 #     name: KYC uplift
-#     status: active         # active | proposed | completed
+#     status: active         # active | proposed | completed; `promote --initiative <id>` sets completed
 #     owner: Head of Onboarding
+#     business_case: {investment: "GBP 1.5m", benefits: [Fewer manual checks], risks: [Vendor lock-in]}  # optional
+#
+# business_case:             # optional, for the whole repository: views/business-case.md, the executive pack's
+#   strategic_intent: Make onboarding digital and verify every customer once.   # business case section and the
+#   sponsor: Chief Operating Officer                                            # `gate-check --gate a` item
+#   currency: GBP            # shown with the rolled-up cost estimates
+#   outcomes: [Onboarding in one day]    # lists of text
+#   risks: [Core banking vendor capacity]
+#   investment: "GBP 3m"     # number or text; `benefits` a number, text or a list of text; `summary` and
+#                            # `readiness` text. Other keys are kept and ignored.

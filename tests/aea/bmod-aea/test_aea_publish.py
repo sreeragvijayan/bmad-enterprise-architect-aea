@@ -149,7 +149,7 @@ class PublishPackTest(PublishTestCase):
     def test_executive_pack_sections_follow_the_phases_reached(self):
         result = self.publish(model=governed_model())
         sections = result["packs"]["executive"]["sections"]
-        self.assertEqual(sections, ["Executive summary", "Open decisions by owner", "Motivation and principles", "Capability heat map", "Value streams",
+        self.assertEqual(sections, ["Executive summary", "Open decisions by owner", "ARB gate readiness summary", "Baseline and target operating model", "Motivation and principles", "Capability heat map", "Value streams",
                                     "Organization, services and processes", "Applications and integration", "Deployment and trust zones",
                                     "Migration roadmap and plateaus", "Governance, waivers and change register", "Appendix: assumptions", "Appendix: rule-check findings"])
         text = docx_text(self.repo / "publish" / "Architecture-Definition-and-Roadmap.docx")

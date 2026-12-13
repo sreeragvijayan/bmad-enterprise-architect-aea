@@ -372,7 +372,12 @@ def write_docx(doc: Doc, path: Path, pictures: dict[str, Path | None], svg_files
                 paragraph.add_run().add_picture(str(picture), width=Inches(width))
                 embedded += 1
             else:
-                add_runs(document.add_paragraph(), f"Diagram not embedded: no SVG rasterizer was available. Open `{svg_files.get(d.slug, d.slug + '.svg')}` in a browser.", size=9.5, color=MUTED, italic=True)
+                svg = svg_files.get(d.slug, d.slug + ".svg")
+                try:
+                    svg = Path(os.path.relpath(svg, path.parent)).as_posix()
+                except ValueError:  # another drive on Windows: keep the path as written
+                    pass
+                add_runs(document.add_paragraph(), f"Diagram not embedded: no SVG rasterizer was available. Open `{svg}` in a browser.", size=9.5, color=MUTED, italic=True)
             caption = document.add_paragraph()
             caption.alignment = WD_ALIGN_PARAGRAPH.CENTER
             add_runs(caption, f"Figure {figure}: {d.title} ({d.phase}). ", size=9, color=NAVY, bold=True)
@@ -758,6 +763,91 @@ PHASE_NAMES = {"preliminary": "the Preliminary Phase", "a": "Phase A (Architectu
                "c": "Phase C (Information Systems Architectures)", "d": "Phase D (Technology Architecture)", "ef": "Phases E and F (Opportunities, Solutions and Migration Planning)"}
 
 
+def operating_model_section(doc: Doc, r: Reader):
+    """Baseline against target operating model across the five dimensions, when any architecture element is assessed:
+    a summary table, then each dimension's changed elements (new, enhanced, retired). Read from the model alone."""
+    core = r.core
+    if not hasattr(core, "operating_model") or not core.has_assessed_gaps(r.model, r.pack):
+        return
+    dimensions = core.operating_model(r.model, r.pack)
+    doc.pagebreak()
+    doc.h(1, "Baseline and target operating model")
+    doc.p("How the operating model changes from baseline to target, read from each element's `gap`: the baseline holds unchanged, enhanced and "
+          "eliminated elements, the target unchanged, enhanced and new ones; elements with no `gap` are in both, not assessed. "
+          "Maturity, trust zones and ownership come from the model's attributes and `owns` links; nothing is inferred.")
+    doc.table(["Dimension", "Baseline", "Target", "New", "Enhanced", "Retired", "Unchanged", "Not assessed"],
+              [[d["title"], *(str(d["counts"][k]) for k in ("baseline", "target", "new", "enhanced", "eliminated", "unchanged", "not assessed"))] for d in dimensions])
+    for i, d in enumerate(dimensions, 1):
+        changed = [row for row in d["rows"] if row["change"] in ("new", "enhanced", "eliminated")]
+        if not changed:
+            continue
+        doc.h(2, f"{i}. {d['title']}")
+        doc.table(["Element", "Type", "Baseline", "Target", "Change", "Detail"],
+                  [[r.ref(row["id"]), row["type"], row["baseline"], row["target"], "retired" if row["change"] == "eliminated" else row["change"], row["detail"]] for row in changed])
+        if "trust_zones" in d and (d["trust_zones"]["baseline"] or d["trust_zones"]["target"]):
+            doc.p(f"Trust zones: baseline {', '.join(d['trust_zones']['baseline']) or 'none'}; target {', '.join(d['trust_zones']['target']) or 'none'}.")
+
+
+GATE_STATUS_TEXT = {"pass": "ready", "warn": "ready with warnings", "fail": "**not ready**", "not-started": "not started"}
+
+
+def gate_readiness_section(doc: Doc, gates: dict | None, only: tuple | None = None, heading: str = "ARB gate readiness summary"):
+    """The `gate-check` result: one row per TOGAF® ADM governance gate, then every item that warns or fails."""
+    if not gates:
+        return
+    chosen = [g for g in gates["gates"] if only is None or g["gate"] in only]
+    if not chosen or (only and not any(g["items"] for g in chosen)):
+        return
+    doc.h(1, heading)
+    doc.p("Readiness of the model for the architecture review board at each TOGAF® ADM governance gate, item by item: pass, warn or fail. "
+          "A gate fails when any of its items fails; `aea_model.py gate-check` gives the same checklist with every passing item.")
+    doc.table(["Gate", "Phases", "Readiness", "Pass", "Warn", "Fail"],
+              [[f"{g['title']} (`{g['gate']}`)" + (" (current)" if g.get("current") else ""), g["phases"], GATE_STATUS_TEXT.get(g["status"], g["status"]),
+                str(g["counts"]["pass"]), str(g["counts"]["warn"]), str(g["counts"]["fail"])] for g in chosen])
+    open_items = [[g["title"], i["title"], i["status"], i["detail"]] for g in chosen for i in g["items"] if i["status"] != "pass"]
+    doc.table(["Gate", "Check", "Status", "Detail"], open_items, "Every item of every gate reached passes.")
+
+
+def business_case_section(doc: Doc, r: Reader):
+    """Strategic intent and outcomes, investment by plateau and initiative, and readiness and risks, when the model or
+    manifest.yaml carries business case metadata."""
+    core = r.core
+    if not hasattr(core, "has_business_case") or not core.has_business_case(r.model):
+        return
+    bc = core.business_case(r.model, r.pack)
+    cur = bc["currency"]
+    total = lambda x: (core.money(x["total"], cur) + (f" (+{x['not_priced']} not priced)" if x["not_priced"] else "")) if x["total"] is not None else ("not priced" if x["work_packages"] else "")
+    doc.pagebreak()
+    doc.h(1, "Business case and value realization")
+    doc.p("Why the change is worth making and what it costs: the strategic intent and outcomes recorded in manifest.yaml, the investment the work "
+          "packages carry rolled up by plateau and initiative, and what stands in the way of realizing the value.")
+    for title, case in [("Enterprise", bc["enterprise"])] + [(f"Initiative `{iid}`", c) for iid, c in bc["initiative_cases"].items()]:
+        rows = [[label, core.case_text(case[key])] for key, label in (("strategic_intent", "Strategic intent"), ("summary", "Summary"), ("sponsor", "Sponsor"),
+                ("investment", "Investment stated"), ("benefits", "Benefits stated"), ("readiness", "Readiness")) if case.get(key) not in (None, "", [])]
+        rows += [["Outcome", o] for o in case.get("outcomes") or []]
+        if rows:
+            doc.h(2, f"Strategic intent: {title}")
+            doc.table(["Item", "Detail"], rows)
+    if bc["plateaus"]:
+        doc.h(2, "Investment by plateau")
+        doc.table(["Plateau", "Work packages", "Investment", "Not ready", "At risk"],
+                  [[r.ref(p["id"]) if p["id"] else p["name"], str(len(p["work_packages"])), total(p), str(p["not_ready"]), str(p["at_risk"])] for p in bc["plateaus"]]
+                  + [["**Total**", str(len(bc["work_packages"])), total(bc["total"]), str(bc["total"]["not_ready"]), str(bc["total"]["at_risk"])]])
+    if any(i["id"] for i in bc["initiatives"]):
+        doc.h(2, "Investment by initiative")
+        doc.table(["Initiative", "Status", "Work packages", "Investment (work packages)", "Investment stated", "Benefits stated"],
+                  [[f"{i['name']} (`{i['id']}`)" if i["id"] else i["name"], i["status"] or "", str(len(i["work_packages"])), total(i),
+                    core.case_text(i["investment"]) if i["investment"] is not None else "", core.case_text(i["benefits"]) if i["benefits"] is not None else ""] for i in bc["initiatives"]])
+    valued = [g for g in bc["goals"] if g["benefit"] or g["readiness"]]
+    if valued:
+        doc.h(2, "Benefits by goal")
+        doc.table(["Goal or outcome", "Benefit", "Readiness", "Work packages"], [[r.ref(g["id"]), g["benefit"] or "", g["readiness"] or "", r.refs(g["work_packages"])] for g in valued])
+    doc.h(2, "Readiness and risks")
+    doc.bullets([f"Risk ({x['source']}): {x['text']}" for x in bc["risks"]] + bc["concerns"])
+    if not bc["risks"] and not bc["concerns"]:
+        doc.note("No risk or readiness concern is recorded.")
+
+
 def executive_pack(r: Reader, by_slug: dict, check: dict, meta: list[tuple[str, str]]) -> Doc:
     doc = Doc("Architecture Definition and Roadmap", "Executive and architecture review board pack", meta, EXECUTIVE_FILE)
     el, core, pack, model = r.el, r.core, r.pack, r.model
@@ -794,6 +884,9 @@ def executive_pack(r: Reader, by_slug: dict, check: dict, meta: list[tuple[str, 
     doc.table(["Measure", "Value"], [[k, str(v)] for k, v in kpis if v not in (0, "0")])
 
     decisions_section(doc, r, questions)
+    gate_readiness_section(doc, check.get("gates"))
+    business_case_section(doc, r)
+    operating_model_section(doc, r)
 
     # Preliminary and Phase A
     motivation = r.in_layer("motivation")
@@ -945,7 +1038,7 @@ def register_rows(r: Reader, ids) -> list[list[str]]:
 # ---------------------------------------------------------------- governance and change log
 
 
-def governance_pack(r: Reader, by_slug: dict, drift: dict | None, meta: list[tuple[str, str]]) -> Doc:
+def governance_pack(r: Reader, by_slug: dict, drift: dict | None, meta: list[tuple[str, str]], gates: dict | None = None) -> Doc:
     doc = Doc("Governance and Change Log", "Phase G implementation governance and Phase H change management", meta, GOVERNANCE_FILE)
     el, core, model, pack = r.el, r.core, r.model, r.pack
     ids = sorted(r.records, key=lambda e: record_key(r, e))
@@ -970,6 +1063,7 @@ def governance_pack(r: Reader, by_slug: dict, drift: dict | None, meta: list[tup
     for e in ids:
         counts[(r.records[e].origin, r.records[e].kind)] += 1
     doc.table(["Origin", "Kind", "Records"], [[o, k, str(n)] for (o, k), n in sorted(counts.items())], "No Phase G or Phase H record is in the model yet.")
+    gate_readiness_section(doc, gates, only=("gh",), heading="Gate readiness: implementation governance and change")
 
     def section(title: str, kinds: tuple, intro: str):
         chosen = of_kind(*kinds)
@@ -1213,9 +1307,35 @@ def scope_manifest(r: Reader, scope: Scope) -> str:
 # ---------------------------------------------------------------- writing
 
 
+PROJECT_MARKERS = (".git", "_bmad", "pyproject.toml", "package.json")
+
+
+def display_path(path, cwd: Path | None = None, home: Path | None = None) -> str:
+    """A path for a document cover that does not expose the local drive or user folder when a relative form can be derived:
+    as given when relative; else relative to the working folder; else `<project>/<path>` under the nearest folder holding
+    a project marker (.git, _bmad, pyproject.toml, package.json); else `~/<path>` under the home folder; else as given."""
+    raw = Path(path)
+    if not raw.is_absolute():
+        return raw.as_posix()
+    resolved = raw.resolve()
+    cwd = (cwd or Path.cwd()).resolve()
+    try:
+        relative = resolved.relative_to(cwd)
+        return relative.as_posix() if relative.parts else resolved.name
+    except ValueError:
+        pass
+    for parent in resolved.parents:
+        if parent.parent != parent and any((parent / marker).exists() for marker in PROJECT_MARKERS):
+            return f"{parent.name}/{resolved.relative_to(parent).as_posix()}"
+    try:
+        return "~/" + resolved.relative_to((home or Path.home()).resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def cover_meta(model_name: str, repository: Path, today: dt.date, extra=(), r: Reader | None = None) -> list[tuple[str, str]]:
     scope = [("Initiative scope", r.core.initiative_label(r.initiative))] if r is not None and r.initiative else []
-    return [("Model", model_name), ("Repository", str(repository)), ("Generated", today.isoformat()), *scope, *extra,
+    return [("Model", model_name), ("Repository", display_path(repository)), ("Generated", today.isoformat()), *scope, *extra,
             ("Generated by", "`aea_model.py`, from `model/*.yaml`; edit the YAML, not this file")]
 
 
@@ -1238,7 +1358,7 @@ def publish(model, pack, core, diagrams, out: Path, packs: tuple, check: dict, d
         if name == "governance" and len(packs) > 1 and not (r.records or any(r.kind(e) in core.IMPLEMENTATION_TYPES for e in r.el)):
             result.setdefault("notices", []).append("no implementation or governance records in the model yet; the governance pack was not written")
             continue
-        doc = executive_pack(r, by_slug, check, meta) if name == "executive" else governance_pack(r, by_slug, drift, meta)
+        doc = executive_pack(r, by_slug, check, meta) if name == "executive" else governance_pack(r, by_slug, drift, meta, check.get("gates"))
         path = out / f"{doc.file_stem}.docx"
         write_docx(doc, path, pngs, svgs)
         docs.append(path)

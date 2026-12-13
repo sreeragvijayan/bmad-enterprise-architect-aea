@@ -52,6 +52,23 @@ Commands, each printing one JSON object on stdout:
             which model sources or open decisions do not line up with it. v0.1 limit: open decisions
             match open questions by the label they mention (or `model`) and by count, not by question
             wording or owner, so a reworded or reassigned decision still lines up
+  promote   makes the delivered target the new baseline: elements in scope with `gap: new | enhanced` lose their
+            `gap`, `gap_note` and initiative tags (a `target_maturity` becomes the `baseline_maturity`), and those
+            with `gap: eliminated` are removed with every relationship and open question about them. --initiative
+            <id> promotes only that initiative's changes and marks it completed in manifest.yaml; --plateau <id> only
+            the changes landing on or before that Plateau. The result must pass `check` or nothing is written; the
+            model and manifest are first copied to <repository>/history/pre-promote-<timestamp>/ (or
+            --snapshot-dir) with model-state.json for `diff --since` and the promotion summary (JSON and Markdown).
+            --dry-run reports the plan only. Rewritten layer files are re-serialized: YAML comments are not kept
+  gate-check  readiness checklists for the TOGAF® ADM governance gates an architecture review board holds: `a`
+            (Architecture Vision approval), `bcd` (Architecture Definition review), `ef` (Implementation and Migration
+            Plan approval) and `gh` (implementation governance and change review); --gate picks one. Each item is pass,
+            warn or fail: scope and charter, business case, open decisions (unowned ones fail), architecture coverage,
+            gap assessment, capability ownership, requirements realized or addressed, target changes scheduled, Gaps and
+            Work Packages placed, Work Package readiness and cost, active dispensations, compliance, undecided change
+            requests, drift, `plateau-sequence` and `initiative-collision` findings, and, at the latest gate reached, the
+            rule check of its phase. A gate not reached yet is `not-started`. --report writes Markdown; publish carries
+            the same result as the ARB gate readiness summary
 
 check, render, publish and handoff take --initiative <id>: the model cut to the shared enterprise elements (tagged with
 no `initiative` or `initiatives`) plus those tagged with <id>, an id from the `initiatives` registry in
@@ -60,13 +77,19 @@ handoffs then say so, and go to views/, publish/ or handoff/ under initiatives/<
 as before. Every check also warns when two or more active initiatives change the same capability, application,
 technology node or baseline element (`initiative-collision`; info when one of them is completed or proposed), and when
 a Work Package that triggers, flows to or feeds a Deliverable to another lands on a later Plateau than it
-(`plateau-sequence`).
+(`plateau-sequence`). render also writes operating-model.md, the baseline against the target operating model across
+capabilities and maturity, value streams and business services, organization and ownership, locations and trust zones,
+and the application, data and governance backbone, when any architecture element carries a `gap`; traceability.md, each
+Driver, Goal, Requirement and Constraint traced to the Gaps, Work Packages and Plateaus that address it, with the
+requirements nothing addresses, when the model holds one; and business-case.md, the strategic intent, outcomes,
+investment by Plateau and initiative, and readiness and risks, when manifest.yaml or an initiative carries a
+`business_case` or an element carries `cost_estimate`, `benefit_summary` or `readiness` (all optional).
 
 A --rule-pack named togaf-archimate-rules.yaml (the pack's name before v0.2) that no longer loads is
 replaced by aea-rules.yaml beside it, or beside this script, with a `notice` saying so.
 
-Exit 0 on success (check: no errors), 1 when check, render, export, publish, handoff or trace finds problems, 2 on a
-usage or input error.
+Exit 0 on success (check: no errors; gate-check: no gate fails), 1 when check, gate-check, render, export, publish,
+handoff or trace finds problems, 2 on a usage or input error.
 """
 
 from __future__ import annotations
@@ -101,7 +124,8 @@ ACCESS_TYPES = {"access": "Access", "read": "Read", "write": "Write", "readwrite
 CHECK_KINDS = ("related", "reaches")  # generic completeness checks, configured entirely in the rule pack
 VIEW_KINDS = ("catalog", "matrix")
 VIEW_FIELDS = ("name", "id", "type", "description", "source", "gap", "gap_note", "attributes")
-BUILT_IN_VIEWS = ("capability-map.md", "value-streams.md", "ownership.md", "motivation-trace.md", "gap-analysis.md", "roadmap.md", "gaps.md", "attributes.md", "check-report.md", "diagrams.md")
+BUILT_IN_VIEWS = ("capability-map.md", "value-streams.md", "ownership.md", "motivation-trace.md", "gap-analysis.md", "roadmap.md", "gaps.md", "attributes.md", "operating-model.md",
+                  "traceability.md", "business-case.md", "check-report.md", "diagrams.md")
 IMPLEMENTATION_VIEW_TYPES = ("Work Package", "Plateau", "Gap")  # roadmap.md and gaps.md are written only when the model holds one
 # ArchiMate implementation and migration elements plan change; they are not part of the architecture they plan, so
 # capability realization, motivation traces, roadmap grouping and gap consistency never pass through them.
@@ -131,6 +155,11 @@ INITIATIVE_KEYS = ("initiative", "initiatives")  # either or both, on an element
 # and any element the baseline already holds (its `gap` is not `new`).
 COLLISION_TYPES = {"Capability", "Application Component", "Node", "Device", "System Software", "Technology Service"}
 CHANGE_LABELS = {"replaces", "retires", "modifies"}  # a relationship with one of these labels changes its target
+# Optional business case metadata: on any element (read on Work Packages and Goals), top level or under `attributes`;
+# and `business_case` on manifest.yaml and on each `initiatives` entry. None is required; a model without them is unchanged.
+BUSINESS_FIELDS = ("cost_estimate", "benefit_summary", "readiness")
+BUSINESS_CASE_TEXT = ("strategic_intent", "summary", "sponsor", "currency", "readiness")
+BUSINESS_CASE_LISTS = ("outcomes", "risks")
 
 
 class InputError(Exception):
@@ -453,6 +482,10 @@ class Model:
         if not isinstance(entries, list):
             findings.append(finding("error", "schema", "`initiatives` must be a list", file=MANIFEST_FILE))
             return
+        if self.manifest.get("business_case") is not None:
+            problems = business_case_problems(self.manifest["business_case"], "business_case")
+            if problems:
+                findings.append(finding("error", "schema", "; ".join(problems), file=MANIFEST_FILE))
         for i, entry in enumerate(entries):
             if not isinstance(entry, dict):
                 findings.append(finding("error", "schema", f"initiatives[{i}] must be a mapping", file=MANIFEST_FILE))
@@ -460,6 +493,8 @@ class Model:
             iid = entry.get("id")
             problems = [] if isinstance(iid, str) and ID_PATTERN.match(iid) else [f"id {iid!r} is missing or not kebab-case"]
             problems += bad_fields(entry, strings=("name", "status", "owner", "description"))
+            if entry.get("business_case") is not None:
+                problems += business_case_problems(entry["business_case"], "business_case")
             if not problems and entry.get("status") is not None and entry["status"] not in INITIATIVE_STATUSES:
                 problems.append(f"`status` is {entry['status']!r}; use one of {', '.join(INITIATIVE_STATUSES)}")
             if not problems and iid in self.initiatives:
@@ -500,7 +535,7 @@ class Model:
         problems = bad_fields(element, strings=("type", "name", "description", "source", "gap", "gap_note"), required=("type",), integers=("order",))
         if not problems and element.get("gap") is not None and element["gap"] not in GAP_STATUSES:
             problems.append(f"`gap` is {element['gap']!r}; use one of {', '.join(GAP_STATUSES)}")
-        problems += attribute_problems(element) + initiative_problems(element)
+        problems += attribute_problems(element) + initiative_problems(element) + business_field_problems(element)
         if problems:
             findings.append(finding("error", "schema", "; ".join(problems), file=file, element=eid))
             return
@@ -610,6 +645,55 @@ def attribute_problems(item: dict) -> list[str]:
     if item.get("attributes") is not None and not isinstance(item["attributes"], dict):
         return ["`attributes` must be a mapping of names to values"]
     return []
+
+
+def is_amount(value) -> bool:
+    """A cost or benefit figure: a number, or text such as `GBP 1.2m`."""
+    return isinstance(value, (int, float, str)) and not isinstance(value, bool)
+
+
+def business_field_problems(item: dict) -> list[str]:
+    """`cost_estimate` is a number or text; `benefit_summary` and `readiness` are text. All optional."""
+    problems = []
+    if item.get("cost_estimate") is not None and not is_amount(item["cost_estimate"]):
+        problems.append("`cost_estimate` must be a number or text, such as 1200000 or \"GBP 1.2m\"")
+    for key in ("benefit_summary", "readiness"):
+        if item.get(key) is not None and not isinstance(item[key], str):
+            problems.append(f"`{key}` must be text")
+    return problems
+
+
+def business_case_problems(case, where: str) -> list[str]:
+    """A `business_case` mapping: text fields, `outcomes` and `risks` lists of text, `investment` a figure and
+    `benefits` a figure, text or a list of text. Other keys are kept and ignored."""
+    if not isinstance(case, dict):
+        return [f"`{where}` must be a mapping"]
+    problems = [f"`{where}.{k}` must be text" for k in BUSINESS_CASE_TEXT if case.get(k) is not None and not isinstance(case[k], str)]
+    problems += [f"`{where}.{k}` must be a list of text" for k in BUSINESS_CASE_LISTS
+                 if case.get(k) is not None and not (isinstance(case[k], list) and all(isinstance(v, str) for v in case[k]))]
+    if case.get("investment") is not None and not is_amount(case["investment"]):
+        problems.append(f"`{where}.investment` must be a number or text")
+    benefits = case.get("benefits")
+    if benefits is not None and not (is_amount(benefits) or (isinstance(benefits, list) and all(isinstance(v, str) for v in benefits))):
+        problems.append(f"`{where}.benefits` must be a number, text or a list of text")
+    return problems
+
+
+def business_values(item: dict) -> dict:
+    """An element's `cost_estimate`, `benefit_summary` and `readiness`: the top-level field, else the same `attributes` key."""
+    values = attributes_of(item)
+    found = {}
+    for key in BUSINESS_FIELDS:
+        value = item.get(key) if item.get(key) not in (None, "") else values.get(key)
+        if value not in (None, ""):
+            found[key] = value
+    return found
+
+
+def exported_attributes(item: dict) -> dict:
+    """What the exchange file carries as properties for an item: top-level business fields, then its `attributes`."""
+    top = {k: item[k] for k in BUSINESS_FIELDS if item.get(k) not in (None, "")}
+    return {**top, **attributes_of(item)}
 
 
 def attributes_of(item: dict) -> dict:
@@ -1708,6 +1792,755 @@ def render_gaps(model: Model, pack: RulePack) -> str:
     return "\n".join(lines) + "\n"
 
 
+# ---------------------------------------------------------------- operating model (baseline vs target)
+
+# The five dimensions of the operating-model comparison, each the ArchiMate® element types it covers. Read from the
+# model alone: an element's `gap` places it in the baseline (unchanged, enhanced, eliminated), the target (unchanged,
+# enhanced, new) or both; one with no `gap` is in both, marked not assessed.
+OPERATING_MODEL_DIMENSIONS = (
+    ("capabilities", "Capabilities and maturity uplift", ("Capability",)),
+    ("value-streams-and-services", "Value streams and business services", ("Value Stream", "Business Service")),
+    ("organization", "Organization, roles and ownership", ("Business Actor", "Business Role")),
+    ("locations", "Locations and trust zones", ("Location", "Node", "Device")),
+    ("backbone", "Application, data and governance backbone", ("Application Component", "Data Object", "Principle", "Constraint")),
+)
+OPERATING_MODEL_CHANGES = ("new", "enhanced", "eliminated", "unchanged", "not assessed")
+IN_BASELINE = (None, "unchanged", "enhanced", "eliminated")
+IN_TARGET = (None, "unchanged", "enhanced", "new")
+
+
+def has_assessed_gaps(model: Model, pack: RulePack) -> bool:
+    """Whether any architecture element (not an implementation and migration one) carries a `gap`: only then do the
+    baseline and target operating models differ, and operating-model.md and the pack section get written."""
+    return any(el.get("gap") and archimate_type(el, pack) not in IMPLEMENTATION_TYPES for el in model.elements.values())
+
+
+def maturity_text(value) -> str:
+    return f"maturity {attribute_value(value)}"
+
+
+def operating_model(model: Model, pack: RulePack) -> list[dict]:
+    """The baseline and target operating models, dimension by dimension: for each, its rows (one per element: id, name,
+    type, baseline and target state, change, detail) and counts. Everything comes from the model: `gap`, `gap_note`,
+    `baseline_maturity` and `target_maturity`, `trust_zone` or `zone`, value stream composition and `owns` links."""
+    owned, stream_parent = owners(model, pack), value_stream_parents(model, pack)
+    owns = defaultdict(list)
+    for cap, units in owned.items():
+        for unit in units:
+            owns[unit].append(cap)
+    dimensions = []
+    for key, title, kinds in OPERATING_MODEL_DIMENSIONS:
+        ids = sorted((e for e, el in model.elements.items() if archimate_type(el, pack) in kinds),
+                     key=lambda e: (kinds.index(archimate_type(model.elements[e], pack)), name(model, e), e))
+        rows, counts = [], {"baseline": 0, "target": 0, **{c: 0 for c in OPERATING_MODEL_CHANGES}}
+        for eid in ids:
+            el, gap = model.elements[eid], model.elements[eid].get("gap")
+            values = attributes_of(el)
+            present = "present" if gap else "present (not assessed)"
+            baseline = present if gap in IN_BASELINE else "—"
+            target = present if gap in IN_TARGET else ("retired" if gap == "eliminated" else "—")
+            detail = []
+            if key == "capabilities":
+                if "baseline_maturity" in values and baseline != "—":
+                    baseline = maturity_text(values["baseline_maturity"])
+                if "target_maturity" in values and target not in ("—", "retired"):
+                    target = maturity_text(values["target_maturity"])
+                elif "baseline_maturity" in values and gap in (None, "unchanged"):
+                    target = maturity_text(values["baseline_maturity"])
+                low, high = values.get("baseline_maturity"), values.get("target_maturity")
+                if isinstance(low, (int, float)) and isinstance(high, (int, float)) and not isinstance(low, bool) and not isinstance(high, bool) and gap != "eliminated":
+                    detail.append(f"uplift {high - low:+g}")
+                if owned.get(eid):
+                    detail.append("owner: " + ", ".join(name(model, o) for o in owned[eid]))
+                else:
+                    detail.append("no owner")
+            elif key == "value-streams-and-services" and eid in stream_parent:
+                detail.append(f"stage of {name(model, stream_parent[eid])}" + (f" (order {el['order']})" if isinstance(el.get("order"), int) else ""))
+            elif key == "organization" and owns.get(eid):
+                detail.append("owns: " + ", ".join(sorted(name(model, c) for c in owns[eid])))
+            elif key == "locations" and (values.get("trust_zone") or values.get("zone")):
+                detail.append(f"trust zone: {attribute_value(values.get('trust_zone') or values.get('zone'))}")
+            if isinstance(values.get("owner"), str):
+                detail.append(f"owner: {values['owner']}")
+            if el.get("gap_note"):
+                detail.append(el["gap_note"])
+            change = gap or "not assessed"
+            counts[change] += 1
+            counts["baseline"] += gap in IN_BASELINE
+            counts["target"] += gap in IN_TARGET
+            rows.append({"id": eid, "name": name(model, eid), "type": el["type"], "baseline": baseline, "target": target, "change": change, "detail": "; ".join(detail)})
+        entry = {"key": key, "title": title, "types": list(kinds), "rows": rows, "counts": counts}
+        if key == "capabilities":
+            caps = {r["id"]: r for r in rows}
+            entry["unowned"] = {"baseline": sorted(c for c in caps if model.elements[c].get("gap") in IN_BASELINE and not owned.get(c)),
+                                "target": sorted(c for c in caps if model.elements[c].get("gap") in IN_TARGET and not owned.get(c))}
+        if key == "locations":
+            zone = lambda e: attributes_of(model.elements[e]).get("trust_zone") or attributes_of(model.elements[e]).get("zone")
+            entry["trust_zones"] = {side: sorted({attribute_value(zone(e)) for e in ids if zone(e) and model.elements[e].get("gap") in states})
+                                    for side, states in (("baseline", IN_BASELINE), ("target", IN_TARGET))}
+        dimensions.append(entry)
+    return dimensions
+
+
+def render_operating_model(model: Model, pack: RulePack) -> str:
+    lines = ["# Baseline and target operating model", "", GENERATED_NOTE.format(command="render"), "",
+             "The baseline operating model (elements whose `gap` is unchanged, enhanced or eliminated) against the target (unchanged, enhanced or new), "
+             "across five dimensions. Elements with no `gap` are in both, marked not assessed. Maturity, trust zones and ownership come from the model's "
+             "`baseline_maturity` and `target_maturity`, `trust_zone` or `zone` attributes and `owns` links; nothing is inferred.", "",
+             "## Summary", "", "| Dimension | Baseline | Target | New | Enhanced | Retired | Unchanged | Not assessed |", "|---|---|---|---|---|---|---|---|"]
+    dimensions = operating_model(model, pack)
+    for d in dimensions:
+        c = d["counts"]
+        lines.append(f"| {d['title']} | {c['baseline']} | {c['target']} | {c['new']} | {c['enhanced']} | {c['eliminated']} | {c['unchanged']} | {c['not assessed']} |")
+    for i, d in enumerate(dimensions, 1):
+        lines += ["", f"## {i}. {d['title']}", ""]
+        if not d["rows"]:
+            lines.append(f"No {', '.join(d['types'][:-1]) + ' or ' + d['types'][-1] if len(d['types']) > 1 else d['types'][0]} modelled yet.")
+            continue
+        lines += ["| Element | Type | Baseline | Target | Change | Detail |", "|---|---|---|---|---|---|"]
+        lines += [f"| {cell_text(r['name'])} `{r['id']}` | {r['type']} | {r['baseline']} | {r['target']} | {r['change']} | {cell_text(r['detail'])} |" for r in d["rows"]]
+        if "unowned" in d:
+            lines += ["", f"Capabilities with no owner: {len(d['unowned']['baseline'])} in the baseline, {len(d['unowned']['target'])} in the target."]
+        if "trust_zones" in d and (d["trust_zones"]["baseline"] or d["trust_zones"]["target"]):
+            lines += ["", f"Trust zones: baseline {', '.join(d['trust_zones']['baseline']) or 'none'}; target {', '.join(d['trust_zones']['target']) or 'none'}."]
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- requirements and motivation traceability
+
+# Motivation elements by how far down the line of sight they sit: a Driver (or Assessment) leads to Goals, Goals to
+# Outcomes, and those to the Principles, Requirements and Constraints a design must meet. Tracing walks downwards.
+MOTIVATION_RANK = {"Driver": 0, "Assessment": 0, "Goal": 1, "Outcome": 2, "Principle": 3, "Requirement": 3, "Constraint": 3}
+TRACE_ROWS = ("Driver", "Goal", "Requirement", "Constraint")  # ArchiMate® element types with a row in traceability.md
+TRACE_LINKS = {"realization", "influence", "association", "aggregation", "composition"}
+TRACE_STATUSES = ("work package", "gap only", "realized, not scheduled", "not addressed")
+
+
+def has_traceability(model: Model, pack: RulePack) -> bool:
+    return any(archimate_type(el, pack) in TRACE_ROWS for el in model.elements.values())
+
+
+def traceability(model: Model, pack: RulePack) -> list[dict]:
+    """One row per Driver, Goal, Requirement and Constraint: the motivation elements it leads down to, the architecture
+    elements realizing any of them, the Gaps and Work Packages linked (directly, through a Deliverable, or through what
+    they deliver) and the Plateaus those Work Packages complete towards, with a status: `work package` when a Work
+    Package is linked, `gap only` when only a Gap is, `realized, not scheduled` when only architecture elements realize
+    it, else `not addressed`."""
+    kind = {e: archimate_type(el, pack) for e, el in model.elements.items()}
+    motive = lambda e: kind.get(e) in MOTIVATION_RANK
+    is_arch = lambda e: kind.get(e) is not None and kind[e] not in IMPLEMENTATION_TYPES and not motive(e) and model.elements[e].get("_layer") != "motivation"
+    sequence = plateau_sequence(model, pack)
+    placed, rank = work_package_plateaus(model, pack, sequence), {p: i for i, p in enumerate(sequence)}
+    wp_ids = [e for e in model.elements if kind[e] == "Work Package"]
+    deliverable_wps = defaultdict(set)
+    for wp in wp_ids:
+        for d in targets(model, pack, wp, ("realization",), kinds=("Deliverable",)):
+            deliverable_wps[d].add(wp)
+    direct_wps, direct_gaps, realizers, down = (defaultdict(set) for _ in range(4))
+    gap_of = defaultdict(set)  # architecture element -> Gaps associated with it
+    for rel in model.relationships:
+        s, t = rel.get("source"), rel.get("target")
+        if s not in model.elements or t not in model.elements or s == t:
+            continue
+        if rel.get("type") == "association":
+            for g, e in ((s, t), (t, s)):
+                if kind[g] == "Gap" and is_arch(e):
+                    gap_of[e].add(g)
+        for m, other, m_is_target in ((t, s, True), (s, t, False)):
+            if not motive(m):
+                continue
+            k = kind[other]
+            if k == "Work Package":
+                direct_wps[m].add(other)
+            elif k == "Deliverable":
+                direct_wps[m] |= deliverable_wps[other]
+            elif k == "Gap":
+                direct_gaps[m].add(other)
+            elif motive(other):
+                if MOTIVATION_RANK[kind[other]] > MOTIVATION_RANK[kind[m]] and rel.get("type") in TRACE_LINKS:
+                    down[m].add(other)
+            elif is_arch(other) and ((rel.get("type") in ("realization", "influence") and m_is_target) or rel.get("type") == "association"):
+                realizers[m].add(other)
+    delivers = defaultdict(set)
+    for wp in wp_ids:
+        for e, _ in realized_by_work_package(model, pack, wp):
+            delivers[e].add(wp)
+    by_name = lambda ids: sorted(ids, key=lambda e: (name(model, e), e))
+    rows = []
+    subjects = sorted((e for e in model.elements if kind[e] in TRACE_ROWS), key=lambda e: (MOTIVATION_RANK[kind[e]], TRACE_ROWS.index(kind[e]), name(model, e), e))
+    for eid in subjects:
+        reached, queue = {eid}, deque([eid])
+        while queue:
+            for nxt in down[queue.popleft()]:
+                if nxt not in reached:
+                    reached.add(nxt)
+                    queue.append(nxt)
+        arch = set().union(*(realizers[m] for m in reached))
+        wps = set().union(*(direct_wps[m] for m in reached), *(delivers[e] for e in arch))
+        gaps = set().union(*(direct_gaps[m] for m in reached), *(gap_of[e] for e in arch))
+        plateaus = sorted({placed[w] for w in wps if placed.get(w)}, key=rank.get)
+        status = "work package" if wps else "gap only" if gaps else "realized, not scheduled" if arch else "not addressed"
+        rows.append({"id": eid, "name": name(model, eid), "type": model.elements[eid]["type"], "kind": kind[eid],
+                     "through": by_name(reached - {eid}), "realized_by": by_name(arch), "gaps": by_name(gaps),
+                     "work_packages": by_name(wps), "plateaus": plateaus, "status": status})
+    return rows
+
+
+def render_traceability(model: Model, pack: RulePack) -> str:
+    rows = traceability(model, pack)
+    lines = ["# Requirements and motivation traceability", "", GENERATED_NOTE.format(command="render"), "",
+             "Each Driver, Goal, Requirement and Constraint traced down the motivation line of sight (realization, influence, association, "
+             "aggregation or composition to Goals, Outcomes, Requirements and Constraints) to the architecture elements realizing it, the Gaps "
+             "concerning those, and the Work Packages that deliver them (directly, through a Deliverable, or through a Gap), with the Plateau each "
+             "Work Package completes towards.", "", "## Summary", "", "| Type | Elements | Work package | Gap only | Realized, not scheduled | Not addressed |", "|---|---|---|---|---|---|"]
+    for kind in TRACE_ROWS:
+        of_kind = [r for r in rows if r["kind"] == kind]
+        if of_kind:
+            lines.append(f"| {kind} | {len(of_kind)} | " + " | ".join(str(sum(1 for r in of_kind if r["status"] == s)) for s in TRACE_STATUSES) + " |")
+    lines += ["", "## Matrix", "", "| Element | Type | Traces through | Realized by | Gaps | Work packages | Plateaus | Status |", "|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        status = f"**{r['status']}**" if r["status"] == "not addressed" else r["status"]
+        lines.append(f"| {cell_text(r['name'])} `{r['id']}` | {r['type']} | {names_of(model, r['through'])} | {names_of(model, r['realized_by'])} | "
+                     f"{names_of(model, r['gaps'])} | {names_of(model, r['work_packages'])} | {names_of(model, r['plateaus'])} | {status} |")
+    open_items = [r for r in rows if r["kind"] == "Requirement" and not r["work_packages"] and not r["gaps"]]
+    lines += ["", "## Requirements with no work package or gap", ""]
+    lines += [f"- {cell_text(r['name'])} `{r['id']}`" + (f": realized by {names_of(model, r['realized_by'])}, but no Work Package delivers it" if r["realized_by"] else "")
+              for r in open_items] or ["Every requirement is linked to a work package or a gap."]
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- business case and value realization
+
+READY_WORDS = {"ready", "go", "green", "yes", "approved"}
+AT_RISK_WORDS = {"conditional", "at risk", "at-risk", "amber", "partial", "partially ready"}
+NOT_READY_WORDS = {"not ready", "not-ready", "blocked", "no", "red", "no go", "no-go"}
+AMOUNT = re.compile(r"^\s*([^\d\s.,+-]*)\s*([+-]?\d[\d,]*(?:\.\d+)?)\s*(k|m|mn|bn|b)?\b", re.IGNORECASE)
+AMOUNT_SCALE = {"k": 1e3, "m": 1e6, "mn": 1e6, "b": 1e9, "bn": 1e9}
+
+
+def amount_value(value) -> float | None:
+    """A cost or benefit figure as a number: a number as is, text such as `GBP 1.2m` or `450k` scaled; else None."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    match = AMOUNT.match(str(value))
+    if not match:
+        return None
+    return float(match.group(2).replace(",", "")) * AMOUNT_SCALE.get((match.group(3) or "").lower(), 1)
+
+
+def money(total: float, currency: str | None) -> str:
+    text = f"{total:,.0f}" if float(total).is_integer() or abs(total) >= 1000 else f"{total:,.2f}"
+    return f"{currency} {text}" if currency else text
+
+
+def readiness_class(value) -> str | None:
+    """`ready`, `at risk` or `not ready` for a recognised readiness word; `stated` for any other text; None when absent."""
+    if value in (None, ""):
+        return None
+    text = " ".join(str(value).strip().lower().split())
+    if text in NOT_READY_WORDS or text.startswith(("not ready", "blocked")):
+        return "not ready"
+    if text in AT_RISK_WORDS or text.startswith(("conditional", "at risk")):
+        return "at risk"
+    return "ready" if text in READY_WORDS or text.startswith("ready") else "stated"
+
+
+def manifest_entries(model: Model) -> list[dict]:
+    manifest = (model.full or model).manifest
+    entries = manifest.get("initiatives") if isinstance(manifest, dict) else None
+    return [e for e in entries or [] if isinstance(e, dict) and isinstance(e.get("id"), str)]
+
+
+def initiative_cases(model: Model) -> dict[str, dict]:
+    """Each registry initiative's `business_case`, by id, for those that carry one."""
+    return {e["id"]: e["business_case"] for e in manifest_entries(model) if isinstance(e.get("business_case"), dict)}
+
+
+def enterprise_case(model: Model) -> dict | None:
+    manifest = (model.full or model).manifest
+    case = manifest.get("business_case") if isinstance(manifest, dict) else None
+    return case if isinstance(case, dict) else None
+
+
+def has_business_case(model: Model) -> bool:
+    """Whether business-case.md and the pack section are written: a `business_case` on the manifest or on an initiative in
+    scope, or an element carrying `cost_estimate`, `benefit_summary` or `readiness`."""
+    cases = initiative_cases(model)
+    scoped = (model.initiative or {}).get("id")
+    return bool(enterprise_case(model) or (cases.get(scoped) if scoped else cases) or any(business_values(el) for el in model.elements.values()))
+
+
+def business_case(model: Model, pack: RulePack) -> dict:
+    """The business case read from the model: the enterprise and initiative cases (strategic intent, outcomes, stated
+    investment and benefits, risks), each Work Package's cost, benefit and readiness on its Plateau, roll-ups by Plateau
+    and by initiative, the Goals and Outcomes with their benefit and the Work Packages tracing to them, and the readiness
+    concerns. Costs add up only where they read as numbers; the rest are counted as not priced."""
+    scoped = (model.initiative or {}).get("id")
+    whole = model.full or model
+    case = enterprise_case(model) or {}
+    cases = initiative_cases(model)
+    if scoped:
+        cases = {scoped: cases[scoped]} if scoped in cases else {}
+    currency = case.get("currency") or next((c.get("currency") for c in cases.values() if c.get("currency")), None)
+    sequence = plateau_sequence(model, pack)
+    placed = work_package_plateaus(model, pack, sequence)
+    by_trigger = {w: i for i, w in enumerate(triggering_order(model, list(placed)))}
+    rank = {p: i for i, p in enumerate(sequence)}
+    work = []
+    for wp in sorted(placed, key=lambda w: (rank.get(placed[w], len(rank)), by_trigger[w])):
+        values = business_values(model.elements[wp])
+        work.append({"id": wp, "name": name(model, wp), "plateau": placed[wp], "initiatives": initiatives_of(model.elements[wp]),
+                     "cost": values.get("cost_estimate"), "cost_value": amount_value(values.get("cost_estimate")),
+                     "benefit": values.get("benefit_summary"), "readiness": values.get("readiness"),
+                     "readiness_class": readiness_class(values.get("readiness"))})
+
+    def rollup(items: list[dict]) -> dict:
+        priced = [w["cost_value"] for w in items if w["cost_value"] is not None]
+        return {"work_packages": [w["id"] for w in items], "total": sum(priced) if priced else None, "priced": len(priced),
+                "not_priced": len(items) - len(priced), "not_ready": sum(1 for w in items if w["readiness_class"] == "not ready"),
+                "at_risk": sum(1 for w in items if w["readiness_class"] == "at risk")}
+
+    plateaus = [{"id": p, "name": name(model, p) if p else "Not placed on a Plateau", **rollup([w for w in work if w["plateau"] == p])}
+                for p in list(sequence) + [None] if any(w["plateau"] == p for w in work)]
+    ids = [scoped] if scoped else list(dict.fromkeys([e["id"] for e in manifest_entries(model)] + [i for w in work for i in w["initiatives"]]))
+    initiatives = []
+    for iid in ids + ([None] if any(not w["initiatives"] for w in work) else []):
+        items = [w for w in work if (iid in w["initiatives"] if iid else not w["initiatives"])]
+        own = cases.get(iid) or {} if iid else {}
+        if iid and not items and not own:
+            continue
+        entry = whole.initiatives.get(iid) or {"id": iid} if iid else {"id": None}
+        initiatives.append({"id": iid, "name": entry.get("name") or iid or "Shared (no initiative)", "status": entry.get("status") if iid else None,
+                            "investment": own.get("investment"), "benefits": own.get("benefits"), **rollup(items)})
+    trace = {r["id"]: r for r in traceability(model, pack)} if has_traceability(model, pack) else {}
+    goals = []
+    for eid in sorted((e for e, el in model.elements.items() if archimate_type(el, pack) in ("Goal", "Outcome")), key=lambda e: (archimate_type(model.elements[e], pack) != "Goal", name(model, e), e)):
+        values = business_values(model.elements[eid])
+        goals.append({"id": eid, "name": name(model, eid), "type": model.elements[eid]["type"], "benefit": values.get("benefit_summary"),
+                      "readiness": values.get("readiness"), "work_packages": (trace.get(eid) or {}).get("work_packages", [])})
+    risks = [{"source": "enterprise", "text": t} for t in case.get("risks") or []]
+    risks += [{"source": iid, "text": t} for iid, c in cases.items() for t in c.get("risks") or []]
+    concerns = [f"`{w['id']}` is {w['readiness_class']} ({w['readiness']})" for w in work if w["readiness_class"] in ("not ready", "at risk")]
+    unpriced = [w["id"] for w in work if w["cost_value"] is None]
+    if unpriced and len(unpriced) < len(work):
+        concerns.append(f"{len(unpriced)} Work Package{'s' if len(unpriced) != 1 else ''} carry no cost estimate: " + ", ".join(f"`{w}`" for w in unpriced))
+    total = rollup(work)
+    return {"currency": currency, "enterprise": case, "initiative_cases": cases, "work_packages": work, "plateaus": plateaus,
+            "initiatives": initiatives, "goals": goals, "risks": risks, "concerns": concerns, "total": total}
+
+
+def case_text(value) -> str:
+    return "; ".join(map(str, value)) if isinstance(value, list) else str(value)
+
+
+def render_business_case(model: Model, pack: RulePack) -> str:
+    bc = business_case(model, pack)
+    cur = bc["currency"]
+    total = lambda r: (money(r["total"], cur) + (f" (+{r['not_priced']} not priced)" if r["not_priced"] else "")) if r["total"] is not None else ("not priced" if r["work_packages"] else "")
+    lines = ["# Business case and value realization", "", GENERATED_NOTE.format(command="render"), "",
+             "The strategic intent, expected outcomes and benefits, the investment the Work Packages carry rolled up by Plateau and by initiative, "
+             "and the readiness concerns, read from `business_case` in manifest.yaml and `cost_estimate`, `benefit_summary` and `readiness` on Work "
+             "Packages and Goals. Costs add up only where they read as numbers.", ""]
+    lines += ["## Strategic intent and outcomes", ""]
+    stated = False
+    for title, case in [("Enterprise", bc["enterprise"])] + [(f"Initiative `{iid}`", c) for iid, c in bc["initiative_cases"].items()]:
+        parts = [(label, case.get(key)) for key, label in (("strategic_intent", "Strategic intent"), ("summary", "Summary"), ("sponsor", "Sponsor"),
+                                                           ("investment", "Investment stated"), ("benefits", "Benefits stated"), ("readiness", "Readiness"))]
+        parts = [(label, value) for label, value in parts if value not in (None, "", [])]
+        if not parts and not case.get("outcomes"):
+            continue
+        stated = True
+        lines += [f"### {title}", ""] + [f"- **{label}:** {case_text(value)}" for label, value in parts]
+        lines += [f"- **Outcome:** {o}" for o in case.get("outcomes") or []] + [""]
+    if not stated:
+        lines += ["No `business_case` is recorded in manifest.yaml.", ""]
+    lines += ["## Investment by plateau", ""]
+    if bc["plateaus"]:
+        lines += ["| Plateau | Work packages | Investment | Not ready | At risk |", "|---|---|---|---|---|"]
+        lines += [f"| {cell_text(p['name'])}{' `' + p['id'] + '`' if p['id'] else ''} | {len(p['work_packages'])} | {total(p)} | {p['not_ready']} | {p['at_risk']} |" for p in bc["plateaus"]]
+        lines.append(f"| **Total** | {len(bc['work_packages'])} | {total(bc['total'])} | {bc['total']['not_ready']} | {bc['total']['at_risk']} |")
+    else:
+        lines.append("No Work Package in the model yet.")
+    if any(i["id"] for i in bc["initiatives"]):
+        lines += ["", "## Investment by initiative", "", "| Initiative | Status | Work packages | Investment (work packages) | Investment stated | Benefits stated |", "|---|---|---|---|---|---|"]
+        lines += [f"| {cell_text(i['name'])}{' `' + i['id'] + '`' if i['id'] else ''} | {i['status'] or ''} | {len(i['work_packages'])} | {total(i)} | "
+                  f"{cell_text(case_text(i['investment'])) if i['investment'] is not None else ''} | {cell_text(case_text(i['benefits'])) if i['benefits'] is not None else ''} |" for i in bc["initiatives"]]
+    if bc["work_packages"]:
+        lines += ["", "## Work packages", "", "| Work package | Plateau | Initiative | Cost estimate | Benefit | Readiness |", "|---|---|---|---|---|---|"]
+        lines += [f"| {cell_text(w['name'])} `{w['id']}` | {names_of(model, [w['plateau']] if w['plateau'] else [])} | {', '.join(w['initiatives'])} | "
+                  f"{cell_text(w['cost']) if w['cost'] is not None else ''} | {cell_text(w['benefit'] or '')} | {cell_text(w['readiness'] or '')} |" for w in bc["work_packages"]]
+    if bc["goals"]:
+        lines += ["", "## Goals and outcomes", "", "| Goal or outcome | Type | Benefit | Readiness | Work packages |", "|---|---|---|---|---|"]
+        lines += [f"| {cell_text(g['name'])} `{g['id']}` | {g['type']} | {cell_text(g['benefit'] or '')} | {cell_text(g['readiness'] or '')} | {names_of(model, g['work_packages'])} |" for g in bc["goals"]]
+    lines += ["", "## Readiness and risks", ""]
+    items = [f"Risk ({r['source']}): {r['text']}" for r in bc["risks"]] + bc["concerns"]
+    lines += [f"- {cell_text(i)}" for i in items] or ["No risk or readiness concern is recorded."]
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- ARB gate readiness
+
+# The TOGAF® ADM governance gates an architecture review board holds, each with the model layers its open decisions
+# concern. `gh` is reached once the model holds a Phase G or H record; the others once a layer of theirs holds an element.
+GATES = (
+    ("a", "Architecture Vision approval", "Phase A", ("motivation", "strategy")),
+    ("bcd", "Architecture Definition review", "Phases B, C and D", ("strategy", "business", "application", "technology", "other")),
+    ("ef", "Implementation and Migration Plan approval", "Phases E and F", ("implementation",)),
+    ("gh", "Implementation governance and change review", "Phases G and H", ()),
+)
+GATE_IDS = tuple(g[0] for g in GATES)
+GATE_STATUSES = ("pass", "warn", "fail")
+GOVERNANCE_SOURCES = {"implementation governance": "g", "change management": "h"}
+RECORD_INACTIVE = {"closed", "expired", "revoked", "withdrawn", "resolved", "rejected", "retired", "lifted", "superseded", "done", "complete", "completed"}
+RECORD_EXPIRY_KEYS = ("expires", "expiry", "expiry_date", "until", "valid_until", "end", "end_date")
+RECORD_STATUS_KEYS = ("status", "state", "compliance", "outcome", "decision", "triage", "result")
+NON_COMPLIANT = re.compile(r"\bnon[- ]?compliant\b|\bnot compliant\b|\bfail", re.IGNORECASE)
+UNDECIDED = re.compile(r"\b(?:pending|open|proposed|under review|tbd|to be decided|new|raised)\b", re.IGNORECASE)
+
+
+def governance_section(element: dict) -> tuple[str, str] | None:
+    """(`g` or `h`, section in lower case) for an element Phase G or H wrote, from its `source`; else None."""
+    parts = [p.strip() for p in str(element.get("source", "")).split(",")]
+    phase = GOVERNANCE_SOURCES.get(parts[0].lower()) if parts else None
+    return (phase, parts[1].lower() if len(parts) > 1 else "") if phase else None
+
+
+def record_words(element: dict) -> str:
+    values = attributes_of(element)
+    return " ".join(str(values[k]).strip().lower() for k in RECORD_STATUS_KEYS if k in values)
+
+
+def record_expiry(element: dict):
+    import datetime as dt
+    values = attributes_of(element)
+    for key in RECORD_EXPIRY_KEYS:
+        value = values.get(key)
+        if isinstance(value, dt.datetime):
+            return value.date()
+        if isinstance(value, dt.date):
+            return value
+        if isinstance(value, str):
+            try:
+                return dt.date.fromisoformat(value.strip()[:10])
+            except ValueError:
+                continue
+    return None
+
+
+def record_active(element: dict, today) -> bool:
+    """A dispensation is active unless its status says it is over or its expiry date has passed (as the governance pack)."""
+    values = attributes_of(element)
+    words = {str(values[k]).strip().lower() for k in ("status", "state") if k in values}
+    expires = record_expiry(element)
+    return not (words & RECORD_INACTIVE) and not (expires and expires < today)
+
+
+def gate_item(check: str, title: str, status: str, detail: str, elements=None) -> dict:
+    item = {"check": check, "title": title, "status": status, "detail": detail}
+    if elements:
+        item["elements"] = list(elements)
+    return item
+
+
+def id_list(ids, limit: int = 8) -> str:
+    ids = list(ids)
+    text = ", ".join(f"`{i}`" for i in ids[:limit])
+    return text + (f" and {len(ids) - limit} more" if len(ids) > limit else "")
+
+
+def every(n: int, one: str, many: str, verb_one: str = "has", verb_many: str = "have") -> str:
+    """`The 1 requirement is` or `All 3 requirements are`, for a passing item's detail."""
+    return f"The {one} {verb_one}" if n == 1 else f"All {n} {many} {verb_many}"
+
+
+def worst(statuses) -> str:
+    statuses = list(statuses)
+    return "fail" if "fail" in statuses else "warn" if "warn" in statuses else "pass"
+
+
+def gate_reached(model: Model, pack: RulePack, gate: str) -> bool:
+    if gate == "gh":
+        return any(governance_section(el) for el in model.elements.values())
+    layers = dict((g[0], g[3]) for g in GATES)[gate]
+    if gate == "ef":
+        return any(archimate_type(el, pack) in IMPLEMENTATION_TYPES and not governance_section(el) for el in model.elements.values())
+    return any(el.get("_layer") in layers and not governance_section(el) and (gate != "a" or el.get("_layer") == "motivation" or archimate_type(el, pack) == "Capability")
+               for el in model.elements.values())
+
+
+def current_gate(model: Model, pack: RulePack) -> str | None:
+    """The latest gate the model has reached: the one its rule check is judged at."""
+    return next((g for g in reversed(GATE_IDS) if gate_reached(model, pack, g)), None)
+
+
+def gate_check_phase(model: Model, pack: RulePack, gate: str) -> str | None:
+    """The rule pack phase whose checks the current gate runs."""
+    if gate == "gh":
+        phase = "h" if any((governance_section(el) or ("",))[0] == "h" for el in model.elements.values()) else "g"
+    elif gate == "a":
+        phase = "a" if "strategy" in model.files or "a" in pack.phases else "preliminary"
+    else:
+        phase = latest_phase(model, pack)
+    return phase if phase in pack.phases else None
+
+
+def decisions_item(model: Model, gate: str, layers: tuple, current: bool, records: set) -> dict:
+    """Open decisions the gate's board should table: about an element of its layers (a governance record at `gh`), or
+    about the model as a whole at the current gate. Unowned ones fail the gate; owned ones are a warning to table."""
+    def concerns(q):
+        about = q.get("about")
+        if about not in model.elements:
+            return current
+        el = model.elements[about]
+        return about in records if gate == "gh" else (el.get("_layer") in layers and about not in records)
+    questions = [q for q in model.open_questions if concerns(q)]
+    unowned = [q for q in questions if not q.get("owner")]
+    if unowned:
+        return gate_item("open-decisions", "Open decisions and questions", "fail",
+                         f"{len(unowned)} of {len(questions)} open decision{'s' if len(questions) != 1 else ''} name no owner; give each a role to settle it before the board", [q["about"] for q in unowned])
+    if questions:
+        owners_ = sorted({q["owner"] for q in questions})
+        return gate_item("open-decisions", "Open decisions and questions", "warn",
+                         f"{len(questions)} open decision{'s' if len(questions) != 1 else ''} to table, owned by {', '.join(owners_)}", [q["about"] for q in questions])
+    return gate_item("open-decisions", "Open decisions and questions", "pass", "No open decision stands against this gate.")
+
+
+def collision_item(findings: list) -> dict:
+    hits = [f for f in findings if f["rule"] == "initiative-collision"]
+    warn = [f for f in hits if f["severity"] == "warning"]
+    if warn:
+        return gate_item("initiative-collision", "Cross-initiative collisions", "fail",
+                         f"{len(warn)} element{'s' if len(warn) != 1 else ''} changed by two or more active initiatives: {id_list(f['element'] for f in warn)}; agree which initiative owns each change",
+                         [f["element"] for f in warn])
+    if hits:
+        return gate_item("initiative-collision", "Cross-initiative collisions", "warn",
+                         f"{len(hits)} element{'s' if len(hits) != 1 else ''} also changed by a completed or proposed initiative: {id_list(f['element'] for f in hits)}", [f["element"] for f in hits])
+    return gate_item("initiative-collision", "Cross-initiative collisions", "pass", "No two initiatives change the same element.")
+
+
+def sequence_item(findings: list) -> dict:
+    hits = [f for f in findings if f["rule"] == "plateau-sequence"]
+    if hits:
+        return gate_item("plateau-sequence", "Plateau sequencing", "fail",
+                         f"{len(hits)} Work Package dependenc{'ies' if len(hits) != 1 else 'y'} run against the Plateau order: " + "; ".join(f["message"] for f in hits[:3]),
+                         [f["element"] for f in hits])
+    return gate_item("plateau-sequence", "Plateau sequencing", "pass", "Every Work Package lands on or before the Plateau of the Work Packages that depend on it.")
+
+
+def rule_check_item(model: Model, pack: RulePack, phase: str | None, base_findings: list) -> dict:
+    if phase is None:
+        return gate_item("rule-check", "Rule check", "warn", "The rule pack defines no phase for this gate; the rule check was not run.")
+    findings = [f for f in base_findings if f["severity"] == "error"]
+    run_checks(model, pack, phase, findings)
+    errors = [f for f in findings if f["severity"] == "error"]
+    warnings = [f for f in findings if f["severity"] == "warning" and f["rule"] not in ("initiative-collision", "plateau-sequence")]
+    if errors:
+        rules = sorted({f["rule"] for f in errors})
+        return gate_item("rule-check", "Rule check", "fail", f"`check --phase {phase}` reports {len(errors)} error{'s' if len(errors) != 1 else ''} ({', '.join(rules)})",
+                         sorted({f["element"] for f in errors if f.get("element")}))
+    if warnings:
+        return gate_item("rule-check", "Rule check", "warn", f"`check --phase {phase}` reports no error and {len(warnings)} warning{'s' if len(warnings) != 1 else ''} ({', '.join(sorted({f['rule'] for f in warnings}))})")
+    return gate_item("rule-check", "Rule check", "pass", f"`check --phase {phase}` reports no error or warning.")
+
+
+def gate_a_items(model: Model, pack: RulePack) -> list[dict]:
+    of = lambda *kinds: sorted(e for e, el in model.elements.items() if archimate_type(el, pack) in kinds)
+    drivers, goals, stakeholders = of("Driver", "Assessment"), of("Goal"), of("Stakeholder")
+    missing = [label for label, ids in (("Driver", drivers), ("Goal", goals)) if not ids]
+    if missing:
+        scope = gate_item("scope-charter", "Scope and charter", "fail", f"The vision states no {' or '.join(missing)}: the architecture has no stated reason or aim to approve.")
+    else:
+        gaps = (["no Stakeholder is named"] if not stakeholders else []) + (["the initiative has no owner in manifest.yaml"] if model.initiative and not model.initiative.get("owner") else [])
+        detail = f"{len(drivers)} driver{'s' if len(drivers) != 1 else ''}, {len(goals)} goal{'s' if len(goals) != 1 else ''}, {len(stakeholders)} stakeholder{'s' if len(stakeholders) != 1 else ''}"
+        detail += f"; scope: initiative `{model.initiative['id']}`" + (f", owner {model.initiative['owner']}" if model.initiative.get("owner") else "") if model.initiative else ""
+        scope = gate_item("scope-charter", "Scope and charter", "warn" if gaps else "pass", detail + ("; " + "; ".join(gaps) if gaps else "") + ".")
+    cases = initiative_cases(model)
+    scoped = (model.initiative or {}).get("id")
+    case = cases.get(scoped) if scoped else None
+    case = case or enterprise_case(model)
+    if case and (case.get("strategic_intent") or case.get("summary")):
+        bc = gate_item("business-case", "Business case", "pass", f"Strategic intent recorded{', sponsor ' + case['sponsor'] if case.get('sponsor') else ''}"
+                       + (f"; {len(case['outcomes'])} outcome{'s' if len(case['outcomes']) != 1 else ''} stated" if case.get("outcomes") else "") + ".")
+    elif case:
+        bc = gate_item("business-case", "Business case", "warn", "A `business_case` is recorded but states no `strategic_intent` or `summary`.")
+    else:
+        bc = gate_item("business-case", "Business case", "warn", "No `business_case` in manifest.yaml: the board approves the vision without a recorded strategic intent or investment case.")
+    return [scope, bc]
+
+
+def gate_bcd_items(model: Model, pack: RulePack, records: set) -> list[dict]:
+    layers = {el.get("_layer") for e, el in model.elements.items() if e not in records}
+    missing = [layer for layer in ("business", "application", "technology") if layer not in layers]
+    coverage = gate_item("architecture-coverage", "Architecture domains defined", "fail" if len(missing) == 3 else "warn" if missing else "pass",
+                         "Business, application and technology layers all hold elements." if not missing else f"No element yet in the {', '.join(missing)} layer{'s' if len(missing) != 1 else ''}.")
+    gap_types = set(pack.gap_types())
+    pending = sorted(e for e, el in model.elements.items() if el["type"] in gap_types and el.get("gap") is None and e not in records)
+    assessed = gate_item("gaps-assessed", "Baseline to target gaps assessed", "warn" if pending else "pass",
+                         f"{len(pending)} element{'s' if len(pending) != 1 else ''} with no `gap`: {id_list(pending)}" if pending else "Every element the gap analysis covers carries a `gap`.", pending)
+    owned, asked = owners(model, pack), {q["about"] for q in model.open_questions}
+    caps = [e for e, el in model.elements.items() if archimate_type(el, pack) == "Capability" and el.get("gap") != "eliminated"]
+    orphans, pending_owner = sorted(c for c in caps if not owned[c] and c not in asked), sorted(c for c in caps if not owned[c] and c in asked)
+    ownership = gate_item("capability-ownership", "Capability ownership", "fail" if orphans else "warn" if pending_owner else "pass",
+                          f"{len(orphans)} capabilit{'ies' if len(orphans) != 1 else 'y'} with no owner and no open question: {id_list(orphans)}" if orphans else
+                          f"{len(pending_owner)} capabilit{'ies' if len(pending_owner) != 1 else 'y'} awaiting an owner decision: {id_list(pending_owner)}" if pending_owner else
+                          f"{every(len(caps), 'capability', 'capabilities')} one owner." if caps else "No capability modelled.", orphans or pending_owner)
+    rows = [r for r in traceability(model, pack) if r["kind"] == "Requirement" and r["id"] not in records] if has_traceability(model, pack) else []
+    loose = [r["id"] for r in rows if r["status"] == "not addressed"]
+    realized = gate_item("requirements-realized", "Requirements realized", "warn" if loose else "pass",
+                         f"{len(loose)} requirement{'s' if len(loose) != 1 else ''} no architecture element, Gap or Work Package answers: {id_list(loose)}" if loose else
+                         f"{every(len(rows), 'requirement', 'requirements', 'is', 'are')} realized or scheduled." if rows else "No requirement modelled.", loose)
+    return [coverage, assessed, ownership, realized]
+
+
+def gate_ef_items(model: Model, pack: RulePack, findings: list) -> list[dict]:
+    kind = {e: archimate_type(el, pack) for e, el in model.elements.items()}
+    wps = sorted(e for e in model.elements if kind[e] == "Work Package")
+    items = [gate_item("work-packages", "Work packages planned", "pass" if wps else "fail",
+                       f"{len(wps)} Work Package{'s' if len(wps) != 1 else ''} planned." if wps else "No Work Package plans the change yet.")]
+    reached, gap_types = delivered(model, pack), set(pack.gap_types())
+    unscheduled = sorted(e for e, el in model.elements.items() if el.get("gap") in ("new", "enhanced") and el["type"] in gap_types and e not in reached)
+    items.append(gate_item("changes-scheduled", "Target changes scheduled", "fail" if unscheduled else "pass",
+                           f"{len(unscheduled)} new or enhanced element{'s' if len(unscheduled) != 1 else ''} no Work Package delivers: {id_list(unscheduled)}" if unscheduled else
+                           "Every new or enhanced element is delivered by a Work Package.", unscheduled))
+    rows = [r for r in traceability(model, pack) if r["kind"] == "Requirement"] if has_traceability(model, pack) else []
+    open_reqs = [r["id"] for r in rows if not r["work_packages"] and not r["gaps"]]
+    items.append(gate_item("requirements-addressed", "Requirements addressed", "warn" if open_reqs else "pass",
+                           f"{len(open_reqs)} requirement{'s' if len(open_reqs) != 1 else ''} with no Work Package or Gap: {id_list(open_reqs)}" if open_reqs else
+                           f"{every(len(rows), 'requirement', 'requirements', 'is', 'are')} linked to a Work Package or Gap." if rows else "No requirement modelled.", open_reqs))
+    sequence = plateau_sequence(model, pack)
+    placed = work_package_plateaus(model, pack, sequence)
+    unplaced = sorted(w for w in wps if not placed.get(w)) if sequence else []
+    gaps = sorted(e for e in model.elements if kind[e] == "Gap")
+    unclosed = [g for g in gaps if not any(kind.get(o) == "Work Package" for o in targets(model, pack, g, ("association",), "out") + targets(model, pack, g, ("association",), "in"))
+                and not any({t for d in targets(model, pack, w, ("realization",), kinds=("Deliverable",)) for t in targets(model, pack, d, ("realization",))}
+                            & set(targets(model, pack, g, ("association",), "out") + targets(model, pack, g, ("association",), "in")) for w in wps)]
+    problems = ([f"{len(unclosed)} Gap{'s' if len(unclosed) != 1 else ''} no Work Package closes: {id_list(unclosed)}"] if unclosed else []) + \
+               ([f"{len(unplaced)} Work Package{'s' if len(unplaced) != 1 else ''} on no Plateau: {id_list(unplaced)}"] if unplaced else [])
+    items.append(gate_item("gaps-scheduled", "Gaps and work packages scheduled", "warn" if problems else "pass",
+                           "; ".join(problems) if problems else "Every Gap has a Work Package closing it, and every Work Package lands on a Plateau.", unclosed + unplaced))
+    items.append(sequence_item(findings))
+    if has_business_case(model):
+        bc = business_case(model, pack)
+        blocked = [w["id"] for w in bc["work_packages"] if w["readiness_class"] == "not ready"]
+        at_risk = [w["id"] for w in bc["work_packages"] if w["readiness_class"] == "at risk"]
+        unpriced = [w["id"] for w in bc["work_packages"] if w["cost_value"] is None]
+        status = "fail" if blocked else "warn" if at_risk or unpriced else "pass"
+        detail = "; ".join(filter(None, [f"not ready: {id_list(blocked)}" if blocked else "", f"at risk: {id_list(at_risk)}" if at_risk else "",
+                                         f"no cost estimate: {id_list(unpriced)}" if unpriced else ""]))
+        total = bc["total"]["total"]
+        items.append(gate_item("business-case-readiness", "Business case and readiness", status,
+                               detail or (f"Every Work Package is priced ({money(total, bc['currency'])} in all) and none is marked not ready." if total is not None else "No Work Package to price."),
+                               blocked + at_risk + unpriced))
+    return items
+
+
+def gate_gh_items(model: Model, pack: RulePack, records: dict, findings: list, today) -> list[dict]:
+    section = lambda e: records[e][1]
+    dispensations = sorted(e for e in records if section(e).startswith(("dispensation", "waiver")))
+    active = [e for e in dispensations if record_active(model.elements[e], today)]
+    expiry = lambda e: record_expiry(model.elements[e])
+    items = [gate_item("dispensations", "Active dispensations and waivers", "warn" if active else "pass",
+                       f"{len(active)} active of {len(dispensations)}: " + ", ".join(f"`{e}`" + (f" (expires {expiry(e).isoformat()})" if expiry(e) else " (no expiry)") for e in active)
+                       if active else f"No dispensation is active ({len(dispensations)} recorded, all closed or expired)." if dispensations else "No dispensation is recorded.", active)]
+    compliance = sorted(e for e in records if section(e).startswith("compliance"))
+    failing = [e for e in compliance if NON_COMPLIANT.search(record_words(model.elements[e]))]
+    conditional = [e for e in compliance if e not in failing and "condition" in record_words(model.elements[e])]
+    items.append(gate_item("compliance", "Compliance assessments", "fail" if failing else "warn" if conditional else "pass",
+                           f"non-compliant: {id_list(failing)}" if failing else f"compliant with conditions: {id_list(conditional)}" if conditional else
+                           f"{len(compliance)} assessment{'s' if len(compliance) != 1 else ''}, none non-compliant." if compliance else "No compliance assessment is recorded.", failing or conditional))
+    changes = sorted(e for e in records if section(e).startswith(("change request", "change requirement", "triage")))
+    undecided = [e for e in changes if not record_words(model.elements[e]) or UNDECIDED.search(record_words(model.elements[e]))]
+    items.append(gate_item("change-requests", "Change requests decided", "warn" if undecided else "pass",
+                           f"{len(undecided)} of {len(changes)} change request{'s' if len(changes) != 1 else ''} with no decision recorded: {id_list(undecided)}" if undecided else
+                           f"{every(len(changes), 'change request', 'change requests', 'carries', 'carry')} a decision." if changes else "No change request is recorded.", undecided))
+    sequence = plateau_sequence(model, pack)
+    reached, gap_types = delivered(model, pack), set(pack.gap_types())
+    unreached = sorted(e for e, el in model.elements.items() if el.get("gap") in ("new", "enhanced") and el["type"] in gap_types and e not in reached)
+    final = set(targets(model, pack, sequence[-1], ("aggregation", "composition"))) if len(sequence) > 1 else set()
+    lingering = sorted(e for e in final if model.elements[e].get("gap") == "eliminated")
+    drift = ([f"{len(unreached)} new or enhanced element{'s' if len(unreached) != 1 else ''} no Work Package reaches: {id_list(unreached)}"] if unreached else []) + \
+            ([f"{len(lingering)} eliminated element{'s' if len(lingering) != 1 else ''} still in the target Plateau: {id_list(lingering)}"] if lingering else [])
+    items.append(gate_item("drift", "Drift between model and roadmap", "warn" if drift else "pass", "; ".join(drift) or "The model and its roadmap line up.", unreached + lingering))
+    items.append(sequence_item(findings))
+    return items
+
+
+def gate_readiness(model: Model, pack: RulePack, gates=None, base_findings: list | None = None, today=None) -> dict:
+    """Readiness for each TOGAF® ADM governance gate the board holds (or those in `gates`): per gate, its checklist items
+    (check, title, status pass | warn | fail, detail, elements) and an overall status, the worst of its items. A gate the
+    model has not reached is `not-started` unless asked for by name. The current gate (the latest reached) also carries
+    the rule check of its phase. Collisions and sequencing are judged on the whole repository."""
+    import datetime as dt
+    today = today or dt.date.today()
+    wanted = list(gates) if gates else list(GATE_IDS)
+    records = {e: s for e, s in ((e, governance_section(el)) for e, el in model.elements.items()) if s}
+    findings: list = []
+    check_initiative_collisions(model, pack, findings)
+    check_plateau_sequence(model, pack, findings)
+    current = current_gate(model, pack)
+    result = []
+    for gate, title, phases, layers in GATES:
+        if gate not in wanted:
+            continue
+        reached = gate_reached(model, pack, gate)
+        entry = {"gate": gate, "title": title, "phases": phases, "reached": reached, "current": gate == current}
+        if not reached and not gates:
+            result.append({**entry, "status": "not-started", "counts": {s: 0 for s in GATE_STATUSES}, "items": []})
+            continue
+        if gate == "a":
+            items = gate_a_items(model, pack)
+        elif gate == "bcd":
+            items = gate_bcd_items(model, pack, set(records)) + [collision_item(findings)]
+        elif gate == "ef":
+            items = gate_ef_items(model, pack, findings) + [collision_item(findings)]
+        else:
+            items = gate_gh_items(model, pack, records, findings, today) + [collision_item(findings)]
+        items.append(decisions_item(model, gate, layers, gate == current, set(records)))
+        if gate == current:
+            items.append(rule_check_item(model, pack, gate_check_phase(model, pack, gate), base_findings or []))
+        result.append({**entry, "status": worst(i["status"] for i in items), "counts": {s: sum(1 for i in items if i["status"] == s) for s in GATE_STATUSES}, "items": items})
+    summary = {s: sum(1 for g in result if g["status"] == s) for s in GATE_STATUSES + ("not-started",)}
+    return {"ok": summary["fail"] == 0, "current_gate": current, "gates": result, "summary": summary}
+
+
+def gate_report_markdown(result: dict) -> str:
+    lines = ["# ARB gate readiness", "", "_Generated by `aea_model.py gate-check` from `model/*.yaml`. Edit the YAML, not this file._", ""]
+    if result.get("initiative"):
+        lines += [f"- Initiative scope: {initiative_label(result['initiative'])}; shared enterprise elements plus those tagged for it"]
+    lines += [f"- Result: {'ready' if result['ok'] else 'NOT READY'}: " + ", ".join(f"{n} gate{'s' if n != 1 else ''} {s}" for s, n in result["summary"].items() if n),
+              f"- Current gate: {result['current_gate'] or 'none (the model is empty)'}", "",
+              "| Gate | Phases | Status | Pass | Warn | Fail |", "|---|---|---|---|---|---|"]
+    for g in result["gates"]:
+        lines.append(f"| {g['title']} (`{g['gate']}`) | {g['phases']} | {'**' + g['status'] + '**' if g['status'] == 'fail' else g['status']} | {g['counts']['pass']} | {g['counts']['warn']} | {g['counts']['fail']} |")
+    for g in result["gates"]:
+        if not g["items"]:
+            continue
+        lines += ["", f"## {g['title']} (`{g['gate']}`): {g['status']}", "", "| Status | Check | Detail |", "|---|---|---|"]
+        lines += [f"| {i['status']} | {i['title']} | {cell_text(i['detail'])} |" for i in g["items"]]
+    return "\n".join(lines) + "\n"
+
+
+def run_gate_check(args) -> int:
+    pack, model, findings = scoped_load(args, require_clean=True)
+    errors = [f for f in findings if f["severity"] == "error"]
+    if errors:
+        print(json.dumps({"ok": False, "reason": "the model has schema errors; fix them before a gate check", "findings": errors}, indent=2))
+        return 1
+    result = gate_readiness(model, pack, [args.gate] if args.gate else None, findings)
+    result = {"ok": result["ok"], "repository": str(model.repository), **({"initiative": model.initiative} if model.initiative else {}), **result}
+    if args.report:
+        try:
+            Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.report).write_text(gate_report_markdown(result), encoding="utf-8", newline="\n")
+        except OSError as exc:
+            raise InputError(f"cannot write report {args.report}: {exc}") from exc
+        result["report"] = args.report
+    print(json.dumps(result, indent=2, default=str))
+    return 0 if result["ok"] else 1
+
+
 # ---------------------------------------------------------------- export
 
 
@@ -1725,7 +2558,7 @@ def attribute_property_ids(items: list[dict]) -> dict[str, str]:
     """One exchange property definition per `attributes` key, sorted by key: `pd-attr-<key as kebab-case>`, with a
     hash suffix when two keys come out the same."""
     ids, used = {}, set()
-    for key in sorted({k for item in items for k in attributes_of(item)}):
+    for key in sorted({k for item in items for k in exported_attributes(item)}):
         slug = re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-") or "x"
         identifier = f"pd-attr-{slug}"
         if identifier in used:
@@ -1746,7 +2579,7 @@ def archimate_xml(model: Model, pack: RulePack, model_name: str) -> bytes:
 
     def properties(parent, values: dict, item: dict):
         values = {k: v for k, v in values.items() if v not in (None, "")}
-        extra = attributes_of(item)
+        extra = exported_attributes(item)
         if not values and not extra:
             return
         props = ET.SubElement(parent, q("properties"))
@@ -1842,6 +2675,12 @@ def run_render(args) -> int:
                 write(file, render(model, pack))
         if has_attributes(model):
             write("attributes.md", render_attributes(model, pack))
+        if has_assessed_gaps(model, pack):
+            write("operating-model.md", render_operating_model(model, pack))
+        if has_traceability(model, pack):
+            write("traceability.md", render_traceability(model, pack))
+        if has_business_case(model):
+            write("business-case.md", render_business_case(model, pack))
         for view in pack.views:
             if any(matches(el, view["rows"], pack) for el in model.elements.values()):
                 write(view["file"], render_pack_view(model, pack, view))
@@ -1928,11 +2767,12 @@ def run_publish(args) -> int:
         print(json.dumps(refusal, indent=2))
         return 1
     phase = latest_phase(model, pack)
+    gates = gate_readiness(model, pack, base_findings=findings)
     prior = run_checks(model, pack, phase, findings)
     gap_types = pack.gap_types()
     gaps = {status: sum(1 for el in model.elements.values() if el.get("gap") == status) for status in GAP_STATUSES}
     gaps["not_assessed"] = sum(1 for el in model.elements.values() if el.get("gap") is None and el["type"] in gap_types)
-    check = {"phase": phase, "findings": findings, "prior_phase_findings": prior, "gaps": gaps,
+    check = {"phase": phase, "findings": findings, "prior_phase_findings": prior, "gaps": gaps, "gates": gates,
              "counts": {**{s: sum(1 for f in findings if f["severity"] == s) for s in ("error", "warning", "info")},
                         "unverified_rules_in_pack": sum(1 for _, entry in pack.entries() if entry["status"] == "unverified")}}
     drift, snapshot = None, Path(args.repository) / "views" / ".snapshot.json"
@@ -1953,6 +2793,7 @@ def run_publish(args) -> int:
     except OSError as exc:
         raise InputError(f"cannot write the packs in {out}: {exc}") from exc
     result["check"] = {"phase": phase, **check["counts"]}
+    result["gate_readiness"] = {"ok": gates["ok"], "current_gate": gates["current_gate"], **{g["gate"]: g["status"] for g in gates["gates"]}}
     if model.initiative:
         result["initiative"] = model.initiative
     print(json.dumps(result, indent=2))
@@ -2060,6 +2901,257 @@ def run_snapshot(args) -> int:
     except OSError as exc:
         raise InputError(f"cannot write snapshot {args.out}: {exc}") from exc
     print(json.dumps({"ok": True, "snapshot": args.out, "elements": len(state["elements"]), "open_questions": len(state["open_questions"])}))
+    return 0
+
+
+# ---------------------------------------------------------------- promote (target becomes the new baseline)
+
+CHANGE_GAPS = ("new", "enhanced", "eliminated")
+PROMOTE_HISTORY = "history"  # <repository>/history/pre-promote-<timestamp>/ holds the model before each promotion
+
+
+def model_from_files(repository: Path, files: dict, manifest, pack: RulePack, findings: list) -> Model:
+    """A Model indexed from in-memory layer files and manifest, as `load` would read them from disk."""
+    model = object.__new__(Model)
+    model.repository, model.files, model.manifest = repository, files, manifest
+    model.elements, model.relationships, model.open_questions, model.initiatives = {}, [], [], {}
+    model.initiative, model.full = None, None
+    model.index(findings, pack)
+    return model
+
+
+def change_plateau(model: Model, pack: RulePack, eid: str, sequence: list[str], holds: dict, baseline: str | None, placed: dict) -> str | None:
+    """The Plateau where the change to `eid` lands: where the Plateaus hold it (`arrival_plateau`), or else the latest
+    Plateau a Work Package delivering it completes towards."""
+    arrival = arrival_plateau(model, eid, sequence, holds, baseline)
+    if arrival:
+        return arrival
+    rank = {p: i for i, p in enumerate(sequence)}
+    reached = [placed.get(wp) for wp in model.elements if of_type(model, pack, wp, "Work Package") and eid in {e for e, _ in realized_by_work_package(model, pack, wp)}]
+    reached = [p for p in reached if p]
+    return max(reached, key=rank.get) if reached else None
+
+
+def promotion_scope(model: Model, pack: RulePack, initiative: str | None, plateau: str | None) -> tuple[list[str], list[dict]]:
+    """The elements whose change is promoted (`gap` new, enhanced or eliminated; implementation and migration elements
+    never), and those left out with the reason: another initiative's, or landing after `--plateau`."""
+    touches = initiative_touches(model, pack) if initiative else {}
+    sequence = plateau_sequence(model, pack)
+    rank = {p: i for i, p in enumerate(sequence)}
+    if plateau:
+        holds = {p: set(targets(model, pack, p, ("aggregation", "composition"))) for p in sequence}
+        baseline, placed = baseline_plateau(model, pack, sequence, holds), work_package_plateaus(model, pack, sequence)
+    chosen, held_back = [], []
+    for eid, el in model.elements.items():
+        if el.get("gap") not in CHANGE_GAPS or archimate_type(el, pack) in IMPLEMENTATION_TYPES:
+            continue
+        if initiative and initiative not in initiatives_of(el) and initiative not in touches.get(eid, {}):
+            continue
+        tags = initiatives_of(el)
+        if not initiative and tags and all(initiative_status(model, i) == "proposed" for i in tags):
+            held_back.append({"id": eid, "gap": el["gap"], "reason": f"belongs only to proposed initiative{'s' if len(tags) > 1 else ''} {', '.join(tags)}"})
+            continue
+        if plateau:
+            lands = change_plateau(model, pack, eid, sequence, holds, baseline, placed)
+            if lands is None or rank[lands] > rank[plateau]:
+                held_back.append({"id": eid, "gap": el["gap"], "reason": f"lands on Plateau `{lands}`, after `{plateau}`" if lands else "no Plateau or Work Package places it"})
+                continue
+        chosen.append(eid)
+    return chosen, held_back
+
+
+def plan_promotion(model: Model, pack: RulePack, initiative: str | None, plateau: str | None) -> dict:
+    """The new layer files and manifest after promoting, plus what changes: elements made baseline or retired,
+    relationships and open questions removed with retired elements, tags stripped, and the initiative's status."""
+    import copy
+    files, manifest = copy.deepcopy(model.files), copy.deepcopy(model.manifest)
+    chosen, held_back = promotion_scope(model, pack, initiative, plateau)
+    raw = {}  # element id -> its dict in the copied files
+    for layer, data in files.items():
+        for item in (data.get("elements") or []) if isinstance(data, dict) else []:
+            if isinstance(item, dict) and isinstance(item.get("id"), str):
+                raw.setdefault(item["id"], (layer, item))
+    retired = {e for e in chosen if model.elements[e]["gap"] == "eliminated"}
+    plan = {"baseline": [], "retired": [], "relationships_removed": [], "relationships_promoted": [], "open_questions_removed": [], "held_back": held_back, "changed_files": set()}
+    for eid in chosen:
+        layer, item = raw[eid]
+        entry = {"id": eid, "name": name(model, eid), "type": item["type"], "file": f"model/{layer}.yaml", "gap": item["gap"]}
+        if initiatives_of(item):
+            entry["initiatives_cleared"] = initiatives_of(item)
+        plan["changed_files"].add(layer)
+        if eid in retired:
+            files[layer]["elements"] = [x for x in files[layer]["elements"] if x is not item]
+            plan["retired"].append(entry)
+            continue
+        for key in ("gap", "gap_note", *INITIATIVE_KEYS):
+            item.pop(key, None)
+        values = item.get("attributes")
+        if isinstance(values, dict) and "target_maturity" in values:
+            entry["maturity"] = {"from": values.get("baseline_maturity"), "to": values["target_maturity"]}
+            values["baseline_maturity"] = values.pop("target_maturity")
+        plan["baseline"].append(entry)
+    implementation = {e for e, el in model.elements.items() if archimate_type(el, pack) in IMPLEMENTATION_TYPES}
+    shared_after = lambda e: e in raw and e not in retired and e not in implementation and not initiatives_of(raw[e][1])
+    for layer, data in files.items():
+        if not isinstance(data, dict):
+            continue
+        kept = []
+        for r in data.get("relationships") or []:
+            if not isinstance(r, dict):
+                kept.append(r)
+                continue
+            text = f"{r.get('source')} -[{r.get('type')}{':' + str(r['label']) if r.get('label') else ''}]-> {r.get('target')}"
+            if r.get("source") in retired or r.get("target") in retired:
+                plan["relationships_removed"].append({"relationship": text, "file": f"model/{layer}.yaml"})
+                plan["changed_files"].add(layer)
+                continue
+            tags = initiatives_of(r)
+            if tags and (initiative is None or initiative in tags) and shared_after(r.get("source")) and shared_after(r.get("target")) \
+                    and (r.get("source") in chosen or r.get("target") in chosen):
+                for key in INITIATIVE_KEYS:
+                    r.pop(key, None)
+                plan["relationships_promoted"].append({"relationship": text, "file": f"model/{layer}.yaml", "initiatives_cleared": tags})
+                plan["changed_files"].add(layer)
+            kept.append(r)
+        if "relationships" in data:
+            data["relationships"] = kept
+        questions = []
+        for q in data.get("open_questions") or []:
+            if isinstance(q, dict) and q.get("about") in retired:
+                plan["open_questions_removed"].append({"about": q["about"], "question": q.get("question", ""), "file": f"model/{layer}.yaml"})
+                plan["changed_files"].add(layer)
+                continue
+            questions.append(q)
+        if "open_questions" in data:
+            data["open_questions"] = questions
+    if initiative:
+        remaining = held_back
+        status_before = initiative_status(model, initiative) if initiative in model.initiatives else None
+        plan["initiative"] = {"id": initiative, "status_before": status_before, "status_after": status_before}
+        if initiative not in model.initiatives:
+            plan["initiative"]["notice"] = f"{initiative!r} is not in a {MANIFEST_FILE} registry; no status to update"
+        elif remaining:
+            plan["initiative"]["notice"] = f"{len(remaining)} of its changes land after Plateau `{plateau}`; its status stays {status_before}"
+        elif status_before != "completed":
+            for entry in manifest.get("initiatives") or []:
+                if isinstance(entry, dict) and entry.get("id") == initiative:
+                    entry["status"] = "completed"
+            plan["initiative"]["status_after"] = "completed"
+            plan["manifest_changed"] = True
+    plan["changed_files"] = sorted(plan["changed_files"])
+    plan["files"], plan["manifest"] = files, manifest
+    return plan
+
+
+class PromoteDumper(yaml.SafeDumper):
+    """Block-style YAML with lists indented under their key, as the model files are written by hand."""
+
+    def increase_indent(self, flow=False, indentless=False):
+        return super().increase_indent(flow, False)
+
+
+def dump_yaml(data) -> str:
+    return yaml.dump(data, Dumper=PromoteDumper, sort_keys=False, allow_unicode=True, default_flow_style=False, width=1000)
+
+
+def promotion_markdown(result: dict) -> str:
+    scope = ", ".join(filter(None, [f"initiative `{result['initiative']['id']}`" if result.get("initiative") else None,
+                                    f"up to Plateau `{result['plateau']}`" if result.get("plateau") else None])) or "the whole repository"
+    s = result["summary"]
+    lines = ["# Target-to-baseline promotion", "", "_Generated by `aea_model.py promote`. The pre-promotion model is kept in the snapshot folder._", "",
+             f"- Scope: {scope}", f"- Mode: {'dry run (nothing written)' if result['dry_run'] else 'applied'}",
+             f"- Taken: {result['taken']}"]
+    if result.get("snapshot"):
+        lines.append(f"- Snapshot: `{result['snapshot']}`")
+    lines += [f"- Result: {s['baseline']} element{'s' if s['baseline'] != 1 else ''} made baseline, {s['retired']} retired, "
+              f"{s['relationships_removed']} relationship{'s' if s['relationships_removed'] != 1 else ''} removed with them, "
+              f"{s['relationships_promoted']} relationship{'s' if s['relationships_promoted'] != 1 else ''} made shared, "
+              f"{s['open_questions_removed']} open question{'s' if s['open_questions_removed'] != 1 else ''} closed with them",
+              f"- Check after promotion: {result['check']['error']} errors, {result['check']['warning']} warnings"]
+    if result.get("initiative"):
+        i = result["initiative"]
+        lines.append(f"- Initiative status: {i.get('status_before') or 'not registered'} → {i.get('status_after') or 'not registered'}" + (f" ({i['notice']})" if i.get("notice") else ""))
+    sections = (("Made baseline", "baseline", lambda e: f"| `{e['id']}` | {cell_text(e['name'])} | {e['type']} | {e['gap']} | " + "; ".join(filter(None, [
+                    f"maturity {e['maturity']['from']} → {e['maturity']['to']}" if e.get("maturity") else "",
+                    f"initiative tags cleared: {', '.join(e['initiatives_cleared'])}" if e.get("initiatives_cleared") else ""])) + " |"),
+                ("Retired and removed", "retired", lambda e: f"| `{e['id']}` | {cell_text(e['name'])} | {e['type']} | {e['gap']} | removed from {e['file']} |"))
+    for title, key, row in sections:
+        lines += ["", f"## {title}", ""]
+        lines += ["| Id | Name | Type | Gap | Note |", "|---|---|---|---|---|"] + [row(e) for e in result[key]] if result[key] else ["None."]
+    for title, key in (("Relationships removed with retired elements", "relationships_removed"), ("Relationships made shared", "relationships_promoted")):
+        if result[key]:
+            lines += ["", f"## {title}", ""] + [f"- `{r['relationship']}` ({r['file']})" for r in result[key]]
+    if result["open_questions_removed"]:
+        lines += ["", "## Open questions closed with retired elements", ""] + [f"- `{q['about']}`: {q['question']}" for q in result["open_questions_removed"]]
+    if result["held_back"]:
+        lines += ["", "## Held back", ""] + [f"- `{h['id']}` ({h['gap']}): {h['reason']}" for h in result["held_back"]]
+    return "\n".join(lines) + "\n"
+
+
+def run_promote(args) -> int:
+    import datetime as dt
+    import shutil
+    repository = Path(args.repository)
+    pack, model, findings = load(args.repository, args.rule_pack)
+    if not (repository / "model").is_dir():
+        raise InputError(f"no model folder at {repository / 'model'}")
+    run_checks(model, pack, None, findings)
+    errors = [f for f in findings if f["severity"] == "error"]
+    if errors:
+        print(json.dumps({"ok": False, "reason": "the model fails `check` before promotion; fix it first", "findings": errors}, indent=2))
+        return 1
+    if args.initiative:
+        resolve_initiative(model, args.initiative)
+    if args.plateau and not (args.plateau in model.elements and of_type(model, pack, args.plateau, "Plateau")):
+        raise InputError(f"--plateau {args.plateau!r} is not a Plateau in the model; it holds {', '.join(plateau_sequence(model, pack)) or 'none'}")
+    plan = plan_promotion(model, pack, args.initiative, args.plateau)
+    after_findings: list = []
+    promoted = model_from_files(repository, plan["files"], plan["manifest"], pack, after_findings)
+    run_checks(promoted, pack, None, after_findings)
+    counts = {s: sum(1 for f in after_findings if f["severity"] == s) for s in ("error", "warning", "info")}
+    now = dt.datetime.now(dt.timezone.utc)
+    result = {"ok": counts["error"] == 0, "dry_run": bool(args.dry_run), "taken": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+              **({"initiative": plan["initiative"]} if args.initiative else {}), **({"plateau": args.plateau} if args.plateau else {}),
+              "summary": {k: len(plan[k]) for k in ("baseline", "retired", "relationships_removed", "relationships_promoted", "open_questions_removed", "held_back")},
+              "changed_files": [f"model/{layer}.yaml" for layer in plan["changed_files"]] + ([MANIFEST_FILE] if plan.get("manifest_changed") else []),
+              **{k: plan[k] for k in ("baseline", "retired", "relationships_removed", "relationships_promoted", "open_questions_removed", "held_back")},
+              "check": counts}
+    if counts["error"]:
+        result["reason"] = "the promoted model would fail `check`; nothing was written"
+        result["findings"] = [f for f in after_findings if f["severity"] == "error"]
+        print(json.dumps(result, indent=2))
+        return 1
+    if not result["changed_files"]:
+        result["notice"] = "nothing to promote: no element in scope is new, enhanced or eliminated; nothing was written"
+    elif not args.dry_run:
+        folder = Path(args.snapshot_dir) if args.snapshot_dir else repository / PROMOTE_HISTORY / f"pre-promote-{now.strftime('%Y%m%dT%H%M%SZ')}"
+        suffix = 2
+        base_folder = folder
+        while folder.exists() and any(folder.iterdir()):
+            folder, suffix = base_folder.with_name(f"{base_folder.name}-{suffix}"), suffix + 1
+        result["snapshot"] = str(folder)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(repository / "model", folder / "model", dirs_exist_ok=True)
+            if (repository / MANIFEST_FILE).is_file():
+                shutil.copy2(repository / MANIFEST_FILE, folder / MANIFEST_FILE)
+            (folder / "model-state.json").write_text(json.dumps(state_of(model), indent=2), encoding="utf-8", newline="\n")
+            for layer in plan["changed_files"]:
+                (repository / "model" / f"{layer}.yaml").write_text(dump_yaml(plan["files"][layer]), encoding="utf-8", newline="\n")
+            if plan.get("manifest_changed"):
+                (repository / MANIFEST_FILE).write_text(dump_yaml(plan["manifest"]), encoding="utf-8", newline="\n")
+            (folder / "promotion-summary.json").write_text(json.dumps(result, indent=2), encoding="utf-8", newline="\n")
+            (folder / "promotion-summary.md").write_text(promotion_markdown(result), encoding="utf-8", newline="\n")
+        except OSError as exc:
+            raise InputError(f"cannot write the promotion (snapshot in {folder}): {exc}") from exc
+    if args.report:
+        try:
+            Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.report).write_text(promotion_markdown(result), encoding="utf-8", newline="\n")
+        except OSError as exc:
+            raise InputError(f"cannot write report {args.report}: {exc}") from exc
+        result["report"] = args.report
+    print(json.dumps(result, indent=2))
     return 0
 
 
@@ -2323,6 +3415,12 @@ def main(argv=None) -> int:
     check.add_argument("--phase", help="also apply this ADM phase's forbidden relationships and completeness (any phase in the rule pack, such as preliminary, a, b, c, d or ef), and roll up the warnings earlier phases' checks still raise")
     check.add_argument("--report", help="write the findings as Markdown to this file")
     check.add_argument("--initiative", help=INITIATIVE_HELP + "; collisions and sequencing are still judged against the whole repository")
+    gate = sub.add_parser("gate-check", help="ARB readiness checklists for the TOGAF® ADM governance gates: pass, warn or fail per item")
+    gate.add_argument("--repository", required=True)
+    gate.add_argument("--rule-pack")
+    gate.add_argument("--initiative", help=INITIATIVE_HELP + "; collisions and sequencing are still judged against the whole repository")
+    gate.add_argument("--gate", choices=list(GATE_IDS), help="one gate: a (Architecture Vision), bcd (Architecture Definition), ef (Implementation and Migration Plan), gh (implementation governance and change); default every gate")
+    gate.add_argument("--report", help="also write the checklist as Markdown to this file")
     render = sub.add_parser("render", help="write Markdown views, and Mermaid and SVG diagrams, to <repository>/views/")
     render.add_argument("--repository", required=True)
     render.add_argument("--rule-pack")
@@ -2369,8 +3467,16 @@ def main(argv=None) -> int:
     diff.add_argument("--rule-pack")
     diff.add_argument("--since", required=True, help="snapshot JSON written by `snapshot`")
     diff.add_argument("--phase", help="also list elements added or changed outside this phase's layers and types (any phase in the rule pack)")
+    promote = sub.add_parser("promote", help="make delivered target elements the new baseline: clear `gap: new | enhanced`, remove `gap: eliminated` elements and their relationships, after archiving the model")
+    promote.add_argument("--repository", required=True)
+    promote.add_argument("--rule-pack")
+    promote.add_argument("--initiative", help="promote only the changes this initiative makes (tagged with it, or its Work Packages deliver them), clear the promoted elements' initiative tags, and mark it completed in manifest.yaml")
+    promote.add_argument("--plateau", help="promote only the changes that land on this Plateau or an earlier one")
+    promote.add_argument("--dry-run", action="store_true", help="report the plan and the post-promotion check; write nothing")
+    promote.add_argument("--snapshot-dir", help="folder for the pre-promotion copy of model/ and manifest.yaml (default: <repository>/history/pre-promote-<UTC timestamp>/)")
+    promote.add_argument("--report", help="also write the Markdown promotion summary to this file (works with --dry-run)")
     args = parser.parse_args(argv)
-    commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff}
+    commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff, "promote": run_promote, "gate-check": run_gate_check}
     try:
         return commands[args.command](args)
     except InputError as exc:

@@ -64,6 +64,7 @@ MAX_HELD = 14  # elements listed per Plateau before "+N more"
 LIST_ROWS = 8  # cards per governance column before the list continues in the next one
 HEAT_COLUMNS = 6  # top-level capabilities per row of the heat map
 MARGIN, COL_W, COL_GAP, PAD = 20, 220, 64, 12
+ZONE_HEAD_CHARS, ZONE_HEAD_LINES = 26, 4  # trust zone headings: about 7.5px a bold 13px character in a 220px column
 
 
 # ---------------------------------------------------------------- shapes
@@ -86,6 +87,8 @@ class Column:
     heading: str
     nodes: list[Node]
     note: str = ""
+    head_chars: int = 30  # heading characters per line
+    head_lines: int = 2  # heading lines before an ellipsis; the full heading stays in the tooltip
 
 
 @dataclass
@@ -354,7 +357,7 @@ def board_part(board: Board, uid: str) -> Part:
     n = len(cols)
     gap = COL_GAP + (50 if any(e.label for e in board.edges) else 0)  # room for edge labels between columns
     title_h = 26 if board.heading else 0
-    heads = [wrap(c.heading, 30, 2) if c.heading else [] for c in board.columns]
+    heads = [wrap(c.heading, c.head_chars, c.head_lines) if c.heading else [] for c in board.columns]
     notes = [wrap(c.note, 36, 3) if c.note else [] for c in board.columns]
     head_h = 12 + 16 * max([len(h) for h in heads] + [0]) + 13 * max([len(t) for t in notes] + [0]) + (8 if any(heads) or any(notes) else 0)
     placed, cards, heights = {}, [], []
@@ -390,8 +393,10 @@ def board_part(board: Board, uid: str) -> Part:
         else:
             cls = "h"
         y = title_h + 20
+        clipped = bool(heads[i]) and heads[i][-1].endswith("…")
         for line in heads[i]:
-            out.append(f'<text class="{cls}" x="{cx + COL_W // 2}" y="{y}" text-anchor="middle">{x(line)}</text>')
+            tip = f"<title>{x(column.heading)}</title>" if clipped else ""
+            out.append(f'<text class="{cls}" x="{cx + COL_W // 2}" y="{y}" text-anchor="middle">{tip}{x(line)}</text>')
             y += 16
         y += 4 if board.chevrons and heads[i] else 0
         for line in notes[i]:
@@ -796,8 +801,12 @@ def build_deployment(ctx: Context) -> Diagram | None:
                                ("artifacts", artifacts), ("hosts", hosted), ("provides", services)):
                 if ids:
                     lines.append(clip(f"{label}: {names(ids)}", 90))
-            nodes.append(ctx.node(t, lines + ctx.attribute_lines(t, 1)))
-        columns.append(Column(zone, nodes))
+            # the zone is the column heading already, so the card's attribute line skips it
+            extra = [clip(p, 60) for p in ctx.core.attribute_parts(ctx.el[t]) if p.split(":")[0] not in ZONE_KEYS][:1]
+            nodes.append(ctx.node(t, lines + extra))
+        # Trust zone names run long ("PCI cardholder data environment (segmented)"): wrap them at the width a bold
+        # heading fits in a column, over up to four lines, before any ellipsis.
+        columns.append(Column(zone, nodes, head_chars=ZONE_HEAD_CHARS, head_lines=ZONE_HEAD_LINES))
     links = ctx.of("Communication Network", "Path")
     if links:
         columns.append(Column("Networks and paths", [ctx.node(n) for n in links]))
