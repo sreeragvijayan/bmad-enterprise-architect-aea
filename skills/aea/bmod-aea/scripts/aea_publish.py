@@ -11,6 +11,10 @@
     publish --pack governance   Governance-and-Change-Log.docx: Phase G compliance assessments, architecture
                                 contracts, dispensations (active and not), change requests from Phases G and H,
                                 drift observations, and a drift summary against the model and its last snapshot
+    publish --pack brief        Executive-Decision-Brief.docx: a two-to-three page leadership brief, with no cover
+                                page and no model ids or schema terms: architecture vision and strategic outcomes,
+                                the target operating model picture, the application TIME and trust-zone risk
+                                scorecard, the decisions needed by owner, and the plateau and investment timeline
     handoff --work-package <id> Handoff-<id>.md and Handoff-<id>.docx: only the model elements, relationships,
                                 requirements, constraints, principles, open questions, dispensations and
                                 diagrams tied to one Work Package, for the product owner, the solution
@@ -28,6 +32,7 @@ files only; Markdown handoffs are written without it.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 import os
@@ -42,7 +47,8 @@ from pathlib import Path
 
 EXECUTIVE_FILE = "Architecture-Definition-and-Roadmap"
 GOVERNANCE_FILE = "Governance-and-Change-Log"
-PACKS = ("executive", "governance")
+BRIEF_FILE = "Executive-Decision-Brief"
+PACKS = ("executive", "governance", "brief")
 RASTERIZERS = ("cairosvg", "browser", "svglib")
 PDF_CONVERTERS = ("word", "libreoffice")
 SCALE = 2  # PNG pixels per SVG pixel, for crisp print
@@ -93,8 +99,12 @@ class Doc:
     """One document as blocks, written as Markdown (`to_markdown`) and Word (`write_docx`). Inline text may use
     `code` for model ids and **bold**; both writers honour them."""
 
-    def __init__(self, title: str, subtitle: str, meta: list[tuple[str, str]], file_stem: str):
+    def __init__(self, title: str, subtitle: str, meta: list[tuple[str, str]], file_stem: str, cover: bool = True,
+                 landscape: bool = True, max_picture_height: float | None = None):
         self.title, self.subtitle, self.meta, self.file_stem = title, subtitle, meta, file_stem
+        # cover: a title page of its own (else the title heads page one); landscape: wide diagrams get landscape pages;
+        # max_picture_height: inches a diagram may take, for a short document
+        self.cover, self.landscape, self.max_picture_height = cover, landscape, max_picture_height
         self.blocks: list[Block] = []
 
     def h(self, level: int, text: str):
@@ -310,27 +320,34 @@ def write_docx(doc: Doc, path: Path, pictures: dict[str, Path | None], svg_files
     document.core_properties.subject = doc.subtitle
     document.core_properties.author = "aea"
 
-    # cover
-    for _ in range(5):
+    if doc.cover:
+        for _ in range(5):
+            document.add_paragraph()
+        document.add_paragraph(doc.title, style="Title")
+        if doc.subtitle:
+            document.add_paragraph(doc.subtitle, style="Subtitle")
+        if doc.meta:
+            table = document.add_table(rows=0, cols=2)
+            for key, value in doc.meta:
+                cells = table.add_row().cells
+                add_runs(cells[0].paragraphs[0], key, size=10, color=MUTED, bold=True)
+                add_runs(cells[1].paragraphs[0], value, size=10)
         document.add_paragraph()
-    document.add_paragraph(doc.title, style="Title")
-    if doc.subtitle:
-        document.add_paragraph(doc.subtitle, style="Subtitle")
-    if doc.meta:
-        table = document.add_table(rows=0, cols=2)
-        for key, value in doc.meta:
-            cells = table.add_row().cells
-            add_runs(cells[0].paragraphs[0], key, size=10, color=MUTED, bold=True)
-            add_runs(cells[1].paragraphs[0], value, size=10)
-    document.add_paragraph()
-    add_runs(document.add_paragraph(), TRADEMARK_NOTICE, size=8, color=MUTED, italic=True)
-    document.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+        add_runs(document.add_paragraph(), TRADEMARK_NOTICE, size=8, color=MUTED, italic=True)
+        document.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+    else:  # a short document: the title and one line of facts head the first page
+        title = document.add_paragraph()
+        add_runs(title, doc.title, size=22, color=NAVY, bold=True)
+        if doc.subtitle:
+            add_runs(document.add_paragraph(), doc.subtitle, size=11.5, color=MUTED)
+        if doc.meta:
+            add_runs(document.add_paragraph(), "  ·  ".join(f"{k}: {v}" for k, v in doc.meta), size=8.5, color=MUTED)
 
     embedded, figure = 0, 0
     for b in doc.blocks:
         if b.markdown_only:
             continue
-        wide = b.kind == "diagram" and bool(pictures.get(b.diagram.slug)) and landscape_fits_better(svg_size(b.diagram.svg), portrait_box, landscape_box)
+        wide = doc.landscape and b.kind == "diagram" and bool(pictures.get(b.diagram.slug)) and landscape_fits_better(svg_size(b.diagram.svg), portrait_box, landscape_box)
         if wide and not landscape:
             turn(True)
         elif landscape and not (b.kind == "diagram" and wide):
@@ -364,6 +381,8 @@ def write_docx(doc: Doc, path: Path, pictures: dict[str, Path | None], svg_files
             picture = pictures.get(d.slug)
             if picture:
                 usable, tallest = page_box(document.sections[-1])
+                if doc.max_picture_height:
+                    tallest = min(tallest, doc.max_picture_height)
                 width_px, height_px = svg_size(d.svg)
                 width = min(usable, width_px / 96)
                 if height_px and width * height_px / width_px > tallest:
@@ -385,6 +404,8 @@ def write_docx(doc: Doc, path: Path, pictures: dict[str, Path | None], svg_files
             add_runs(caption, d.summary, size=9, color=MUTED)
         elif b.kind == "pagebreak":
             document.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+    if not doc.cover:
+        add_runs(document.add_paragraph(), TRADEMARK_NOTICE, size=7.5, color=MUTED, italic=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     document.save(str(path))
     return embedded
@@ -951,6 +972,7 @@ def executive_pack(r: Reader, by_slug: dict, check: dict, meta: list[tuple[str, 
 
     # Phase C
     applications = r.in_layer("application")
+    technology = r.in_layer("technology")
     if applications:
         doc.pagebreak()
         doc.h(1, "Applications and integration")
@@ -963,9 +985,11 @@ def executive_pack(r: Reader, by_slug: dict, check: dict, meta: list[tuple[str, 
             doc.table(["From", "Relationship", "To", "Detail"], [[r.ref(x["source"]), x["type"] + (f" ({x['access']})" if x.get("access") else ""), r.ref(x["target"]),
                                                                  "; ".join(filter(None, [x.get("label") or "", r.attr_text(x)]))] for x in flows])
         add_diagrams(doc, by_slug, SECTION_DIAGRAMS["applications"])
+        portfolio_section(doc, r)
+        if not technology:
+            trust_zone_section(doc, r)
 
     # Phase D
-    technology = r.in_layer("technology")
     if technology:
         doc.pagebreak()
         doc.h(1, "Deployment and trust zones")
@@ -975,6 +999,7 @@ def executive_pack(r: Reader, by_slug: dict, check: dict, meta: list[tuple[str, 
         doc.table(["Trust zone", "Type", "Element", "Gap", "Attributes"],
                   [[zone(e) or "not zoned", el[e].get("type", ""), r.ref(e), el[e].get("gap") or "", r.attr_text(el[e], skip=r.diagrams.ZONE_KEYS)] for e in technology])
         add_diagrams(doc, by_slug, SECTION_DIAGRAMS["technology"])
+        trust_zone_section(doc, r)
 
     # Phases E and F
     if any(r.kind(e) in ("Work Package", "Plateau") for e in el):
@@ -1025,6 +1050,268 @@ def executive_pack(r: Reader, by_slug: dict, check: dict, meta: list[tuple[str, 
     doc.table(["Severity", "Rule", "Finding", "Where"], [[f["severity"], f.get("rule", ""), f["message"], f.get("element") or f.get("file", "")] for f in findings],
               "The rule check reports no error or warning.")
     return doc
+
+
+# ---------------------------------------------------------------- application portfolio and trust zones
+
+
+TIME_MEANING = {"Tolerate": "Keep running as is, with minimal spend", "Invest": "Build or extend: the target depends on it",
+                "Migrate": "Move its users and data to a successor", "Eliminate": "Switch off; nothing replaces it"}
+FLAG_TEXT = {"unencrypted": "stated unencrypted", "encryption not stated": "encryption not confirmed", "review not passed": "security review not passed",
+             "not reviewed": "no security review recorded", "gap-affected": "changes in this roadmap"}
+
+
+def portfolio_section(doc: Doc, r: Reader, level: int = 2):
+    """Every application's TIME disposition (Tolerate, Invest, Migrate, Eliminate), with the rule and reason, when the
+    model holds an application. The rules are aea_model's TIME_RULES; portfolio-time.md lists them."""
+    core = r.core
+    if not hasattr(core, "time_disposition") or not core.has_applications(r.model, r.pack):
+        return
+    rows = core.time_disposition(r.model, r.pack)
+    counts = core.time_counts(rows)
+    doc.h(level, "Application portfolio disposition (TIME)")
+    doc.p("Each application's disposition, derived deterministically from its `gap`, maturity, an optional `lifecycle` or `status` and its relationships "
+          "to other applications (an optional `time_disposition` overrides it); the first rule that applies decides. `views/portfolio-time.md` lists the rules.")
+    doc.table(["Disposition", "Applications", "Meaning"], [[d, str(counts[d]), TIME_MEANING[d]] for d in core.TIME_DISPOSITIONS])
+    doc.table(["Application", "Gap", "Disposition", "Rule", "Why"],
+              [[r.ref(x["id"]), x["gap"] or "not assessed", x["disposition"], x["rule"], x["basis"] + (f" ({x['note']})" if x["note"] else "")] for x in rows])
+
+
+def trust_zone_section(doc: Doc, r: Reader, level: int = 2):
+    """The interfaces, services and data flows that cross a trust-zone boundary, riskiest first."""
+    core = r.core
+    if not hasattr(core, "trust_zone_crossings"):
+        return
+    result = core.trust_zone_crossings(r.model, r.pack)
+    doc.h(level, "Cross-trust-zone interfaces and data")
+    if not result["zones"]:
+        doc.note("No trust zone is recorded yet (`trust_zone` or `zone` on a node or application, or a linked Location), so boundary crossings cannot be found.")
+        return
+    c = result["counts"]
+    doc.p(f"Zones: {', '.join(result['zones'])}. {len(result['crossings'])} interface, service or data flow crossing{'s' if len(result['crossings']) != 1 else ''} "
+          f"a zone boundary: {c['high']} high, {c['medium']} medium and {c['low']} low risk. High: stated unencrypted, or encryption not stated, no security "
+          "review and the crossing changes in the roadmap or touches sensitive data; low: encrypted and reviewed.")
+    doc.table(["Risk", "From (zone)", "To (zone)", "Kind", "Encrypted", "Reviewed", "Flags"],
+              [[x["risk"], f"{r.ref(x['source'])} ({x['source_zone']})", f"{r.ref(x['target'])} ({x['target_zone']})",
+                x["kind"] + (f" ({x['access']})" if x["access"] else ""), x["encryption"], x["review"], ", ".join(x["flags"])] for x in result["crossings"]],
+              "No interface, service or data flow crosses a zone boundary.")
+    if result["unresolved"]:
+        doc.note(f"{len(result['unresolved'])} link{'s' if len(result['unresolved']) != 1 else ''} between the application and technology layers "
+                 "have one zoned and one unzoned end, and cannot be judged yet: " + "; ".join(f"{r.name(u['source'])} to {r.name(u['target'])}" for u in result["unresolved"][:8])
+                 + ("…" if len(result["unresolved"]) > 8 else "") + ".")
+
+
+# ---------------------------------------------------------------- executive decision brief
+
+
+ID_LIKE = re.compile(r"\b[a-z0-9]+(?:-[a-z0-9]+)+\b")
+CODE_SPAN = re.compile(r"`([^`]*)`")
+BRIEF_LIST = 6  # names listed in one brief cell before "and N more"
+BRIEF_DECISIONS = 12  # decisions listed in the brief before "and N more"
+BRIEF_PER_OWNER = 3  # decisions listed for one owner in the brief
+
+
+def plain(r: Reader, text) -> str:
+    """Text for a leadership reader: element ids (of the whole repository, so another initiative's too) become element
+    names, in `code` or bare; an id-shaped word in `code` with a model id prefix (cap-, app-, wp-...) that names no element
+    becomes words; `code` marks are dropped. Bare hyphenated words that are not ids (end-of-life) are left alone."""
+    everything = r.model.full.elements if getattr(r.model, "full", None) else r.model.elements
+    prefixes = {e.split("-", 1)[0] for e in everything if "-" in e}
+
+    def known(token: str) -> str:
+        return (everything[token].get("name") or token.split("-", 1)[1].replace("-", " ").capitalize()) if token in everything else token
+
+    def coded(token: str) -> str:
+        head, _, rest = token.partition("-")
+        if token not in everything and ID_LIKE.fullmatch(token) and head in prefixes and rest:
+            return rest.replace("-", " ").capitalize()
+        return ID_LIKE.sub(lambda m: known(m.group(0)), token)
+
+    text = CODE_SPAN.sub(lambda m: coded(m.group(1).strip()), str(text or ""))
+    return ID_LIKE.sub(lambda m: known(m.group(0)), text)
+
+
+def some(names: list[str], limit: int = BRIEF_LIST) -> str:
+    names = list(dict.fromkeys(n for n in names if n))
+    return ", ".join(names[:limit]) + (f" and {len(names) - limit} more" if len(names) > limit else "")
+
+
+def plural(n: int, one: str, many: str | None = None) -> str:
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
+def brief_vision(doc: Doc, r: Reader, check: dict):
+    core, el = r.core, r.el
+    doc.h(1, "Architecture vision and strategic outcomes")
+    if r.initiative:
+        doc.p(f"**Scope:** the {r.initiative.get('name') or plain(r, r.initiative['id'])} initiative, with the shared enterprise elements it builds on.")
+    case = {}
+    if hasattr(core, "has_business_case") and core.has_business_case(r.model):
+        bc = core.business_case(r.model, r.pack)
+        case = bc["enterprise"] or next(iter(bc["initiative_cases"].values()), {}) or {}
+    intent = case.get("strategic_intent") or case.get("summary")
+    if intent:
+        doc.p(f"**Strategic intent:** {plain(r, core.case_text(intent))}" + (f" Sponsor: {plain(r, case['sponsor'])}." if case.get("sponsor") else ""))
+    rows = []
+    for kind, label in (("Driver", "Why we must change"), ("Goal", "What we aim for"), ("Outcome", "Outcomes we commit to")):
+        ids = r.of(kind)
+        if kind == "Outcome":
+            stated = [plain(r, o) for o in case.get("outcomes") or []]
+            names = stated + [r.name(e) + (f" ({plain(r, core.attribute_value(r.attrs(el[e])['measures'], '; '))})" if r.attrs(el[e]).get("measures") else "") for e in ids]
+        else:
+            names = [r.name(e) for e in ids]
+        if names:
+            rows.append([label, some([plain(r, n) for n in names])])
+    doc.table(["Theme", "What the architecture answers to"], rows, "No driver, goal or outcome is recorded yet.")
+    gates = check.get("gates") or {}
+    reached = [g for g in gates.get("gates", []) if g["status"] != "not-started"]
+    if reached:
+        word = {"pass": "ready", "warn": "ready with caveats", "fail": "not ready"}
+        doc.p("**Review board readiness:** " + "; ".join(f"{g['title']}: {word.get(g['status'], g['status'])}" for g in reached) + ".")
+
+
+def brief_operating_model(doc: Doc, r: Reader, by_slug: dict):
+    core = r.core
+    doc.h(1, "Target operating model")
+    if not hasattr(core, "operating_model") or not core.has_assessed_gaps(r.model, r.pack):
+        doc.note("The change from baseline to target is not assessed yet, so the target operating model cannot be shown.")
+        return
+    dims = core.operating_model(r.model, r.pack)
+    total = lambda k: sum(d["counts"][k] for d in dims)
+    moving = sorted((d for d in dims if d["counts"]["new"] + d["counts"]["enhanced"] + d["counts"]["eliminated"]),
+                    key=lambda d: -(d["counts"]["new"] + d["counts"]["enhanced"] + d["counts"]["eliminated"]))
+    doc.p(f"Across the nine operating model dimensions, the target adds {total('new')} new and enhances {total('enhanced')} elements, and retires "
+          f"{total('eliminated')}. Most change falls in: {some([d.get('short', d['title']).lower() for d in moving], 4) or 'no dimension yet'}.")
+    picture = by_slug.get(SECTION_DIAGRAMS["operating-model"][0])
+    if picture is not None:
+        doc.diagram(dataclasses.replace(picture, phase="baseline to target", summary="What is retired, carried over, enhanced and new in each "
+                                        "operating model dimension; the tiles count elements in the baseline and in the target."))
+
+
+def brief_scorecard(doc: Doc, r: Reader):
+    core = r.core
+    doc.h(1, "Application TIME and trust-zone risk scorecard")
+    if hasattr(core, "time_disposition") and core.has_applications(r.model, r.pack):
+        rows = core.time_disposition(r.model, r.pack)
+        counts = core.time_counts(rows)
+        doc.p(f"{plural(len(rows), 'application')} in scope: " + ", ".join(f"{counts[d]} {d.lower()}" for d in core.TIME_DISPOSITIONS) + ".")
+        doc.table(["Disposition", "Count", "What it means", "Applications"],
+                  [[d, str(counts[d]), TIME_MEANING[d], some([x["name"] for x in rows if x["disposition"] == d]) or "none"] for d in core.TIME_DISPOSITIONS])
+    else:
+        doc.note("No application is modelled yet, so the portfolio cannot be scored.")
+    if not hasattr(core, "trust_zone_crossings"):
+        return
+    result = core.trust_zone_crossings(r.model, r.pack)
+    if not result["zones"]:
+        doc.note("No trust zone is recorded yet, so boundary risk cannot be scored.")
+        return
+    c = result["counts"]
+    doc.p(f"**Trust-zone boundaries:** {plural(len(result['crossings']), 'interface or data flow', 'interfaces and data flows')} cross between "
+          f"{plural(len(result['zones']), 'zone')}: {c['high']} high, {c['medium']} medium and {c['low']} low risk"
+          + (f"; {plural(len(result['unresolved']), 'link')} cannot be judged yet because one end has no zone." if result["unresolved"] else "."))
+    top = [x for x in result["crossings"] if x["risk"] != "low"][:BRIEF_LIST]
+    doc.table(["Risk", "Boundary", "What crosses it", "Why it matters"],
+              [[x["risk"].capitalize(), f"{x['source_zone']} to {x['target_zone']}", f"{r.name(x['source'])} to {r.name(x['target'])} ({x['kind']})",
+                ", ".join(FLAG_TEXT.get(f, f) for f in x["flags"]) or "encrypted and reviewed"] for x in top],
+              "Every boundary crossing is encrypted and reviewed." if result["crossings"] else "No interface or data flow crosses a zone boundary.")
+
+
+def brief_decisions(doc: Doc, r: Reader, check: dict):
+    doc.h(1, "Decisions needed")
+    questions = r.model.open_questions
+    gates = check.get("gates") or {}
+    current = next((g for g in gates.get("gates", []) if g.get("current")), None)
+    blocking = [i for i in (current or {}).get("items", []) if i["status"] == "fail"]
+    caveats = [i for i in (current or {}).get("items", []) if i["status"] == "warn"]
+    unowned = [q for q in questions if not q.get("owner")]
+    doc.p(f"{plural(len(questions), 'decision')} {'is' if len(questions) == 1 else 'are'} open" + (f", {len(unowned)} without an owner yet" if unowned else "")
+          + (f". At the {current['title']} gate, {plural(len(blocking), 'check')} must be fixed before approval and {len(caveats)} carry caveats." if current else "."))
+    actions = [f"**Fix before approval:** {plain(r, i['title'])}" for i in blocking] + [f"**Review with the board:** {plain(r, i['title'])}" for i in caveats[:4]]
+    doc.bullets(actions)
+    groups = sorted(questions_by_owner(r, questions), key=lambda kv: (kv[0] == "", -len(kv[1]), kv[0].lower()))
+    shown, rest = 0, []
+    for owner, items in groups:
+        room = min(BRIEF_PER_OWNER, BRIEF_DECISIONS - shown)
+        label = plain(r, owner) if owner else "Owner to be assigned"
+        if room <= 0:
+            rest.append(f"{label} ({len(items)})")
+            continue
+        doc.h(2, f"{label} ({plural(len(items), 'decision')})")
+        lines = []
+        for q in items[:room]:
+            about = q.get("about")
+            concerns = f" (concerns {r.name(about)})" if about in r.el else ""
+            lines.append(f"**Decide:** {plain(r, q['question'])}{concerns}")
+        shown += len(lines)
+        doc.bullets(lines)
+    if len(questions) > shown:
+        doc.note(f"{plural(len(questions) - shown, 'more decision')} {'is' if len(questions) - shown == 1 else 'are'} listed in the Architecture Definition and Roadmap pack"
+                 + (f", including those for {', '.join(rest)}." if rest else "."))
+    if not questions:
+        doc.p("No open decision is recorded.")
+
+
+def brief_roadmap(doc: Doc, r: Reader):
+    core, el = r.core, r.el
+    doc.h(1, "Transition plateaus and investment timeline")
+    sequence = core.plateau_sequence(r.model, r.pack)
+    placed = core.work_package_plateaus(r.model, r.pack, sequence)
+    if not sequence and not placed:
+        doc.note("No transition plateau or work package is planned yet.")
+        return
+    bc = core.business_case(r.model, r.pack) if hasattr(core, "business_case") else None
+    cur = bc["currency"] if bc else None
+    by_plateau = {p["id"]: p for p in (bc or {}).get("plateaus", [])}
+    as_date = r.diagrams.as_date
+
+    def timing(wps):
+        starts = [d for w in wps for d in [as_date(r.attrs(el[w]).get("start"))] if d]
+        ends = [d for w in wps for d in [as_date(r.attrs(el[w]).get("end"))] if d]
+        return f"{min(starts).isoformat() if starts else '…'} to {max(ends).isoformat() if ends else '…'}" if starts or ends else "not dated"
+
+    def money(entry):
+        if not entry or entry["total"] is None:
+            return "not priced" if entry and entry["work_packages"] else "—"
+        return core.money(entry["total"], cur) + (f" (+{entry['not_priced']} not priced)" if entry["not_priced"] else "")
+
+    def readiness(entry):
+        if not entry:
+            return "—"
+        parts = [f"{entry['not_ready']} not ready" if entry["not_ready"] else "", f"{entry['at_risk']} at risk" if entry["at_risk"] else ""]
+        return ", ".join(p for p in parts if p) or "no concern stated"
+
+    rows = []
+    for i, p in enumerate(list(sequence) + ([None] if any(v is None for v in placed.values()) else []), 1):
+        wps = [w for w in placed if placed[w] == p]
+        label = f"{i}. {r.name(p)}" if p else "Not placed on a plateau"
+        rows.append([label, some([r.name(w) for w in wps], 5) or "starting point", timing(wps) if wps else "—", money(by_plateau.get(p)), readiness(by_plateau.get(p))])
+    if bc and bc["work_packages"]:
+        rows.append(["**Total**", plural(len(bc["work_packages"]), "work package"), timing([w["id"] for w in bc["work_packages"]]), money(bc["total"]), readiness(bc["total"])])
+    doc.table(["Plateau", "Work packages", "Timing", "Investment", "Readiness"], rows)
+    risks = [plain(r, x["text"]) for x in (bc or {}).get("risks", [])][:4]
+    if risks:
+        doc.p("**Risks to the plan:** " + "; ".join(risks) + ".")
+
+
+def brief_pack(r: Reader, by_slug: dict, check: dict, meta: list[tuple[str, str]]) -> Doc:
+    """Executive-Decision-Brief: two to three pages for leadership, with no model ids or schema terms, built from the
+    same model as the executive pack: vision and outcomes, the target operating model picture, the application TIME and
+    trust-zone risk scorecard, the decisions needed by owner, and the plateau and investment timeline."""
+    doc = Doc("Executive Decision Brief", "What the architecture changes, what it risks, and what leadership needs to decide",
+              meta, BRIEF_FILE, cover=False, landscape=False, max_picture_height=4.0)
+    brief_vision(doc, r, check)
+    brief_operating_model(doc, r, by_slug)
+    brief_scorecard(doc, r)
+    brief_decisions(doc, r, check)
+    brief_roadmap(doc, r)
+    doc.note("The Architecture Definition and Roadmap pack holds the detail behind every figure here, with the full list of decisions and checks.")
+    return doc
+
+
+def brief_meta(model_name: str, today: dt.date, phase: str | None, r: Reader) -> list[tuple[str, str]]:
+    scope = [("Scope", r.initiative.get("name") or plain(r, r.initiative["id"]))] if r.initiative else []
+    stage = PHASE_NAMES.get(phase, "not started")
+    return [("Architecture", model_name), ("Date", today.isoformat()), *scope, ("Stage reached", stage[:1].upper() + stage[1:])]
 
 
 def record_key(r: Reader, eid: str):
@@ -1372,7 +1659,12 @@ def publish(model, pack, core, diagrams, out: Path, packs: tuple, check: dict, d
         if name == "governance" and len(packs) > 1 and not (r.records or any(r.kind(e) in core.IMPLEMENTATION_TYPES for e in r.el)):
             result.setdefault("notices", []).append("no implementation or governance records in the model yet; the governance pack was not written")
             continue
-        doc = executive_pack(r, by_slug, check, meta) if name == "executive" else governance_pack(r, by_slug, drift, meta, check.get("gates"))
+        if name == "executive":
+            doc = executive_pack(r, by_slug, check, meta)
+        elif name == "brief":
+            doc = brief_pack(r, by_slug, check, brief_meta(model_name, r.today, check.get("phase"), r))
+        else:
+            doc = governance_pack(r, by_slug, drift, meta, check.get("gates"))
         path = out / f"{doc.file_stem}.docx"
         write_docx(doc, path, pngs, svgs)
         docs.append(path)

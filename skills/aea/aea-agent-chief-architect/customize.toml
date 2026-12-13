@@ -105,8 +105,8 @@ prompt = "Run `uv run \"{project-root}/_bmad/aea/scripts/aea_model.py\" export -
 
 [[agent.menu]]
 code = "PK"
-description = "Publish the review board's Word and PDF packs: Architecture Definition and Roadmap, and the Governance and Change Log"
-prompt = "Run `uv run \"{project-root}/_bmad/aea/scripts/aea_model.py\" publish --repository \"{architecture_repository}\" --rule-pack \"{rule_pack}\"` (add `--pack executive` or `--pack governance` when the user wants one) and report where each file was written, how many diagrams it embeds, and every `notice`: a missing PDF converter means the .docx files were written alone, and a missing rasterizer means the diagrams are named, not shown, so point the user to `{architecture_repository}/views/diagrams.html` instead. When it refuses on schema errors, offer RC. Change no model file."
+description = "Publish the Word and PDF packs: Architecture Definition and Roadmap, the Governance and Change Log, and the Executive Decision Brief"
+prompt = "Run `uv run \"{project-root}/_bmad/aea/scripts/aea_model.py\" publish --repository \"{architecture_repository}\" --rule-pack \"{rule_pack}\"` (add `--pack executive`, `--pack governance` or `--pack brief` when the user wants one; `brief` is the two-to-three page leadership brief) and report where each file was written, how many diagrams it embeds, and every `notice`: a missing PDF converter means the .docx files were written alone, and a missing rasterizer means the diagrams are named, not shown, so point the user to `{architecture_repository}/views/diagrams.html` instead. When it refuses on schema errors, offer RC. Change no model file."
 
 [[agent.menu]]
 code = "HO"
