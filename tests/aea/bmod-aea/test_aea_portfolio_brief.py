@@ -461,7 +461,7 @@ class CliAndDocsTest(unittest.TestCase):
         for text, where in ((readme, "README"), (changelog, "CHANGELOG"), (aea_model.__doc__, "aea_model docstring")):
             for expected in ("portfolio-time.md", "--pack brief", "TIME"):
                 self.assertIn(expected, text, where)
-        self.assertIn("## 1.4.0 - unreleased", changelog)
+        self.assertIn("## 1.4.0 - 2026-12-13", changelog)
         skill = (ROOT / "skills" / "aea" / "aea-agent-chief-architect" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("--pack brief", skill)
         self.assertEqual(TRADEMARK_MISUSE.findall(aea_model.__doc__.replace("TOGAF® and ArchiMate® are registered trademarks", "")), [])

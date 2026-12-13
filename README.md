@@ -34,16 +34,16 @@
 | `RC` | Rule check for the latest phase reached |
 | `RR` | Review board readiness: the rule check and the ARB gate checklists (`gate-check`) |
 | `EX` | ArchiMate® Model Exchange XML export |
-| `PK` | Publish the review board's Word and PDF packs |
+| `PK` | Publish the Word and PDF packs: Architecture Definition and Roadmap, Governance and Change Log, and the Executive Decision Brief (`--pack brief`) |
 | `HO` | Hand one work package to Sofia, Winston and Amelia as a scoped context package |
 
 Metamodel extensions are not built yet. Vijay states this explicitly and offers to record the request as an open question in the model.
 
 ## The rule pack
 
-`skills/aea/bmod-aea/scripts/aea-rules.yaml` holds 167 independently authored modeling and governance rules:
+`skills/aea/bmod-aea/scripts/aea-rules.yaml` (rule pack 0.9.0) holds 167 independently authored modeling and governance rules (47 entity mappings `E`, 72 relationship rules `R` and 48 phase governance rules `G`):
 
-* **167 modeling rules**, practitioner-verified for consistency with standard enterprise architecture conventions and ArchiMate® 3.2 exchange interoperability; the newest application-, technology- and implementation-layer rules were also verified by a local Archi import and validator run (`verified_via: [practitioner-review, archi-import]`);
+* **103 modeling rules**, practitioner-verified for consistency with standard enterprise architecture conventions and ArchiMate® 3.2 exchange interoperability; the newest application-, technology- and implementation-layer rules were also verified by a local Archi import and validator run (`verified_via: [practitioner-review, archi-import]`);
 * **64 house rules**, project-specific method policies adopted and signed off explicitly;
 * **0 unverified rules**.
 
@@ -67,7 +67,7 @@ The model is stored as plain YAML—one file per architecture layer—under your
 | `check --phase preliminary\|a\|b\|c\|d\|ef\|g\|h` | Runs schema, relationship, and phase completeness checks, and lists the warnings earlier phases' checks still raise (such as an owner pending) apart from the phase's own, and warns when two or more active initiatives change the same capability, application, technology node or baseline element (`initiative-collision`) or when a Work Package that triggers, flows to or feeds a Deliverable to another lands on a later Plateau than it (`plateau-sequence`). `--report` writes Markdown. |
 | `trace --vision <doc>` | Lines up every labeled vision item and open decision with the model. |
 | `render` | Writes the capability map, value streams, ownership, motivation trace, and gap analysis views, and for Phase C the application portfolio, services, application-to-business, application-to-data, and data trace views, and for Phase D the technology portfolio, technology-to-application, and deployment views, and for Phases E and F the roadmap, gaps and work-package views, plus a principles catalog once the model holds a Principle, and an attributes view of every element and relationship `attributes` value. It also draws the diagrams each phase's model supports (motivation line of sight and scope for the Preliminary Phase and Phase A, a capability heat map and value stream flow for Phase B, application integration flow for Phase C, deployment and trust zones for Phase D, an operating model transition once any element carries a `gap`, transition plateaus and a migration roadmap for Phases E and F, governance and drift for Phases G and H) as Mermaid (`.mmd`) and self-contained SVG files in `views/diagrams/`, with `views/diagrams.md` and `views/diagrams.html` to browse them. `--no-diagrams` skips them. Once any element carries a `gap`, it also writes `operating-model.md`, the baseline against the target operating model across nine dimensions, read from the model alone: capabilities and maturity uplift, value streams and business services, processes and functions, channels (business and application interfaces, plus elements carrying an optional `channel` or `channels` tag) and locations and trust zones, then the enablers: organization and people, technology, applications and platforms, data, and governance. A dimension the model holds nothing for is listed as not modelled yet. The view comes with the operating model transition diagram (what is retired, carried over, enhanced and new in each dimension) at its top; the executive pack carries the same comparison and diagram. Once the model holds a Driver, Goal, Requirement or Constraint it writes `traceability.md`, each one traced down the motivation line of sight to the architecture elements realizing it, the Gaps concerning those and the Work Packages and Plateaus that deliver them, with the requirements no work package or gap addresses listed apart. Once `manifest.yaml` or an initiative carries a `business_case`, or a Work Package or Goal carries `cost_estimate`, `benefit_summary` or `readiness` (all optional), it writes `business-case.md`: strategic intent and outcomes, investment rolled up by Plateau and by initiative, benefits by goal, and readiness and risks. Once the model holds an application (or any element carries a trust zone), it writes `portfolio-time.md`: each application's TIME disposition (**T**olerate, **I**nvest, **M**igrate, **E**liminate), derived deterministically by seven documented rules from its `gap`, `baseline_maturity` and `target_maturity`, an optional `lifecycle` or `status`, and its relationships to other applications (a successor that `replaces` it, or a `new` or `enhanced` one realizing the same thing), with an optional `time_disposition` override; then the cross-trust-zone interface and data summary: every `flow`, `triggering`, `serving` or `access` relationship whose ends sit in different trust zones (stated `trust_zone` or `zone`, a linked Location, or carried from the node, artifact or technology service hosting an element), rated high, medium or low from the relationship's optional `encrypted` and `security_review` attributes, whether either end changes in the roadmap, and whether it touches sensitive data. None of these keys is required. |
-| `export --format archimate-xml` | Writes ArchiMate® 3.x Model Exchange File Format XML, which opens in Archi and other exchange-capable modeling tools. Element and relationship `attributes` become properties. |
+| `export --format archimate-xml` | Writes ArchiMate® 3.2 Model Exchange File Format XML, which opens in Archi and other exchange-capable modeling tools. Element and relationship `attributes` become properties. |
 | `diff --since <snapshot> --phase` | Reports elements and relationships added, removed, renamed, retyped, or changed, plus open-question changes since a snapshot; with `--phase`, what that phase may not touch. |
 | `publish --pack all\|executive\|governance\|brief` | Writes consolidated Word packs to `publish/`: `Architecture-Definition-and-Roadmap.docx` (cover, executive summary and review-board readiness, open decisions by owner, the ARB gate readiness summary, the business case and value realization when one is recorded, the baseline and target operating model with its transition diagram once gaps are assessed, then each phase reached with its tables and embedded diagrams, assumptions and rule-check findings) and `Governance-and-Change-Log.docx` (Phase G and H compliance assessments, contracts, dispensations active and not, change requests, the governance and change gate's checklist, and a drift summary) and `Executive-Decision-Brief.docx` (`--pack brief`, or with `all`): a two-to-three page leadership brief with no cover page and no model ids or schema terms, holding the architecture vision and strategic outcomes (drivers, goals, outcomes, review-board readiness), the target operating model picture, the application TIME and trust-zone risk scorecard, the decisions needed grouped by owner, and the transition plateau and investment timeline. The executive pack also gains the application TIME table (under applications and integration) and the cross-trust-zone summary (under deployment and trust zones). Covers name the repository by a project-relative path (relative to the working folder, the nearest project root, or `~`) rather than the full local path. Diagrams are embedded as PNG pictures through cairosvg, a headless Edge or Chrome, or svglib, whichever works (`--rasterizer`); `--pdf auto` adds PDF copies through Microsoft Word on Windows or LibreOffice, and with neither writes the `.docx` alone with a notice. |
 | `handoff --work-package <id>\|--all\|--list` | Writes one Work Package's scoped context package to `handoff/<id>/`: `Handoff-<id>.md` for language models and review, `.docx` and `.pdf` for people, holding only the elements, relationships, requirements, constraints, non-functional attributes, principles, open questions, dispensations and diagrams tied to it, for Sofia (product owner), Winston (solution architect) and Amelia (developer). |
@@ -100,31 +100,35 @@ Then ask your agent to run `bmad setup aea`. It asks one question, where the arc
 7. **Phases E and F:** "build the architecture roadmap". It coaches the Migration Plan from the gap analysis and models work packages, deliverables, plateaus and gaps.
 8. **Review:** "is our architecture ready for the review board?"
 9. **Export:** "export the model to ArchiMate XML", then open `architecture/exports/archimate-model.xml` in Archi.
-10. **Publish:** "publish the review board pack" (`PK`). Open `architecture/views/diagrams.html` any time for the diagrams; `architecture/publish/` holds the Word and PDF packs.
+10. **Publish:** "publish the review board pack" (`PK`), or "write the executive decision brief" for a two-to-three page leadership summary. Open `architecture/views/diagrams.html` any time for the diagrams; `architecture/publish/` holds the Word and PDF packs.
 11. **Hand off:** "hand the KYC work package to Winston" (`HO`). `architecture/handoff/<id>/` holds the scoped Markdown, Word and PDF package for Sofia, Winston and Amelia.
 
 ## Examples
 
 `examples/` holds two worked examples. Both use **illustrative sample data only**: Northbridge Financial is a fictional firm, and its financial-services setting is an example, not a scope.
 
-- `examples/messy-memo/`: an unstructured CEO memo taken through Phase A, then Phase B, then a messy CIO email taken through Phase C, then infrastructure notes taken through Phase D, then the gap analysis taken through Phases E and F into a migration roadmap, with zero reformatting between them.
+- `examples/messy-memo/`: an unstructured CEO memo taken through Phase A, then Phase B, then a messy CIO email taken through Phase C, then infrastructure notes taken through Phase D, then the gap analysis taken through Phases E and F into a migration roadmap, with zero reformatting between them. Its `views/` include the operating model, traceability and application portfolio (TIME) views.
 - `examples/northbridge-business-architecture/`: a Phase B business architecture built from a written vision, with an Architecture Review Board Charter and a business-only capability-gap roadmap (Phases E and F on the business layer alone). It also serves as the checker's regression baseline.
 
-## Known limits (v0.6)
+## Known limits (v1.4.0)
 
 - `trace` matches open decisions to open questions by the label they mention and by count, not by question wording or owner.
 - The Preliminary Phase and Phases A to H are built. The Preliminary Phase sets principles (and optionally an ARB Charter document): framework tailoring and metamodel extensions are deferred.
 - Phases G and H record their findings as Requirements, Constraints and open questions and only append to the model; their checks (G45-G48) are source tracing and question ownership. A change that alters an earlier phase's elements goes back to that phase, and a new ADM cycle starts again at Phase A.
 - Phases E and F plan at quarter granularity at most: schedules, budgets and resource plans are out of scope, and a Plateau's `order` is not written to the exchange file.
-- `principle_scope` is kept in the model's `attributes` but, like other attributes, is not written to the exchange file.
 - Technology Interface has an element mapping but no relationship rule yet; only the generic rules apply to it.
 - Phase D stops at platforms and networks: sizing, addressing, configuration and deployment pipelines are out of scope.
 - Phase C stops at named interfaces: API contracts, schemas and hosting are out of scope.
+- The TIME disposition and trust-zone risk ratings read only what the model records. With no `trust_zone`, `zone` or Location the crossing summary is empty, and a crossing with no `encrypted` or `security_review` attribute is rated as unconfirmed, not as safe. A successor the model does not link (by a `replaces` label or a shared realization) is not inferred, so a retiring application without one is classified Eliminate.
+- `promote` re-serializes the layer files it rewrites, so YAML comments in them are not kept (the pre-promotion snapshot holds the originals).
+- The Executive Decision Brief is sized for two to three pages by capping its lists (three decisions per owner, twelve in all, six names per cell); a very large model's full detail stays in the Architecture Definition and Roadmap pack.
 
 ## Development
 
 ```bash
-uv run --with pytest --with pyyaml pytest tests/aea
+uv run --with pytest --with pyyaml --with python-docx pytest tests/aea
+# or, with a local virtual environment holding pyyaml and python-docx:
+python -m unittest discover -s tests/aea/bmod-aea
 ```
 
 `evals/` holds trigger queries for each skill and a routing matrix (`evals/suites/aea-routing/`) for BMad's `bmad-eval`. `docs/design/` keeps the build plans.
