@@ -66,8 +66,18 @@ Commands, each printing one JSON object on stdout:
             nothing is written. --dry-run prints the plan, a YAML diff and the check, and writes nothing
   ingest-decision  --source <file.json|file.yaml> [--dry-run]: a return receipt from Winston (sa), Sofia (po) or the
             review board (arb): ADRs and building block selections, waivers with expiries, work package status
-            (planned -> in_progress -> completed) and closed open questions, written as Phase G governance records;
-            strict validation, then the post-merge check and gate-check summary
+            (planned -> in_progress -> completed) and closed open questions, written as Phase G governance records,
+            and change requests ({id, title, kind: incremental | targeted_update | new_cycle, status: raised |
+            under_review | approved | rejected | deferred | implemented, rationale, driver, work_package, applies_to}),
+            written as Phase H Change Management records (Requirements cited `Change Management, Change requests,
+            CR<n>`, numbered after the CRs already recorded) with association links to their drivers ("driven by"),
+            work packages ("implemented by") and applies_to elements ("applies to"); strict validation, then the
+            post-merge check and gate-check summary
+  migrate-rules  [--workspace <dir>] [--repository <dir>] [--dry-run]: rewrites every `rule_pack` reference to the
+            legacy togaf-archimate-rules.yaml in <workspace>/_bmad/config.toml and <repository>/manifest.yaml (default
+            <workspace>/architecture) to aea-rules.yaml, line by line so comments and layout are kept, and reports
+            each file and line it updated (`updated`), the files scanned with nothing to change (`unchanged`) and those
+            absent (`missing`); a `rule-pack-target-missing` warning names a rewritten path with no aea-rules.yaml at it
   trace     --vision: which labelled items of a Phase A Architecture Vision the model holds, and
             which model sources or open decisions do not line up with it. v0.1 limit: open decisions
             match open questions by the label they mention (or `model`) and by count, not by question
@@ -125,8 +135,11 @@ element), rated high, medium or low from its optional `encrypted` and `security_
 changes, and whether it touches sensitive data. Nothing new is required in the YAML. The executive pack carries both;
 `publish --pack brief` puts their scorecard in the Executive Decision Brief.
 
-A --rule-pack named togaf-archimate-rules.yaml (the pack's name before v0.2) that no longer loads is
-replaced by aea-rules.yaml beside it, or beside this script, with a `notice` saying so.
+A --rule-pack named togaf-archimate-rules.yaml (the pack's name before v0.2) that is missing or no longer loads
+never fails the load: aea-rules.yaml beside it is used when it loads, else the bundled aea-rules.yaml beside this
+script, with a `notice` and a structured warning ({code: legacy-rule-pack, severity, requested, used, bundled,
+reason, skipped, action}) on stderr and in the `warnings` of check, init, rules, gate-check, ingest and
+ingest-decision.
 
 Exit 0 on success (check: no errors; gate-check: no gate fails), 1 when check, gate-check, render, export, publish,
 handoff or trace finds problems, 2 on a usage or input error.
@@ -150,6 +163,7 @@ import yaml
 
 DEFAULT_RULE_PACK = Path(__file__).resolve().parent / "aea-rules.yaml"
 LEGACY_RULE_PACK_NAME = "togaf-archimate-rules.yaml"  # the pack's name before v0.2.0; old installs still point at it
+LEGACY_RULE_PACK_WARNING = "legacy-rule-pack"
 MODEL_SCHEMA = Path(__file__).resolve().parent / "model-schema.yaml"
 DIAGRAMS_SCRIPT = Path(__file__).resolve().parent / "aea_diagrams.py"  # optional: render skips diagrams, with a notice, without it
 PUBLISH_SCRIPT = Path(__file__).resolve().parent / "aea_publish.py"  # needed by publish and handoff only
@@ -267,7 +281,8 @@ def settled(entry: dict) -> bool:
 def load_pack(rule_pack: str | None) -> "RulePack":
     """The rule pack at `rule_pack`, or the default beside this script. A pack still named
     togaf-archimate-rules.yaml that is missing or fails to load is a stale config from before the
-    v0.2.0 rename: aea-rules.yaml beside it (else beside this script) is used, with `notice` set."""
+    v0.2.0 rename: it never fails the load. aea-rules.yaml beside it is used when that loads, else the
+    bundled aea-rules.yaml beside this script, with `warning` (structured) and `notice` (one line) set."""
     path = Path(rule_pack) if rule_pack else DEFAULT_RULE_PACK
     if path.name != LEGACY_RULE_PACK_NAME:
         return RulePack(load_yaml(path), path)
@@ -275,18 +290,40 @@ def load_pack(rule_pack: str | None) -> "RulePack":
         return RulePack(load_yaml(path), path)  # a legacy-named pack migrated to the current schema still counts
     except InputError as exc:
         reason = str(exc)
-    replacement = path.with_name(DEFAULT_RULE_PACK.name)
-    if not replacement.is_file():
-        replacement = DEFAULT_RULE_PACK
-    pack = RulePack(load_yaml(replacement), replacement)
-    pack.notice = (f"{path} is the rule pack's name before v0.2.0 and does not load ({reason}); used {replacement} instead. "
-                   f"Point modules.aea.rule_pack in _bmad/config.toml at {replacement}, or migrate your tailored copy.")
-    print(json.dumps({"notice": pack.notice}), file=sys.stderr)
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:  # a v0.1 pack can be malformed in ways the schema checks do not name
+        reason = f"rule pack {path} is malformed ({type(exc).__name__}: {exc})"
+    skipped, pack = [], None
+    for candidate in dict.fromkeys((path.with_name(DEFAULT_RULE_PACK.name), DEFAULT_RULE_PACK)):
+        if not candidate.is_file():
+            continue
+        try:
+            pack = RulePack(load_yaml(candidate), candidate)
+            break
+        except InputError as exc:
+            skipped.append({"path": str(candidate), "reason": str(exc)})
+    if pack is None:  # only when the bundled pack itself is broken or gone: the install, not the config, is at fault
+        raise InputError((f"{path} is the rule pack's name before v0.2.0 and does not load ({reason}), and no aea-rules.yaml loads in its place: "
+                         + "; ".join(f"{s['path']}: {s['reason']}" for s in skipped)) if skipped else f"{DEFAULT_RULE_PACK} is missing; reinstall the aea module")
+    action = f"Point modules.aea.rule_pack in _bmad/config.toml at {pack.path}, or migrate your tailored copy."
+    pack.warning = {"code": LEGACY_RULE_PACK_WARNING, "severity": "warning", "requested": str(path), "used": str(pack.path),
+                    "bundled": pack.path == DEFAULT_RULE_PACK, "reason": reason, "skipped": skipped, "action": action}
+    pack.notice = f"{path} is the rule pack's name before v0.2.0 and does not load ({reason}); used {pack.path} instead. {action}"
+    print(json.dumps({"warning": pack.warning, "notice": pack.notice}), file=sys.stderr)
     return pack
+
+
+def with_pack_warning(result: dict, pack: "RulePack") -> dict:
+    """Carries a replaced rule pack's `notice` and structured `warnings` into a command's JSON result."""
+    if pack.notice:
+        result["notice"] = pack.notice
+    if pack.warning:
+        result["warnings"] = [pack.warning]
+    return result
 
 
 class RulePack:
     notice: str | None = None  # set by load_pack when it replaced a stale pack
+    warning: dict | None = None  # the same, structured: {code, severity, requested, used, bundled, reason, skipped, action}
 
     def __init__(self, data, path: Path):
         if not isinstance(data, dict):
@@ -1312,8 +1349,7 @@ def run_check(args) -> int:
     }
     if model.initiative:
         result["initiative"] = model.initiative
-    if pack.notice:
-        result["notice"] = pack.notice
+    with_pack_warning(result, pack)
     if args.report:
         try:
             Path(args.report).parent.mkdir(parents=True, exist_ok=True)
@@ -2974,7 +3010,7 @@ RECORD_INACTIVE = {"closed", "expired", "revoked", "withdrawn", "resolved", "rej
 RECORD_EXPIRY_KEYS = ("expires", "expiry", "expiry_date", "until", "valid_until", "end", "end_date")
 RECORD_STATUS_KEYS = ("status", "state", "compliance", "outcome", "decision", "triage", "result")
 NON_COMPLIANT = re.compile(r"\bnon[- ]?compliant\b|\bnot compliant\b|\bfail", re.IGNORECASE)
-UNDECIDED = re.compile(r"\b(?:pending|open|proposed|under review|tbd|to be decided|new|raised)\b", re.IGNORECASE)
+UNDECIDED = re.compile(r"\b(?:pending|open|proposed|under[ _-]review|tbd|to be decided|new|raised)\b", re.IGNORECASE)
 
 
 def governance_section(element: dict) -> tuple[str, str] | None:
@@ -3314,7 +3350,7 @@ def run_gate_check(args) -> int:
         except OSError as exc:
             raise InputError(f"cannot write report {args.report}: {exc}") from exc
         result["report"] = args.report
-    print(json.dumps(result, indent=2, default=str))
+    print(json.dumps(with_pack_warning(result, pack), indent=2, default=str))
     return 0 if result["ok"] else 1
 
 
@@ -3840,7 +3876,7 @@ def run_rules(args) -> int:
         status = "unverified" if args.unverified else args.status
         entries = [{"section": section, **entry} for section, entry in pack.entries() if status is None or entry["status"] == status]
         result = {"rule_pack": str(path), "count": len(entries), "entries": entries}
-    print(json.dumps(result, indent=2))
+    print(json.dumps(with_pack_warning(result, pack), indent=2))
     return 0
 
 
@@ -4314,8 +4350,82 @@ def run_init(args) -> int:
     if args.with_routing_rule:
         workspace = Path(args.workspace) if args.workspace else repository.resolve().parent
         result["routing_rule"] = install_routing_rule(workspace, repository, args.with_routing_rule)
-    if pack.notice:
-        result["notice"] = pack.notice
+    with_pack_warning(result, pack)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+# ---------------------------------------------------------------- rule pack migration (v1.6)
+
+MIGRATION_CONFIG = Path("_bmad") / "config.toml"
+# A `rule_pack` key (bare, dotted as modules.aea.rule_pack, or quoted) in TOML (`=`) or YAML (`:`), whose value names the old pack.
+RULE_PACK_LINE = re.compile(r"""^(?P<key>\s*(?:[\w"'-]+\.)*["']?rule_pack["']?\s*[=:]\s*)(?P<value>.*)$""")
+
+
+def resolve_reference(value: str, workspace: Path, base: Path) -> Path | None:
+    """The file a `rule_pack` value names, with {project-root} read as the workspace and a relative path read from `base`
+    (the folder of the file holding it); None for an unresolved placeholder."""
+    text = value.replace("{project-root}", str(workspace))
+    if "{" in text:
+        return None
+    path = Path(text)
+    return path if path.is_absolute() else base / path
+
+
+def migrate_file(path: Path, workspace: Path, base: Path, dry_run: bool) -> dict | None:
+    """Rewrites each legacy rule-pack reference in one file, line by line, so comments and layout are kept. None when nothing changes."""
+    try:
+        text = path.read_bytes().decode("utf-8")  # bytes, so CRLF line endings are kept as they are
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InputError(f"cannot read {path}: {exc}") from exc
+    lines, changes = text.splitlines(keepends=True), []
+    for n, line in enumerate(lines, 1):
+        body = line.rstrip("\r\n")
+        m = RULE_PACK_LINE.match(body)
+        if not m or LEGACY_RULE_PACK_NAME not in m.group("value"):
+            continue
+        value = m.group("value").replace(LEGACY_RULE_PACK_NAME, DEFAULT_RULE_PACK.name)
+        lines[n - 1] = m.group("key") + value + line[len(body):]
+        reference = re.match(r"""\s*["']?([^"'#]*)""", value).group(1).strip()
+        target = resolve_reference(reference, workspace, base)
+        changes.append({"line": n, "from": body.strip(), "to": (m.group("key") + value).strip(), "rule_pack": reference,
+                        **({"target_exists": target.is_file()} if target is not None else {})})
+    if not changes:
+        return None
+    if not dry_run:
+        try:
+            path.write_bytes("".join(lines).encode("utf-8"))
+        except OSError as exc:
+            raise InputError(f"cannot write {path}: {exc}") from exc
+    return {"file": str(path), "changes": changes}
+
+
+def run_migrate_rules(args) -> int:
+    workspace = Path(args.workspace)
+    if not workspace.is_dir():
+        raise InputError(f"no workspace folder at {workspace}")
+    repository = Path(args.repository) if args.repository else workspace / "architecture"
+    candidates = {workspace / MIGRATION_CONFIG: workspace, repository / MANIFEST_FILE: repository}  # relative paths read from the workspace, or the repository
+    result = {"ok": True, "dry_run": bool(args.dry_run), "workspace": str(workspace), "scanned": [], "missing": [], "updated": [], "unchanged": [], "warnings": []}
+    for path, base in candidates.items():
+        if not path.is_file():
+            result["missing"].append(str(path))
+            continue
+        result["scanned"].append(str(path))
+        migrated = migrate_file(path, workspace, base, args.dry_run)
+        if migrated:
+            result["updated"].append(migrated)
+            for change in migrated["changes"]:
+                if change.get("target_exists") is False:
+                    old = resolve_reference(change["rule_pack"], workspace, base).with_name(LEGACY_RULE_PACK_NAME)
+                    result["warnings"].append({"code": "rule-pack-target-missing", "file": migrated["file"], "line": change["line"], "rule_pack": change["rule_pack"],
+                                               "action": f"rename your tailored copy {old} to {DEFAULT_RULE_PACK.name}" if old.is_file() else
+                                               f"point it at {DEFAULT_RULE_PACK.name} where the aea module is installed (_bmad/aea/scripts/)"})
+        else:
+            result["unchanged"].append(str(path))
+    if not result["warnings"]:
+        del result["warnings"]
+    result["summary"] = {"files_updated": len(result["updated"]), "references_rewritten": sum(len(u["changes"]) for u in result["updated"])}
     print(json.dumps(result, indent=2))
     return 0
 
@@ -4963,7 +5073,7 @@ def apply_intake(repository: Path, pack: RulePack, model: Model, plan: dict, dry
         result["ok"] = False
         result["reason"] = "the merged model would fail `check`; nothing was written"
         result["findings"] = [f for f in after if f["severity"] == "error"]
-        print(json.dumps(result, indent=2, default=str))
+        print(json.dumps(with_pack_warning(result, pack), indent=2, default=str))
         return 1
     if dry_run:
         result["preview"] = yaml_preview(model.files, plan["files"], plan["changed"])
@@ -4979,6 +5089,8 @@ def apply_intake(repository: Path, pack: RulePack, model: Model, plan: dict, dry
         result["notice"] = "rewritten layer files are re-serialized: YAML comments in them are not kept (the originals are in the snapshot folder)"
     else:
         result["notice"] = "nothing to change: every entry is already in the model; nothing was written"
+    if pack.warning:
+        result["warnings"] = [pack.warning]
     print(json.dumps(result, indent=2, default=str))
     return 0
 
@@ -5002,11 +5114,19 @@ def run_ingest(args) -> int:
 
 
 DECISION_ORIGINS = {"sa": "Winston (Solution Architect)", "po": "Sofia (Product Owner)", "arb": "Architecture Review Board"}
-DECISION_TOP_KEYS = {"from", "by", "date", "work_package", "summary", "decisions", "waivers", "work_packages", "questions_closed"}
+DECISION_TOP_KEYS = {"from", "by", "date", "work_package", "summary", "decisions", "waivers", "change_requests", "work_packages", "questions_closed"}
+DECISION_SECTIONS = ("decisions", "waivers", "change_requests", "work_packages", "questions_closed")
 DECISION_KEYS = {"kind", "id", "ref", "title", "status", "decision", "rationale", "product", "applies_to", "principles", "date"}
 WAIVER_KEYS = {"id", "ref", "title", "status", "expires", "principles", "applies_to", "rationale", "conditions", "date"}
 WP_STATUS_KEYS = {"id", "status", "note"}
 QUESTION_CLOSE_KEYS = {"about", "question", "answer"}
+CHANGE_REQUEST_KEYS = {"id", "ref", "title", "kind", "status", "rationale", "driver", "work_package", "applies_to", "date"}
+# Phase H triage: an incremental change the current architecture absorbs, a targeted update to the phase that owns it, or the
+# trigger for a new ADM cycle. TOGAF's simplification and re-architecting change classes are accepted as their nearest kind.
+CHANGE_REQUEST_KINDS = ("incremental", "targeted_update", "new_cycle")
+CHANGE_REQUEST_KIND_ALIASES = {"simplification": "incremental", "re_architecting": "new_cycle", "rearchitecting": "new_cycle"}
+CHANGE_REQUEST_STATUSES = ("raised", "under_review", "approved", "rejected", "deferred", "implemented")
+CHANGE_REQUEST_UNDECIDED = ("raised", "under_review")
 DECISION_KINDS = {"adr": ("Architecture decisions", "ADR", "con-adr"), "sbb": ("Building block selections", "SBB", "con-sbb")}
 DECISION_STATUSES = ("proposed", "accepted", "rejected", "superseded")
 WAIVER_STATUSES = ("requested", "approved", "rejected", "revoked", "expired", "closed")
@@ -5048,7 +5168,7 @@ def plan_decisions(model: Model, pack: RulePack, data, label: str, today: str) -
     """The governance records, work-package status changes and closed questions a return receipt makes."""
     import copy
     if not isinstance(data, dict):
-        raise IntakeError(label, ["the receipt must be a mapping with `from` and at least one of decisions, waivers, work_packages, questions_closed"])
+        raise IntakeError(label, ["the receipt must be a mapping with `from` and at least one of " + ", ".join(DECISION_SECTIONS)])
     problems = [f"top-level key {k!r} is not a receipt key; use {', '.join(sorted(DECISION_TOP_KEYS))}" for k in data if k not in DECISION_TOP_KEYS]
     origin = data.get("from")
     if origin not in DECISION_ORIGINS:
@@ -5058,14 +5178,14 @@ def plan_decisions(model: Model, pack: RulePack, data, label: str, today: str) -
         problems.append(f"`date` is {data.get('date')!r}; use a YYYY-MM-DD date")
     by = data.get("by") if isinstance(data.get("by"), str) and data["by"].strip() else DECISION_ORIGINS.get(origin, "")
     sections = {}
-    for key in ("decisions", "waivers", "work_packages", "questions_closed"):
+    for key in DECISION_SECTIONS:
         items = data.get(key) or []
         if not isinstance(items, list):
             problems.append(f"`{key}` must be a list")
             items = []
         sections[key] = items
     if not any(sections.values()) and not problems:
-        problems.append("the receipt holds no decisions, waivers, work_packages or questions_closed")
+        problems.append("the receipt holds no " + ", ".join(DECISION_SECTIONS[:-1]) + " or " + DECISION_SECTIONS[-1])
     files = copy.deepcopy(model.files)
     by_id, by_name = model_index(files)
     kind_of = lambda e: by_id[e][1].get("type") if e in by_id else None
@@ -5089,11 +5209,12 @@ def plan_decisions(model: Model, pack: RulePack, data, label: str, today: str) -
                 problems.append(f"{at}: `{key}` names {v!r}, a {kind_of(v)}, not a {kind}")
         return [v for v in values if v in by_id]
 
-    def record(at: str, entry: dict, section: str, prefix: str, id_prefix: str, attrs: dict, links: list[tuple[str, str]], description):
+    def record(at: str, entry: dict, section: str, prefix: str, id_prefix: str, attrs: dict, links: list[tuple[str, str]], description,
+               type_: str = "Constraint", document: str = "Implementation Governance"):
         title = entry["title"].strip()
         eid = slug(entry["id"]) if entry.get("id") else f"{id_prefix}-{slug(title)}"[:64].rstrip("-")
-        existing = eid if eid in by_id else by_name.get(("Constraint", title.casefold()))
-        if existing and (kind_of(existing) != "Constraint" or not governance_section(by_id[existing][1])):
+        existing = eid if eid in by_id else by_name.get((type_, title.casefold()))
+        if existing and (kind_of(existing) != type_ or not governance_section(by_id[existing][1])):
             problems.append(f"{at}: id {existing!r} is already a {kind_of(existing)} in the model that is not a governance record; give it another id")
             return
         attrs = {k: v for k, v in attrs.items() if v not in (None, "", [])}
@@ -5106,8 +5227,8 @@ def plan_decisions(model: Model, pack: RulePack, data, label: str, today: str) -
                 plan["changed"].add(layer)
         else:
             ref = entry.get("ref") or record_label(files, section, prefix)
-            item = {"id": eid, "type": "Constraint", "name": title, **({"description": description} if description else {}),
-                    "source": f"Implementation Governance, {section}, {ref}", "attributes": attrs}
+            item = {"id": eid, "type": type_, "name": title, **({"description": description} if description else {}),
+                    "source": f"{document}, {section}, {ref}", "attributes": attrs}
             layer_data(files, "motivation")["elements"].append(item)
             by_id[eid] = ("motivation", item)
             plan["records_added"].append({"id": eid, "section": section, "ref": ref, "name": title, "status": attrs.get("status")})
@@ -5188,6 +5309,34 @@ def plan_decisions(model: Model, pack: RulePack, data, label: str, today: str) -
         attrs = {"status": status, "expires": expires, "conditions": entry.get("conditions"), "rationale": entry.get("rationale"),
                  "decided_by" if status != "requested" else "requested_by": by, "decided_on" if status != "requested" else "requested_on": iso_date(entry["date"]) if entry.get("date") else date}
         record(at, entry, "Dispensations", "DS", "con-waiver", attrs, [(a, "applies to") for a in applies] + [(p, "waives") for p in principles], entry.get("rationale"))
+    for i, entry in enumerate(sections["change_requests"]):
+        at = f"change_requests[{i}]"
+        if not common(at, entry, CHANGE_REQUEST_KEYS):
+            continue
+        status = status_word(entry.get("status", "raised"))
+        if status not in CHANGE_REQUEST_STATUSES:
+            problems.append(f"{at}: `status` is {entry.get('status')!r}; use one of {', '.join(CHANGE_REQUEST_STATUSES)}")
+            continue
+        kind = None
+        if entry.get("kind") is not None:
+            kind = status_word(entry["kind"])
+            kind = CHANGE_REQUEST_KIND_ALIASES.get(kind, kind)
+            if kind not in CHANGE_REQUEST_KINDS:
+                problems.append(f"{at}: `kind` is {entry['kind']!r}; use incremental (absorbed by the current architecture), targeted_update "
+                                f"(a targeted update to the phase that owns it) or new_cycle (the trigger for a new ADM cycle)")
+                continue
+        n = len(problems)
+        drivers = refs(at, entry, "driver", "Driver")
+        packages = refs(at, entry, "work_package", "Work Package") or ([default_wp] if default_wp in by_id and "work_package" not in entry else [])
+        applies = refs(at, entry, "applies_to")
+        if len(problems) > n:
+            continue
+        undecided = status in CHANGE_REQUEST_UNDECIDED
+        on = iso_date(entry["date"]) if entry.get("date") else date
+        attrs = {"kind": kind, "status": status, "rationale": entry.get("rationale"),
+                 "raised_by" if undecided else "decided_by": by, "raised_on" if undecided else "decided_on": on}
+        links = [(d, "driven by") for d in drivers] + [(w, "implemented by") for w in packages] + [(a, "applies to") for a in applies]
+        record(at, entry, "Change requests", "CR", "req-cr", attrs, links, entry.get("rationale"), type_="Requirement", document="Change Management")
     rank = {s: n for n, s in enumerate(WORK_PACKAGE_STATUSES)}
     for i, entry in enumerate(sections["work_packages"]):
         at = f"work_packages[{i}]"
@@ -5331,6 +5480,10 @@ def main(argv=None) -> int:
                       help="also append the Architecture-First Routing Rule block to the workspace's CLAUDE.md and AGENTS.md (auto, the default: "
                            "whichever exist, both when neither does; claude, agents or both to choose); a file already holding the block is left as it is")
     init.add_argument("--workspace", help="workspace folder for --with-routing-rule (default: the repository's parent folder)")
+    migrate = sub.add_parser("migrate-rules", help=f"rewrite legacy {LEGACY_RULE_PACK_NAME} rule_pack references in _bmad/config.toml and <repository>/manifest.yaml to {DEFAULT_RULE_PACK.name}")
+    migrate.add_argument("--workspace", default=".", help="the project root holding _bmad/ (default: the current folder)")
+    migrate.add_argument("--repository", help="architecture repository holding manifest.yaml (default: <workspace>/architecture)")
+    migrate.add_argument("--dry-run", action="store_true", help="report the rewrites without changing any file")
     check = sub.add_parser("check", help="check the model against the schema and rule pack")
     check.add_argument("--repository", required=True, help="architecture repository folder holding model/")
     check.add_argument("--rule-pack", help="rule pack YAML (default: the one beside this script)")
@@ -5391,10 +5544,10 @@ def main(argv=None) -> int:
     ingest.add_argument("--rule-pack")
     ingest.add_argument("--source", required=True, help="JSON (or YAML) {source?, elements, relationships, open_questions}, or CSV with one record a row")
     ingest.add_argument("--dry-run", action="store_true", help="preview the additions, updates and duplicates with a YAML diff and the post-merge check; write nothing")
-    decision = sub.add_parser("ingest-decision", help="import a return receipt (ADRs, building block selections, waivers, work package status, closed questions) from Winston, Sofia or the review board")
+    decision = sub.add_parser("ingest-decision", help="import a return receipt (ADRs, building block selections, waivers, change requests, work package status, closed questions) from Winston, Sofia or the review board")
     decision.add_argument("--repository", required=True)
     decision.add_argument("--rule-pack")
-    decision.add_argument("--source", required=True, help="JSON or YAML receipt: {from: sa | po | arb, by?, date?, work_package?, decisions, waivers, work_packages, questions_closed}")
+    decision.add_argument("--source", required=True, help="JSON or YAML receipt: {from: sa | po | arb, by?, date?, work_package?, decisions, waivers, change_requests, work_packages, questions_closed}")
     decision.add_argument("--dry-run", action="store_true", help="preview the records and status changes with a YAML diff, the post-merge check and gate readiness; write nothing")
     trace = sub.add_parser("trace", help="line a Phase A Architecture Vision up with the model")
     trace.add_argument("--repository", required=True)
@@ -5425,7 +5578,7 @@ def main(argv=None) -> int:
     if args.command == "handoff" and args.target not in ("ba", "pm") and not (args.work_package or args.all or args.list):
         handoff.error("one of the arguments --work-package --all --list is required (or --target ba or --target pm)")
     commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff, "promote": run_promote, "gate-check": run_gate_check, "impact": run_impact,
-                "ingest": run_ingest, "ingest-decision": run_ingest_decision}
+                "ingest": run_ingest, "ingest-decision": run_ingest_decision, "migrate-rules": run_migrate_rules}
     try:
         return commands[args.command](args)
     except InputError as exc:

@@ -29,6 +29,25 @@ Once the document meets its template's `done when` and the user has confirmed it
 - Write change requirements and constraints (HR, HC) as Requirements or Constraints appended to `motivation.yaml`; Phase H only appends, and `diff --phase h` flags anything it changed. A change triaged as a targeted update goes to the phase that owns it (PR, AV, BA, DA, TA, MP or IG), and a new ADM cycle starts from `aea-phase-a-vision`; neither is written here.
 - Record open questions with owners whenever a change trigger or boundary decision is unresolved.
 
+## Change requests intake
+
+Change requests that arrive from Winston, Sofia or the review board, or that the review triages, are written through `ingest-decision`, never by hand. Put them in a receipt (JSON or YAML) with `from: sa | po | arb` (and optional `by`, `date`, and a top-level `work_package` default) and a `change_requests` list, one entry per request:
+
+```yaml
+from: arb
+date: 2026-12-12
+change_requests:
+  - title: Add sanctions screening to KYC
+    kind: incremental          # incremental | targeted_update | new_cycle (simplification and re-architecting are accepted)
+    status: approved           # raised (default) | under_review | approved | rejected | deferred | implemented
+    rationale: New regulator guidance.
+    driver: drv-regulation     # Driver id(s)
+    work_package: wp-kyc       # Work Package id(s); the top-level work_package when absent
+    applies_to: [app-kyc, cap-kyc]  # any element ids
+```
+
+Run `uv run "{project-root}/_bmad/aea/scripts/aea_model.py" ingest-decision --repository "{architecture_repository}" --rule-pack "{rule_pack}" --source <receipt> --dry-run`, walk the user through the records and the YAML diff, and run it again without `--dry-run` on their yes. Each request becomes a Requirement in `motivation.yaml` sourced `Change Management, Change requests, CR<n>`, numbered after the CRs already in the model, with association links from it to its drivers (`driven by`), work packages (`implemented by`) and `applies_to` elements (`applies to`); `kind`, `status`, `rationale` and who raised or decided it, and when, are its attributes. An `id` is optional (`req-cr-<title>` otherwise); a later receipt naming the same id or title updates the record's status and kind and adds any new links, so a request raised in one review is decided in the next. Validation is strict: an unknown key, kind or status, or an id that is not in the model or not of the type named, refuses the whole receipt and writes nothing; so does a merged model that would fail `check`. Run `impact` on the elements a request applies to before triaging it, and keep `raised` or `under_review` requests open in the change management document: `gate-check --gate gh` warns on them as undecided.
+
 ## Check and close
 
 1. Run `uv run "{project-root}/_bmad/aea/scripts/aea_model.py" check --repository "{architecture_repository}" --rule-pack "{rule_pack}" --phase h --report "{architecture_repository}/views/check-report.md"`.

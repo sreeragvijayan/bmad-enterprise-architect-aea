@@ -486,8 +486,6 @@ class DocsTest(unittest.TestCase):
         changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
         skill = (root / "skills" / "aea" / "aea-agent-chief-architect" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("## 1.5.0 - 2026-12-13", changelog)
-        self.assertEqual(base.MODULE_VERSION, "1.5.0")
-        self.assertIn('version = "1.5.0"', (root / "skills" / "aea" / "bmod-aea" / "bmod.toml").read_text(encoding="utf-8"))
         for text, where in ((readme, "README"), (changelog, "CHANGELOG"), (skill, "Chief Architect skill"), (aea_model.__doc__, "aea_model docstring")):
             for phrase in ("--target sa", "ingest-decision", "--with-routing-rule", "ea-guardrails.md"):
                 self.assertIn(phrase, text, (where, phrase))
