@@ -134,3 +134,9 @@ Apache License 2.0. See [LICENSE](LICENSE).
 TOGAF® and ArchiMate® are registered trademarks of The Open Group. `aea` is an independent project: it is not affiliated with, sponsored by or endorsed by The Open Group. The names are used only to say which methods the module works with, and only as adjectives (the TOGAF® Standard, ArchiMate® 3.2 element types, the ArchiMate® Model Exchange File Format).
 
 No Open Group specification text, table or section reference is included in this repository, in its rule pack, or in the prompts and instructions it gives AI agents. The skills, rules and checker are original work; each rule states its own rationale and was signed off by practitioner review or as a house rule. Practitioners who need the specifications should obtain them from The Open Group.
+
+## Intellectual Property & AI Usage Notice
+
+**Clean-room content.** This repository uses a clean-room metamodel and rule pack. It does not distribute copyrighted Open Group publications: no specification text, tables, figures, section references or training material is included in its skills, rule pack, checker, templates or the prompts it gives AI agents. It uses the TOGAF® and ArchiMate® names strictly as adjectives (the TOGAF® Standard, ArchiMate® 3.2 element types), only to identify the methods and exchange format it works with.
+
+**Practitioner guidance.** Do not upload, attach or paste copyrighted Open Group specifications, standards PDFs or licensed training materials into the AI agent's context window, whether as input documents, chat messages or files in the architecture repository. Give the agent your own organization's material (memos, briefs, inventories, decisions) instead, and keep any licensed Open Group publications for your own reading under the license you hold. This keeps your use of `aea` compliant with The Open Group's licensing and AI terms.

@@ -215,5 +215,27 @@ class MissingOptionalDataTest(PublishTestCase):
         self.assertEqual(TRADEMARK_MISUSE.findall(text.replace(NOTICE, "")), [])
 
 
+# ---------------------------------------------------------------- IP and AI usage notice
+
+
+class IpNoticeTest(unittest.TestCase):
+    root = Path(__file__).resolve().parents[3]
+
+    def test_readme_and_notice_carry_the_ip_and_ai_usage_notice(self):
+        for name in ("README.md", "NOTICE"):
+            raw = (self.root / name).read_bytes()
+            self.assertNotIn(b"\r", raw, name)  # LF line endings
+            text = raw.decode("utf-8")
+            self.assertIn("Intellectual Property & AI Usage Notice", text, name)
+            section = text.split("Intellectual Property & AI Usage Notice", 1)[1]
+            flat = " ".join(section.split())
+            for phrase in ("clean-room metamodel and rule pack", "does not distribute copyrighted Open Group publications",
+                           "TOGAF® and ArchiMate® names strictly as adjectives",
+                           "Do not upload, attach or paste copyrighted Open Group specifications, standards PDFs or licensed training materials",
+                           "context window", "The Open Group's licensing and AI terms"):
+                self.assertIn(phrase, flat, (name, phrase))
+            self.assertEqual(TRADEMARK_MISUSE.findall(section), [], name)
+
+
 if __name__ == "__main__":
     unittest.main()

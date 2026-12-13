@@ -37,7 +37,8 @@ Milestone 4: pilot re-verification and regression suite. `check`, `render`, `pub
 
 - **Trademarks in findings.** The checker's finding and rule-pack error messages mark TOGAF® and ArchiMate® (`not-in-rule-pack`, `unknown-type`, `unmapped-entity` and the rule-pack type-list errors), as does the G-rule text on Objective `measures`. Before, they reached `check-report.md` and the executive pack's rule-check appendix unmarked whenever a model had findings.
 - **Diagram page orientation.** A diagram goes on a landscape page only when it is too wide for portrait and landscape shows it larger. A tall, wide diagram (the pilot's governance and drift diagram, 1680 x 2198 px with 37 open questions) now stays on a portrait page and prints 44% larger.
-- Tests: 15 new (`test_aea_m4_regression.py`: finding-message trademarks in the check report and pack, page orientation by diagram shape, check-render-publish-handoff in one repository, rerun idempotence, Markdown-only handoffs, a model with no `attributes`, a Work Package with no Deliverables or owner, a model with no open questions), 354 in all.
+- **Intellectual Property & AI Usage Notice** in `README.md` and `NOTICE`: the clean-room metamodel and rule pack, no Open Group publications distributed, the TOGAF® and ArchiMate® names used only as adjectives, and practitioner guidance not to upload, attach or paste Open Group specifications, standards PDFs or licensed training materials into the agent's context window.
+- Tests: 16 new (`test_aea_m4_regression.py`: the IP and AI usage notice in README and NOTICE, finding-message trademarks in the check report and pack, page orientation by diagram shape, check-render-publish-handoff in one repository, rerun idempotence, Markdown-only handoffs, a model with no `attributes`, a Work Package with no Deliverables or owner, a model with no open questions), 355 in all.
 
 ## 0.6.0 - unreleased
 

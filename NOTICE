@@ -10,3 +10,18 @@ uses those names only to identify the methods and exchange format it works with.
 This product contains no Open Group specification text, tables or section references,
 and gives AI agents none in its prompts or rules. Its skills, rule pack and checker are
 original work.
+
+Intellectual Property & AI Usage Notice
+
+Clean-room content. This product uses a clean-room metamodel and rule pack. It does not
+distribute copyrighted Open Group publications: no specification text, tables, figures,
+section references or training material is included in its skills, rule pack, checker,
+templates or the prompts it gives AI agents. It uses the TOGAF® and ArchiMate® names
+strictly as adjectives, only to identify the methods and exchange format it works with.
+
+Practitioner guidance. Do not upload, attach or paste copyrighted Open Group
+specifications, standards PDFs or licensed training materials into the AI agent's
+context window, whether as input documents, chat messages or files in the architecture
+repository. Give the agent your own organization's material instead, and keep any
+licensed Open Group publications for your own reading under the license you hold. This
+keeps your use of this product compliant with The Open Group's licensing and AI terms.
