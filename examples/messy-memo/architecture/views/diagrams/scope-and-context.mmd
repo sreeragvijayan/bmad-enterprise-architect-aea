@@ -1,0 +1,50 @@
+flowchart LR
+    subgraph g1["Stakeholders"]
+        direction TB
+        n_stk_applicants_customers["Applicants and customers<br/>Stakeholder"]
+        n_stk_board["Board<br/>Stakeholder"]
+        n_stk_brokers["Brokers<br/>Stakeholder"]
+        n_stk_business_banking["Business Banking<br/>Stakeholder"]
+        n_stk_ceo["CEO<br/>Stakeholder"]
+        n_stk_cio["CIO<br/>Stakeholder"]
+        n_stk_exco["ExCo<br/>Stakeholder"]
+        n_stk_finance["Finance<br/>Stakeholder"]
+        n_stk_head_of_architecture["Head of Architecture<br/>Stakeholder"]
+        n_stk_operations["Operations<br/>Stakeholder"]
+        n_stk_regulator["Regulator<br/>Stakeholder"]
+        n_stk_retail_banking["Retail Banking<br/>Stakeholder"]
+        n_stk_risk["Risk<br/>Stakeholder"]
+        n_stk_wealth["Wealth<br/>Stakeholder"]
+    end
+    subgraph g2["Capabilities in scope"]
+        direction TB
+        n_cap_customer_identity_management["Customer Identity Management (enhanced)<br/>Business Capability<br/>no owner"]
+        n_cap_customer_onboarding["Customer Onboarding (enhanced)<br/>Business Capability<br/>no owner"]
+        n_cap_identity_verification["Identity Verification (enhanced)<br/>Business Capability<br/>no owner"]
+    end
+    subgraph g3["Value streams"]
+        direction TB
+        n_vs_onboard_customer["Onboard a Customer<br/>Value Stream"]
+    end
+    subgraph g4["Organization units"]
+        direction TB
+        n_ou_branches["Branches<br/>Organization Unit"]
+        n_ou_business_banking["Business Banking<br/>Organization Unit"]
+        n_ou_operations["Operations (enhanced)<br/>Organization Unit"]
+        n_ou_retail_banking["Retail Banking<br/>Organization Unit"]
+        n_ou_risk["Risk<br/>Organization Unit"]
+        n_ou_wealth["Wealth<br/>Organization Unit"]
+    end
+    subgraph g5["Constraints"]
+        direction TB
+        n_con_credit_decisions_excluded["Credit decisions are excluded<br/>Constraint"]
+        n_con_tc_kyc_evidence_bank_hosted["KYC evidence stays on bank-controlled hosting<br/>Constraint"]
+        n_con_mc_kyc_remediation_deadline["KYC remediation complete by the end of next financial year<br/>Constraint"]
+        n_con_no_core_banking_replacement["No core banking replacement<br/>Constraint"]
+    end
+    classDef c0 fill:#efe3fb,stroke:#8e5cc4,color:#1f2933
+    class n_stk_applicants_customers,n_stk_board,n_stk_brokers,n_stk_business_banking,n_stk_ceo,n_stk_cio,n_stk_exco,n_stk_finance,n_stk_head_of_architecture,n_stk_operations,n_stk_regulator,n_stk_retail_banking,n_stk_risk,n_stk_wealth,n_con_credit_decisions_excluded,n_con_tc_kyc_evidence_bank_hosted,n_con_mc_kyc_remediation_deadline,n_con_no_core_banking_replacement c0
+    classDef c1 fill:#fbe9cf,stroke:#c27c1e,color:#1f2933
+    class n_cap_customer_identity_management,n_cap_customer_onboarding,n_cap_identity_verification,n_vs_onboard_customer c1
+    classDef c2 fill:#fff7c7,stroke:#b89400,color:#1f2933
+    class n_ou_branches,n_ou_business_banking,n_ou_operations,n_ou_retail_banking,n_ou_risk,n_ou_wealth c2

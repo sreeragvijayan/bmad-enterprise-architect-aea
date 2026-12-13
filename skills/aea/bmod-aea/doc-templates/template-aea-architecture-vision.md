@@ -1,14 +1,14 @@
 ---
 title: ""
 template: aea-architecture-vision
-version: 1.0.0
+version: 1.1.0
 label: "Architecture Vision (TOGAF® Phase A)"
 category: architecture
 description: "TOGAF Phase A Architecture Vision: drivers, goals, measured objectives, scope."
 not_for: "A business case or product brief (`bmad-agent-analyst`); the engagement contract and plan (`aea-statement-of-architecture-work`); solution architecture (`arch-spine`, `arch-enterprise`)."
 agents: [aea-phase-a-vision]
 mode: freeform
-facilitation_order: [context-and-problem, stakeholders, drivers, goals, objectives, scope, principles, constraints, capabilities-in-scope, risks, open-decisions, target-vision]
+facilitation_order: [context-and-problem, stakeholders, drivers, goals, objectives, scope, principles, constraints, capabilities-in-scope, value-streams, risks, open-decisions, target-vision]
 rubric: rubric-aea-architecture-vision.md
 status: draft
 created: ""
@@ -28,7 +28,7 @@ updated: ""
 <!-- inputs: The business context document or notes; the sponsor; the stakeholders who must agree. Only the user knows which drivers weigh most, who owns each decision, and what is politically out of scope. -->
 
 <!-- writing:
-  - Every driver, goal, objective, principle, constraint, stakeholder and capability starts with a short bold label that never changes once used: D1, G1, O1.1 (objective 1 under goal 1), P1, C1, S1, CAP1. The model and later documents cite these labels, so a renamed item keeps its label.
+  - Every driver, goal, objective, principle, constraint, stakeholder and capability starts with a short bold label that never changes once used: D1, G1, O1.1 (objective 1 under goal 1), P1, C1, S1, CAP1, and VS1.1 for a value stream stage. The model and later documents cite these labels, so a renamed item keeps its label.
   - Each item is one line of statement, then any detail; no item restates another.
   - Use the input's own terms for the business; use TOGAF terms for the architecture (driver, goal, objective, principle, constraint, capability).
   - Stay at the business level, and name a system, vendor or technology only as a constraint the input states; solution choices belong to Phases C and D.
@@ -64,6 +64,9 @@ updated: ""
 
 ## Capabilities in scope
 <!-- Each capability (CAP1...): what the business must be able to do, as a stable noun phrase free of organisation, system and product names, top level only, with the goals it serves. No decomposition, owners or value streams; Phase B does those. Done when the list covers everything the scope and goals imply and nothing outside them. -->
+
+## Value streams
+<!-- optional. Each value stream (VS1...) and its stages (VS1.1, VS1.2... in order) as the input states them, with the stakeholder and the value each stage delivers. Record them as stated; Phase B models and judges them, and its Value Streams cite these labels. Done when every value stream the input names is listed, or the section is left out. -->
 
 ## Risks
 <!-- optional. Each risk to achieving the vision, with its likelihood, impact and who owns watching it. -->

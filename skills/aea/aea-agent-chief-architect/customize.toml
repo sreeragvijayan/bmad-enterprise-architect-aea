@@ -96,9 +96,19 @@ prompt = "Run `uv run \"{project-root}/_bmad/aea/scripts/aea_model.py\" check --
 [[agent.menu]]
 code = "RR"
 description = "Judge whether the architecture is ready for the architecture review board"
-prompt = "Run `uv run \"{project-root}/_bmad/aea/scripts/aea_model.py\" check --repository \"{architecture_repository}\" --rule-pack \"{rule_pack}\" --phase {phase}` and give a readiness verdict for the review board: ready only with no errors; then list what stands in the way or must be tabled, as errors, open questions with the role that owns each, elements and relationships resting on assumptions, gaps not yet assessed, and how many rules in the pack are not yet signed off. Change no model file."
+prompt = "Run `uv run \"{project-root}/_bmad/aea/scripts/aea_model.py\" check --repository \"{architecture_repository}\" --rule-pack \"{rule_pack}\" --phase {phase}` and give a readiness verdict for the review board: ready only with no errors; then list what stands in the way or must be tabled, as errors, open questions with the role that owns each, elements and relationships resting on assumptions, gaps not yet assessed, and how many rules in the pack are not yet signed off. Change no model file. When it is ready, offer PK to publish the Architecture Definition and Roadmap pack for the board."
 
 [[agent.menu]]
 code = "EX"
 description = "Export the validated model as ArchiMate® 3.2 Model Exchange File Format XML"
 prompt = "Run `uv run \"{project-root}/_bmad/aea/scripts/aea_model.py\" export --format archimate-xml --repository \"{architecture_repository}\" --rule-pack \"{rule_pack}\"` and report where the file was written; when it refuses, show the failing checks and offer PR, AV, BA, DA, TA, MP, IG or CM, whichever phase they concern, instead of exporting anyway, since tools importing a failing model carry its errors forward."
+
+[[agent.menu]]
+code = "PK"
+description = "Publish the review board's Word and PDF packs: Architecture Definition and Roadmap, and the Governance and Change Log"
+prompt = "Run `uv run \"{project-root}/_bmad/aea/scripts/aea_model.py\" publish --repository \"{architecture_repository}\" --rule-pack \"{rule_pack}\"` (add `--pack executive` or `--pack governance` when the user wants one) and report where each file was written, how many diagrams it embeds, and every `notice`: a missing PDF converter means the .docx files were written alone, and a missing rasterizer means the diagrams are named, not shown, so point the user to `{architecture_repository}/views/diagrams.html` instead. When it refuses on schema errors, offer RC. Change no model file."
+
+[[agent.menu]]
+code = "HO"
+description = "Hand one work package to Sofia, Winston and Amelia as a scoped context package (Markdown, Word and PDF)"
+prompt = "With {phase} ef, run `uv run \"{project-root}/_bmad/aea/scripts/aea_model.py\" handoff --list --repository \"{architecture_repository}\" --rule-pack \"{rule_pack}\"`, let the user pick a Work Package (or all), then run it again with `--work-package <id>` (or `--all`) instead of `--list`, and follow \"Handoff to Winston\" in SKILL.md with `{architecture_repository}/handoff/<id>/Handoff-<id>.md` as the context package. Before MP exists there is no Work Package: offer MP. Change no model file."

@@ -1,0 +1,51 @@
+flowchart LR
+    subgraph g1["Upstream"]
+        direction TB
+        n_app_crm["Customer Relationship Management<br/>Logical Application Component"]
+        n_app_idv_product["IDV Product (enhanced)<br/>Physical Application Component"]
+        n_app_online_banking["Online Banking (enhanced)<br/>Physical Application Component"]
+        n_app_wealth_onboarding_tool["Wealth Onboarding Tool (eliminated)<br/>Physical Application Component"]
+        n_asvc_kyc_evidence_retrieval["KYC Evidence Retrieval (new)<br/>Information System Service"]
+    end
+    subgraph g2[" "]
+        direction TB
+        n_app_digital_onboarding["Digital Onboarding (new)<br/>Logical Application Component"]
+        n_aif_mobile_channel["Mobile Channel<br/>Application Interface"]
+    end
+    subgraph g3[" "]
+        direction TB
+        n_app_core_banking["Core Banking<br/>Logical Application Component"]
+        n_app_identity_verification["Identity Verification (enhanced)<br/>Logical Application Component"]
+        n_aif_branch_workstation["Branch Workstation<br/>Application Interface"]
+    end
+    subgraph g4["Downstream"]
+        direction TB
+        n_asvc_account_setup["Account Setup<br/>Information System Service"]
+        n_asvc_application_capture["Application Capture (new)<br/>Information System Service"]
+        n_asvc_identity_check["Identity Check (enhanced)<br/>Information System Service"]
+    end
+    subgraph g5["Data"]
+        direction TB
+        n_data_account_application["Account Application<br/>Data Entity"]
+        n_data_customer["Customer<br/>Data Entity"]
+        n_data_kyc_evidence_record["KYC Evidence Record (enhanced)<br/>Data Entity"]
+    end
+    n_app_idv_product -.-> n_app_identity_verification
+    n_app_online_banking -.-> n_app_digital_onboarding
+    n_app_identity_verification -.-> n_asvc_identity_check
+    n_app_core_banking -.-> n_asvc_account_setup
+    n_app_online_banking --> n_aif_mobile_channel
+    n_app_digital_onboarding --> n_aif_branch_workstation
+    n_aif_mobile_channel --> n_asvc_application_capture
+    n_aif_branch_workstation --> n_asvc_application_capture
+    n_asvc_identity_check --> n_app_digital_onboarding
+    n_app_digital_onboarding -.-> n_app_identity_verification
+    n_app_digital_onboarding -.-> n_app_core_banking
+    n_app_identity_verification -.->|readwrite| n_data_kyc_evidence_record
+    n_app_core_banking -.->|write| n_data_customer
+    n_app_crm -.->|read| n_data_customer
+    n_app_core_banking -.->|read| n_data_account_application
+    classDef c0 fill:#dbeefc,stroke:#2f80c2,color:#1f2933
+    class n_app_crm,n_app_idv_product,n_app_online_banking,n_asvc_kyc_evidence_retrieval,n_app_digital_onboarding,n_aif_mobile_channel,n_app_core_banking,n_app_identity_verification,n_aif_branch_workstation,n_asvc_account_setup,n_asvc_application_capture,n_asvc_identity_check,n_data_account_application,n_data_customer,n_data_kyc_evidence_record c0
+    classDef c1 fill:#dbeefc,stroke:#2f80c2,color:#1f2933,stroke-dasharray:5 3
+    class n_app_wealth_onboarding_tool c1

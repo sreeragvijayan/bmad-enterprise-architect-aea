@@ -1,0 +1,45 @@
+flowchart LR
+    subgraph g1["Stakeholders"]
+        direction TB
+        n_stk_chief_executive["Chief Executive (sponsor)<br/>Stakeholder"]
+        n_stk_chief_information_officer["Chief Information Officer<br/>Stakeholder"]
+        n_stk_chief_risk_officer["Chief Risk Officer<br/>Stakeholder"]
+        n_stk_head_group_operations["Head of Group Operations<br/>Stakeholder"]
+        n_stk_head_retail_banking["Head of Retail Banking<br/>Stakeholder"]
+        n_stk_head_sme_banking["Head of SME Banking<br/>Stakeholder"]
+        n_stk_head_wealth["Head of Wealth<br/>Stakeholder"]
+        n_stk_regulator["The regulator<br/>Stakeholder"]
+    end
+    subgraph g2["Capabilities in scope"]
+        direction TB
+        n_cap_compliance_management["Compliance Management (enhanced)<br/>Business Capability<br/>owner: Financial Crime Compliance"]
+        n_cap_customer_acquisition["Customer Acquisition<br/>Business Capability<br/>no owner"]
+        n_cap_customer_information_management["Customer Information Management<br/>Business Capability<br/>no owner"]
+        n_cap_customer_onboarding["Customer Onboarding (enhanced)<br/>Business Capability<br/>no owner"]
+    end
+    subgraph g3["Value streams"]
+        direction TB
+        n_vs_onboard_customer["Onboard Customer (enhanced)<br/>Value Stream"]
+    end
+    subgraph g4["Organization units"]
+        direction TB
+        n_ou_digital_channels["Digital Channels<br/>Organization Unit"]
+        n_ou_financial_crime_compliance["Financial Crime Compliance<br/>Organization Unit"]
+        n_ou_group_operations["Group Operations<br/>Organization Unit"]
+        n_ou_retail_banking["Retail Banking<br/>Organization Unit"]
+        n_ou_sme_banking["SME Banking<br/>Organization Unit"]
+        n_ou_wealth_management["Wealth Management<br/>Organization Unit"]
+    end
+    subgraph g5["Constraints"]
+        direction TB
+        n_con_identity_data_in_country["Customer identity data stays in-country<br/>Constraint"]
+        n_con_aml_ctf_act["KYC and AML checks meet the national AML/CTF Act<br/>Constraint<br/>togaf_entity: Control"]
+        n_con_no_core_banking_change["No change to the core banking platform<br/>Constraint"]
+    end
+    n_ou_financial_crime_compliance -->|owns| n_cap_compliance_management
+    classDef c0 fill:#efe3fb,stroke:#8e5cc4,color:#1f2933
+    class n_stk_chief_executive,n_stk_chief_information_officer,n_stk_chief_risk_officer,n_stk_head_group_operations,n_stk_head_retail_banking,n_stk_head_sme_banking,n_stk_head_wealth,n_stk_regulator,n_con_identity_data_in_country,n_con_aml_ctf_act,n_con_no_core_banking_change c0
+    classDef c1 fill:#fbe9cf,stroke:#c27c1e,color:#1f2933
+    class n_cap_compliance_management,n_cap_customer_acquisition,n_cap_customer_information_management,n_cap_customer_onboarding,n_vs_onboard_customer c1
+    classDef c2 fill:#fff7c7,stroke:#b89400,color:#1f2933
+    class n_ou_digital_channels,n_ou_financial_crime_compliance,n_ou_group_operations,n_ou_retail_banking,n_ou_sme_banking,n_ou_wealth_management c2

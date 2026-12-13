@@ -1,55 +1,87 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyyaml>=6.0.2,<7"]
+# dependencies = ["pyyaml>=6.0.2,<7", "python-docx>=1.1,<2"]
 # ///
 """aea_model: check, render, export and compare the aea enterprise architecture model.
 
-The model is one YAML file per ArchiMate layer in <repository>/model/ (shape in model-schema.yaml
+The model is one YAML file per ArchiMate® layer in <repository>/model/ (shape in model-schema.yaml
 beside this script, printed by `schema`). The rule pack (aea-rules.yaml beside this script, or
---rule-pack) maps TOGAF entity names to ArchiMate 3.2 element types and lists the allowed
-relationships, each with a rationale and a sign-off. TOGAF and ArchiMate are registered trademarks
+--rule-pack) maps TOGAF® entity names to ArchiMate® 3.2 element types and lists the allowed
+relationships, each with a rationale and a sign-off. TOGAF® and ArchiMate® are registered trademarks
 of The Open Group; this project is not affiliated with it.
 
 Commands, each printing one JSON object on stdout:
+  init      scaffolds <repository>/model/ with one empty, check-clean layer file per rule pack layer
+            (--layers narrows them), plus views/ and docs/; never overwrites a file that exists
   check     schema, relationship and (with --phase, any phase the rule pack defines) completeness
-            checks; --report writes Markdown
+            checks; --report writes Markdown. With --phase, the warnings the earlier phases' checks
+            still raise (an owner pending, say) are rolled up as `prior_phase_findings`, apart from
+            the phase's own findings, so a later report does not hide open items
   render    writes Markdown views, gap analysis included, to <repository>/views/, plus roadmap.md and
             gaps.md when the model holds Phase E/F implementation elements, plus each view in the
-            rule pack's `views` whose row types the model holds; refuses a model with schema errors
-  export    --format archimate-xml: an ArchiMate 3.2 Model Exchange File Format file (elements and
+            rule pack's `views` whose row types the model holds, plus attributes.md when any element
+            or relationship carries `attributes`; refuses a model with schema errors. Also writes the
+            phase-appropriate diagrams (aea_diagrams.py beside this script) as Mermaid and SVG to
+            views/diagrams/, with views/diagrams.md and views/diagrams.html; --no-diagrams skips them
+  export    --format archimate-xml: an ArchiMate® 3.2 Model Exchange File Format file (elements and
             relationships, no diagrams) to <repository>/exports/archimate-model.xml or --out;
             refuses a model that fails `check`. An `access` relationship's `access` mode becomes
-            its `accessType`; with none, the attribute is left out (the schema default, Access)
+            its `accessType`; with none, the attribute is left out (the schema default, Access).
+            Element and relationship `attributes` become <properties>, one property definition per key
   rules    lists rule pack entries with their ids; --status filters by status (--unverified is
-            --status unverified), --entities lists the TOGAF types a model may use
+            --status unverified), --entities lists the TOGAF® entity types a model may use
   snapshot  saves the model's elements and open questions to --out, for a later diff
   diff      elements added, removed, renamed and changed, and open questions resolved, since --since;
             with --phase, what was added or changed outside that phase's layers and types
   schema    prints the shape of a layer file (not JSON: the annotated YAML itself)
+  publish   consolidated Word (.docx) packs from the model and its diagrams (aea_publish.py beside this script) to
+            <repository>/publish/ or --out: `executive` (Architecture-Definition-and-Roadmap.docx, for the
+            architecture review board) and `governance` (Governance-and-Change-Log.docx, Phase G and H records
+            and drift); --pack all (the default) writes both, the governance pack only when the model holds
+            implementation or governance records. Diagrams are embedded as PNG pictures, rasterized by
+            cairosvg, a headless Edge or Chrome browser, or svglib, whichever is found first (--rasterizer
+            picks one; with none, each diagram is named with the path of its SVG file instead). --pdf auto
+            (the default) also writes a PDF through Microsoft Word on Windows or LibreOffice when one is
+            installed, and otherwise writes the .docx only, with a `notice` saying so
+  handoff   --work-package <id>, --all or --list: a scoped context package for one Work Package, holding only
+            the model elements, relationships, requirements, constraints, principles, open questions,
+            dispensations and diagrams tied to it, as Handoff-<id>.md (for language models and review) and
+            Handoff-<id>.docx (and .pdf as for publish) in <repository>/handoff/<id>/ or --out
   trace     --vision: which labelled items of a Phase A Architecture Vision the model holds, and
             which model sources or open decisions do not line up with it. v0.1 limit: open decisions
             match open questions by the label they mention (or `model`) and by count, not by question
             wording or owner, so a reworded or reassigned decision still lines up
 
-Exit 0 on success (check: no errors), 1 when check, render, export or trace finds problems, 2 on a usage or input error.
+A --rule-pack named togaf-archimate-rules.yaml (the pack's name before v0.2) that no longer loads is
+replaced by aea-rules.yaml beside it, or beside this script, with a `notice` saying so.
+
+Exit 0 on success (check: no errors), 1 when check, render, export, publish, handoff or trace finds problems, 2 on a
+usage or input error.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import re
 import sys
 from collections import defaultdict, deque
+from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
 import yaml
 
 DEFAULT_RULE_PACK = Path(__file__).resolve().parent / "aea-rules.yaml"
+LEGACY_RULE_PACK_NAME = "togaf-archimate-rules.yaml"  # the pack's name before v0.2.0; old installs still point at it
 MODEL_SCHEMA = Path(__file__).resolve().parent / "model-schema.yaml"
+DIAGRAMS_SCRIPT = Path(__file__).resolve().parent / "aea_diagrams.py"  # optional: render skips diagrams, with a notice, without it
+PUBLISH_SCRIPT = Path(__file__).resolve().parent / "aea_publish.py"  # needed by publish and handoff only
+LATEST_PHASE_LAYERS = (("implementation", "ef"), ("technology", "d"), ("application", "c"), ("business", "b"), ("strategy", "a"), ("motivation", "preliminary"))
 RELATIONSHIP_TYPES = {
     "composition", "aggregation", "assignment", "realization", "serving", "access",
     "influence", "triggering", "flow", "specialization", "association",
@@ -59,8 +91,8 @@ RELATIONSHIP_BASES = ("stated", "inferred", "assumed")
 ACCESS_TYPES = {"access": "Access", "read": "Read", "write": "Write", "readwrite": "ReadWrite"}  # YAML -> exchange accessType
 CHECK_KINDS = ("related", "reaches")  # generic completeness checks, configured entirely in the rule pack
 VIEW_KINDS = ("catalog", "matrix")
-VIEW_FIELDS = ("name", "id", "type", "description", "source", "gap", "gap_note")
-BUILT_IN_VIEWS = ("capability-map.md", "value-streams.md", "ownership.md", "motivation-trace.md", "gap-analysis.md", "roadmap.md", "gaps.md", "check-report.md")
+VIEW_FIELDS = ("name", "id", "type", "description", "source", "gap", "gap_note", "attributes")
+BUILT_IN_VIEWS = ("capability-map.md", "value-streams.md", "ownership.md", "motivation-trace.md", "gap-analysis.md", "roadmap.md", "gaps.md", "attributes.md", "check-report.md", "diagrams.md")
 IMPLEMENTATION_VIEW_TYPES = ("Work Package", "Plateau", "Gap")  # roadmap.md and gaps.md are written only when the model holds one
 # ArchiMate implementation and migration elements plan change; they are not part of the architecture they plan, so
 # capability realization, motivation traces, roadmap grouping and gap consistency never pass through them.
@@ -147,7 +179,30 @@ def settled(entry: dict) -> bool:
     return entry.get("status") in SETTLED
 
 
+def load_pack(rule_pack: str | None) -> "RulePack":
+    """The rule pack at `rule_pack`, or the default beside this script. A pack still named
+    togaf-archimate-rules.yaml that is missing or fails to load is a stale config from before the
+    v0.2.0 rename: aea-rules.yaml beside it (else beside this script) is used, with `notice` set."""
+    path = Path(rule_pack) if rule_pack else DEFAULT_RULE_PACK
+    if path.name != LEGACY_RULE_PACK_NAME:
+        return RulePack(load_yaml(path), path)
+    try:
+        return RulePack(load_yaml(path), path)  # a legacy-named pack migrated to the current schema still counts
+    except InputError as exc:
+        reason = str(exc)
+    replacement = path.with_name(DEFAULT_RULE_PACK.name)
+    if not replacement.is_file():
+        replacement = DEFAULT_RULE_PACK
+    pack = RulePack(load_yaml(replacement), replacement)
+    pack.notice = (f"{path} is the rule pack's name before v0.2.0 and does not load ({reason}); used {replacement} instead. "
+                   f"Point modules.aea.rule_pack in _bmad/config.toml at {replacement}, or migrate your tailored copy.")
+    print(json.dumps({"notice": pack.notice}), file=sys.stderr)
+    return pack
+
+
 class RulePack:
+    notice: str | None = None  # set by load_pack when it replaced a stale pack
+
     def __init__(self, data, path: Path):
         if not isinstance(data, dict):
             raise InputError(f"rule pack {path} is not a mapping")
@@ -167,7 +222,7 @@ class RulePack:
             spec = spec if isinstance(spec, dict) else {}
             types = spec.get("types") or {}
             if not isinstance(types, dict) or any(not isinstance(v, list) for v in types.values()):
-                raise InputError(f"rule pack {path}: phases.{phase}.types must map a layer to a list of TOGAF types")
+                raise InputError(f"rule pack {path}: phases.{phase}.types must map a layer to a list of TOGAF® entity types")
             self.phases[str(phase)] = {
                 "layers": list(spec.get("layers") or []),
                 "types": {str(k): list(v) for k, v in types.items()},
@@ -261,7 +316,7 @@ def generic_check_problems(entry: dict) -> list[str]:
         return []
     if kind not in CHECK_KINDS:
         return [f"`kind` is {kind!r}; use one of {', '.join(CHECK_KINDS)}, or leave it out for a built-in check"]
-    problems = [] if names_list(entry.get("subject")) else ["`subject` must be a list of TOGAF or ArchiMate type names"]
+    problems = [] if names_list(entry.get("subject")) else ["`subject` must be a list of TOGAF® entity or ArchiMate® element type names"]
     if entry.get("pending") is not None and not isinstance(entry["pending"], bool):
         problems.append("`pending` must be true or false")
     if entry.get("subject_gap") is not None and (not isinstance(entry["subject_gap"], list) or not entry["subject_gap"] or any(g not in GAP_STATUSES for g in entry["subject_gap"])):
@@ -272,7 +327,7 @@ def generic_check_problems(entry: dict) -> list[str]:
         if not all(r in RELATIONSHIP_TYPES for r in as_list(entry.get("relationship"))) or not entry.get("relationship"):
             problems.append("`relationship` must be a relationship type or a list of them")
         if not names_list(entry.get("other")):
-            problems.append("`other` must be a list of TOGAF or ArchiMate type names")
+            problems.append("`other` must be a list of TOGAF® entity or ArchiMate® element type names")
         for key in ("min", "max"):
             value = entry.get(key)
             if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
@@ -284,7 +339,7 @@ def generic_check_problems(entry: dict) -> list[str]:
         if not isinstance(along, list) or not along or any(not isinstance(s, dict) or s.get("relationship") not in RELATIONSHIP_TYPES or s.get("direction") not in ("out", "in") for s in along):
             problems.append("`along` must be a list of {relationship, direction: out | in}")
         if not names_list(entry.get("anchors")):
-            problems.append("`anchors` must be a list of TOGAF or ArchiMate type names")
+            problems.append("`anchors` must be a list of TOGAF® entity or ArchiMate® element type names")
         value = entry.get("max_steps")
         if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
             problems.append("`max_steps` must be a whole number, 1 or more")
@@ -320,10 +375,12 @@ def parse_views(views, path: Path) -> list[dict]:
                 ok = isinstance(column, dict) and isinstance(column.get("heading"), str)
                 if ok and "field" in column:
                     ok = column["field"] in VIEW_FIELDS
+                elif ok and "attribute" in column:
+                    ok = isinstance(column["attribute"], str) and bool(column["attribute"])
                 elif ok:
                     ok = column.get("relationship") in RELATIONSHIP_TYPES and column.get("direction") in ("out", "in") and names_list(column.get("other"))
                 if not ok:
-                    raise InputError(f"{where}: each column is {{heading, field: {' | '.join(VIEW_FIELDS)}}} or {{heading, relationship, direction: out | in, other, label?}}")
+                    raise InputError(f"{where}: each column is {{heading, field: {' | '.join(VIEW_FIELDS)}}}, {{heading, attribute: <name>}} or {{heading, relationship, direction: out | in, other, label?}}")
         else:
             paths = view.get("paths")
             if not names_list(view.get("columns")) or not isinstance(paths, list) or not paths or any(
@@ -393,6 +450,7 @@ class Model:
         problems = bad_fields(element, strings=("type", "name", "description", "source", "gap", "gap_note"), required=("type",), integers=("order",))
         if not problems and element.get("gap") is not None and element["gap"] not in GAP_STATUSES:
             problems.append(f"`gap` is {element['gap']!r}; use one of {', '.join(GAP_STATUSES)}")
+        problems += attribute_problems(element)
         if problems:
             findings.append(finding("error", "schema", "; ".join(problems), file=file, element=eid))
             return
@@ -411,6 +469,7 @@ class Model:
                 problems.append("`access` applies only to an `access` relationship")
             elif rel["access"] not in ACCESS_TYPES:
                 problems.append(f"`access` is {rel['access']!r}; use one of {', '.join(ACCESS_TYPES)}")
+        problems += attribute_problems(rel)
         if problems:
             findings.append(finding("error", "schema", f"relationship {rel.get('source')!r} -> {rel.get('target')!r}: " + "; ".join(problems), file=file))
             return
@@ -422,6 +481,30 @@ class Model:
             findings.append(finding("error", "schema", "open question: " + "; ".join(problems), file=file))
             return
         self.open_questions.append({"about": question.get("about", "model"), "question": question.get("question", ""), "owner": question.get("owner"), "file": file})
+
+
+def attribute_problems(item: dict) -> list[str]:
+    """`attributes` is an optional free map on an element or a relationship; anything else breaks rendering and export."""
+    if item.get("attributes") is not None and not isinstance(item["attributes"], dict):
+        return ["`attributes` must be a mapping of names to values"]
+    return []
+
+
+def attributes_of(item: dict) -> dict:
+    """An element's or relationship's `attributes`, keys as text, without empty values."""
+    values = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
+    return {str(k): v for k, v in values.items() if v not in (None, "", [], {})}
+
+
+def attribute_value(value, separator: str = ", ") -> str:
+    """One attribute value as text: a list joined by `separator`, a mapping as JSON, a boolean as YAML writes it."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return separator.join(attribute_value(v, separator) for v in value if v not in (None, ""))
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False, default=str)
+    return str(value)
 
 
 def finding(severity: str, rule: str, message: str, **where) -> dict:
@@ -443,8 +526,7 @@ def require_phase(pack: RulePack, phase: str | None):
 
 
 def load(repository: str, rule_pack: str | None, allow_missing: bool = False):
-    pack_path = Path(rule_pack) if rule_pack else DEFAULT_RULE_PACK
-    pack = RulePack(load_yaml(pack_path), pack_path)
+    pack = load_pack(rule_pack)
     model = Model(Path(repository), allow_missing)
     findings: list[dict] = []
     model.index(findings, pack)
@@ -476,11 +558,11 @@ def check_elements(model: Model, pack: RulePack, phase: str | None, findings: li
             findings.append(finding("error", "schema", "element has no `name`", file=file, element=eid))
         if togaf in pack.unmapped:
             entry = pack.unmapped[togaf]
-            findings.append(finding("error", "unmapped-entity", f"{togaf} has no ArchiMate element; model it as {entry['model_as']}", file=file, element=eid, rule_id=entry["id"], unverified_rule=not settled(entry)))
+            findings.append(finding("error", "unmapped-entity", f"{togaf} has no ArchiMate® element type; model it as {entry['model_as']}", file=file, element=eid, rule_id=entry["id"], unverified_rule=not settled(entry)))
             continue
         entry = pack.elements.get(togaf)
         if entry is None:
-            findings.append(finding("error", "unknown-type", f"{togaf!r} is not a TOGAF entity in the rule pack", file=file, element=eid))
+            findings.append(finding("error", "unknown-type", f"{togaf!r} is not a TOGAF® entity type in the rule pack", file=file, element=eid))
             continue
         if entry["layer"] != element["_layer"]:
             findings.append(finding("error", "wrong-layer", f"{togaf} belongs in {entry['layer']}.yaml, not {element['_layer']}.yaml", file=file, element=eid))
@@ -515,7 +597,7 @@ def check_relationships(model: Model, pack: RulePack, phase: str | None, finding
                 continue
         allowed = pack.allowing_rule(s_type, rel["type"], t_type, source["_layer"])
         if allowed is None:
-            findings.append(finding("error", "not-in-rule-pack", f"{label}: {s_type} -[{rel['type']}]-> {t_type} is not in the rule pack; if it is a valid ArchiMate 3.2 relationship, add it to the pack with its rationale and sign-off", file=file, relationship=label))
+            findings.append(finding("error", "not-in-rule-pack", f"{label}: {s_type} -[{rel['type']}]-> {t_type} is not in the rule pack; if it is a valid ArchiMate® 3.2 relationship, add it to the pack with its rationale and sign-off", file=file, relationship=label))
         elif not settled(allowed):
             findings.append(finding("info", "unverified-rule", f"{label}: allowed by rule {allowed['id']}, not yet signed off ({allowed['rationale']})", file=file, relationship=label, rule_id=allowed["id"], unverified_rule=True))
 
@@ -800,14 +882,48 @@ def check_completeness(model: Model, pack: RulePack, phase: str, findings: list)
             findings.append(finding("error", "motivation-trace", f"{kind} reaches no {', '.join(sorted(anchors))} along realization, influence, composition, aggregation or serving", file=element["_file"], element=eid))
 
 
+def finding_key(f: dict) -> tuple:
+    return (f["rule"], f.get("element"), f.get("relationship"), f["message"])
+
+
+def prior_phase_findings(model: Model, pack: RulePack, phase: str, findings: list) -> list[dict]:
+    """Warnings the completeness checks of the phases before `phase` (in rule pack order) still raise,
+    each tagged with its `phase`, leaving out any the phase's own checks already report. Errors stay
+    with their own phase's check: a later phase may legitimately fail an earlier phase's scope rules."""
+    order = list(pack.phases)
+    seen, rolled = {finding_key(f) for f in findings}, []
+    for earlier in order[:order.index(phase)]:
+        found = []
+        check_completeness(model, pack, earlier, found)
+        for f in found:
+            if f["severity"] == "warning" and finding_key(f) not in seen:
+                seen.add(finding_key(f))
+                rolled.append({**f, "phase": earlier})
+    return rolled
+
+
+def run_checks(model: Model, pack: RulePack, phase: str | None, findings: list) -> list[dict]:
+    """Every check `check` runs, appended to `findings`; returns the earlier phases' warnings rolled up."""
+    check_elements(model, pack, phase, findings)
+    check_relationships(model, pack, phase, findings)
+    check_gaps(model, pack, findings)
+    if not phase:
+        return []
+    check_completeness(model, pack, phase, findings)
+    return prior_phase_findings(model, pack, phase, findings)
+
+
+def latest_phase(model: Model, pack: RulePack) -> str | None:
+    """The latest ADM phase whose layer the model holds (`ef` for implementation.yaml down to `preliminary` for
+    motivation.yaml alone, `a` when none), the phase a model is judged by; None when the rule pack lacks it."""
+    phase = next((p for layer, p in LATEST_PHASE_LAYERS if layer in model.files), "a")
+    return phase if phase in pack.phases else None
+
+
 def run_check(args) -> int:
     pack, model, findings = load(args.repository, args.rule_pack)
     require_phase(pack, args.phase)
-    check_elements(model, pack, args.phase, findings)
-    check_relationships(model, pack, args.phase, findings)
-    check_gaps(model, pack, findings)
-    if args.phase:
-        check_completeness(model, pack, args.phase, findings)
+    prior = run_checks(model, pack, args.phase, findings)
     by_status = {status: sum(1 for _, entry in pack.entries() if entry["status"] == status) for status in RULE_STATUSES}
     unverified = by_status["unverified"]
     gap_counts = {status: sum(1 for el in model.elements.values() if el.get("gap") == status) for status in GAP_STATUSES}
@@ -819,14 +935,17 @@ def run_check(args) -> int:
         "phase": args.phase,
         "repository": str(model.repository),
         "rule_pack": str(pack.path),
-        "counts": {**counts, "elements": len(model.elements), "relationships": len(model.relationships), "open_questions": len(model.open_questions), "unverified_rules_in_pack": unverified},
+        "counts": {**counts, "prior_phase_warnings": len(prior), "elements": len(model.elements), "relationships": len(model.relationships), "open_questions": len(model.open_questions), "unverified_rules_in_pack": unverified},
         "rules_by_status": by_status,
         "gaps": gap_counts,
         "assumptions": [{"id": e, "name": el.get("name", ""), "file": el["_file"]} for e, el in model.elements.items() if str(el.get("source", "")).strip().lower() == "assumption"],
         "relationship_assumptions": [{"relationship": f"{r['source']} -[{r['type']}{':' + r['label'] if r.get('label') else ''}]-> {r['target']}", "basis": r["basis"], "file": r["_file"]} for r in model.relationships if r.get("basis") in ("inferred", "assumed")],
         "open_questions": model.open_questions,
         "findings": findings,
+        "prior_phase_findings": prior,
     }
+    if pack.notice:
+        result["notice"] = pack.notice
     if args.report:
         try:
             Path(args.report).parent.mkdir(parents=True, exist_ok=True)
@@ -843,7 +962,8 @@ def report_markdown(result: dict) -> str:
     lines = [
         "# Architecture check report", "", GENERATED_NOTE.format(command="check"), "",
         f"- Phase: {result['phase'] or 'none (schema and relationships only)'}",
-        f"- Result: {'pass' if result['ok'] else 'FAIL'}: {c['error']} errors, {c['warning']} warnings",
+        f"- Result: {'pass' if result['ok'] else 'FAIL'}: {c['error']} errors, {c['warning']} warnings"
+        + (f", plus {c['prior_phase_warnings']} open warnings from earlier phases" if c.get("prior_phase_warnings") else ""),
         f"- Model: {c['elements']} elements, {c['relationships']} relationships, {c['open_questions']} open questions",
         f"- Rule pack: `{Path(result['rule_pack']).name}`, {c['unverified_rules_in_pack']} rules not yet signed off",
         "",
@@ -857,6 +977,13 @@ def report_markdown(result: dict) -> str:
                 note = " (unverified rule)" if f.get("unverified_rule") else ""
                 lines.append(f"| {f['rule']} | `{where}` | {f['message']}{note} |")
             lines.append("")
+    prior = result.get("prior_phase_findings") or []
+    if prior:
+        lines += ["## Open warnings from earlier phases", "", f"Still raised by the checks of phases before {result['phase']}; they do not change this phase's result.", "",
+                  "| Phase | Rule | Where | Finding |", "|---|---|---|---|"]
+        for f in prior:
+            lines.append(f"| {f['phase']} | {f['rule']} | `{f.get('element') or f.get('relationship') or f.get('file', '')}` | {cell_text(f['message'])} |")
+        lines.append("")
     unverified_used = sum(1 for f in result["findings"] if f["rule"] == "unverified-rule")
     if unverified_used:
         lines += [f"{unverified_used} relationships pass only on unverified rules; `aea_model.py rules --status unverified` lists the rules to check.", ""]
@@ -874,6 +1001,15 @@ def report_markdown(result: dict) -> str:
 
 def name(model: Model, eid: str) -> str:
     return model.elements[eid].get("name") or eid
+
+
+def attribute_parts(item: dict) -> list[str]:
+    """`key: value` texts for a view; `baseline_maturity` and `target_maturity` together read as one `maturity: a → b`."""
+    values = attributes_of(item)
+    parts = []
+    if "baseline_maturity" in values and "target_maturity" in values:
+        parts.append(f"maturity: {attribute_value(values.pop('baseline_maturity'))} → {attribute_value(values.pop('target_maturity'))}")
+    return parts + [f"{k}: {attribute_value(v)}" for k, v in values.items()]
 
 
 def render_capability_map(model: Model, pack: RulePack) -> str:
@@ -895,7 +1031,8 @@ def render_capability_map(model: Model, pack: RulePack) -> str:
             extra.append("owner: " + ", ".join(name(model, o) for o in owned[eid]))
         if realizers[eid]:
             extra.append("realized by: " + ", ".join(name(model, r) for r in realizers[eid]))
-        suffix = f" ({'; '.join(extra)})" if extra else " (no owner)"
+        extra = (extra or ["no owner"]) + attribute_parts(model.elements[eid])
+        suffix = f" ({'; '.join(extra)})"
         lines.append(f"{'  ' * depth}- **{name(model, eid)}** `{eid}`{suffix}")
         for child in sorted(children[eid], key=lambda c: name(model, c)):
             if child not in trail:
@@ -925,10 +1062,12 @@ def render_value_streams(model: Model, pack: RulePack) -> str:
         if not ordered:
             lines += ["No stages modelled.", ""]
             continue
-        lines += ["| # | Stage | Enabling capabilities |", "|---|---|---|"]
+        described = any(attributes_of(model.elements[s]) for s in ordered)  # a stage's stakeholders, value items and the like
+        lines += ["| # | Stage | Enabling capabilities |" + (" Stage attributes |" if described else ""), "|---|---|---|" + ("---|" if described else "")]
         for i, stage in enumerate(ordered, 1):
             caps = ", ".join(name(model, c) for c in serving[stage]) or "**none**"
-            lines.append(f"| {model.elements[stage].get('order', i)} | {name(model, stage)} `{stage}` | {caps} |")
+            notes = f" {cell_text('; '.join(attribute_parts(model.elements[stage])))} |" if described else ""
+            lines.append(f"| {model.elements[stage].get('order', i)} | {name(model, stage)} `{stage}` | {caps} |{notes}")
         lines.append("")
     if not streams:
         lines.append("No value streams modelled yet.")
@@ -1031,7 +1170,7 @@ def gap_matrix(model: Model, ids: list[str]) -> list[str]:
 
 
 def render_gap_analysis(model: Model, pack: RulePack) -> str:
-    lines = ["# Gap analysis", "", GENERATED_NOTE.format(command="render"), "", "Baseline to target, in the TOGAF gap matrix layout: baseline elements are rows, target elements columns. Elements with no `gap` are not assessed and stay out of the matrix.", ""]
+    lines = ["# Gap analysis", "", GENERATED_NOTE.format(command="render"), "", "Baseline to target, in the TOGAF® gap matrix layout: baseline elements are rows, target elements columns. Elements with no `gap` are not assessed and stay out of the matrix.", ""]
     for togaf in pack.gap_types():
         ids = [e for e, el in model.elements.items() if el.get("type") == togaf]
         if not ids:
@@ -1095,6 +1234,11 @@ def render_pack_view(model: Model, pack: RulePack, view: dict) -> str:
             for column in view["columns"]:
                 if column.get("field") == "name":
                     cells.append(f"{cell_text(name(model, eid))} `{eid}`")
+                elif column.get("field") == "attributes":
+                    cells.append(cell_text("; ".join(attribute_parts(el))))
+                elif "attribute" in column:
+                    value = attributes_of(el).get(column["attribute"])
+                    cells.append(cell_text(attribute_value(value)) if value is not None else "")
                 elif "field" in column:
                     cells.append(cell_text(eid if column["field"] == "id" else el.get(column["field"]) or ""))
                 else:
@@ -1121,6 +1265,37 @@ def render_pack_view(model: Model, pack: RulePack, view: dict) -> str:
     if view.get("cell") == "access":
         lines += ["", "A access (mode not stated), R read, W write, RW read and write."]
     return "\n".join(lines) + "\n"
+
+
+def has_attributes(model: Model) -> bool:
+    return any(attributes_of(item) for item in list(model.elements.values()) + model.relationships)
+
+
+def render_attributes(model: Model, pack: RulePack) -> str:
+    """Every element and relationship `attributes` value, so none is lost between the YAML and the review board."""
+    lines = ["# Attributes", "", GENERATED_NOTE.format(command="render"), "",
+             "Every `attributes` value in the model: elements by type, then relationships. The ArchiMate® export carries the same values as properties.", ""]
+    described = sorted((e for e, el in model.elements.items() if attributes_of(el)), key=lambda e: (model.elements[e]["type"], name(model, e), e))
+    if described:
+        lines += ["## Elements", ""]
+        for togaf in dict.fromkeys(model.elements[e]["type"] for e in described):
+            lines += [f"### {togaf}", "", "| Element | Attribute | Value |", "|---|---|---|"]
+            for eid in (e for e in described if model.elements[e]["type"] == togaf):
+                for key, value in attributes_of(model.elements[eid]).items():
+                    lines.append(f"| {cell_text(name(model, eid))} `{eid}` | {cell_text(key)} | {cell_text(attribute_value(value))} |")
+            lines.append("")
+    rels = sorted((r for r in model.relationships if attributes_of(r)), key=lambda r: (r["source"], r["type"], r["target"], r.get("label") or ""))
+    if rels:
+        lines += ["## Relationships", "", "| Relationship | Attribute | Value |", "|---|---|---|"]
+        for rel in rels:
+            end = lambda e: f"{cell_text(name(model, e))} `{e}`" if e in model.elements else f"`{e}`"
+            text = f"{end(rel['source'])} -[{rel['type']}{': ' + cell_text(rel['label']) if rel.get('label') else ''}]-> {end(rel['target'])}"
+            for key, value in attributes_of(rel).items():
+                lines.append(f"| {text} | {cell_text(key)} | {cell_text(attribute_value(value))} |")
+        lines.append("")
+    if not (described or rels):
+        lines.append("No element or relationship carries `attributes` yet.")
+    return "\n".join(lines).rstrip("\n") + "\n"
 
 
 # ---------------------------------------------------------------- Phase E/F views
@@ -1166,13 +1341,37 @@ def names_of(model: Model, ids) -> str:
     return ", ".join(f"{cell_text(name(model, e))} `{e}`" for e in ids)
 
 
+def baseline_plateau(model: Model, pack: RulePack, sequence: list[str], holds: dict[str, set]) -> str | None:
+    """The first Plateau in migration order when it is a baseline: there is a later one, and it holds no `new` element."""
+    if len(sequence) < 2 or any(model.elements[e].get("gap") == "new" for e in holds[sequence[0]]):
+        return None
+    return sequence[0]
+
+
+def arrival_plateau(model: Model, eid: str, sequence: list[str], holds: dict[str, set], baseline: str | None) -> str | None:
+    """The Plateau where a change to `eid` lands. An eliminated element is gone in the Plateau after the last one
+    holding it; any other lands in the first Plateau holding it other than the baseline, which holds the element
+    before the change (an enhanced element sits in both)."""
+    holding = [p for p in sequence if eid in holds[p]]
+    if model.elements[eid].get("gap") == "eliminated":
+        after = sequence.index(holding[-1]) + 1 if holding else len(sequence)
+        return sequence[after] if after < len(sequence) else None
+    return next((p for p in holding if p != baseline), None)
+
+
 def work_package_plateaus(model: Model, pack: RulePack, sequence: list[str]) -> dict[str, str | None]:
-    """Each Work Package on the first Plateau its Deliverables realize, or that holds what they realize."""
+    """Each Work Package on the Plateau it completes towards: the latest Plateau its Deliverables realize, or else the
+    latest Plateau where something its Deliverables realize arrives (`arrival_plateau`), so an element carried
+    forward unchanged does not pull it earlier. Nothing is delivered towards the baseline."""
     holds = {p: set(targets(model, pack, p, ("aggregation", "composition"))) for p in sequence}
+    baseline = baseline_plateau(model, pack, sequence, holds)
+    rank = {p: i for i, p in enumerate(sequence)}
     placed = {}
     for wp in (e for e in model.elements if of_type(model, pack, e, "Work Package")):
         realized = {t for d in targets(model, pack, wp, ("realization",), kinds=("Deliverable",)) for t in targets(model, pack, d, ("realization",))}
-        placed[wp] = next((p for p in sequence if p in realized or holds[p] & realized), None)
+        direct = [p for p in realized if p in rank]
+        candidates = direct or [a for a in (arrival_plateau(model, e, sequence, holds, baseline) for e in realized if e not in rank) if a]
+        placed[wp] = max(candidates, key=rank.get) if candidates else None
     return placed
 
 
@@ -1191,7 +1390,7 @@ def render_roadmap(model: Model, pack: RulePack) -> str:
     sequence = plateau_sequence(model, pack)
     placed = work_package_plateaus(model, pack, sequence)
     lines = ["# Migration roadmap", "", GENERATED_NOTE.format(command="render"), "",
-             "Plateaus in migration order (by `order` where set, then along `triggering`, then by name), each Work Package under the first Plateau its Deliverables reach, in the order `triggering` sets among them.", ""]
+             "Plateaus in migration order (by `order` where set, then along `triggering`, then by name), each Work Package under the Plateau it completes towards: the latest one its Deliverables realize, or by which everything they realize has arrived (never the baseline, which holds what is there before the change), in the order `triggering` sets among them.", ""]
     lines += ["## Plateaus", ""]
     if not sequence:
         lines += ["No Plateau in the model yet.", ""]
@@ -1276,6 +1475,20 @@ def text_child(parent, tag: str, text: str):
     return child
 
 
+def attribute_property_ids(items: list[dict]) -> dict[str, str]:
+    """One exchange property definition per `attributes` key, sorted by key: `pd-attr-<key as kebab-case>`, with a
+    hash suffix when two keys come out the same."""
+    ids, used = {}, set()
+    for key in sorted({k for item in items for k in attributes_of(item)}):
+        slug = re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-") or "x"
+        identifier = f"pd-attr-{slug}"
+        if identifier in used:
+            identifier += "-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:6]
+        used.add(identifier)
+        ids[key] = identifier
+    return ids
+
+
 def archimate_xml(model: Model, pack: RulePack, model_name: str) -> bytes:
     ET.register_namespace("", ARCHIMATE_NS)
     ET.register_namespace("xsi", XSI_NS)
@@ -1283,20 +1496,25 @@ def archimate_xml(model: Model, pack: RulePack, model_name: str) -> bytes:
     xsi_type = f"{{{XSI_NS}}}type"
     prop_keys = ("togaf_entity", "source", "gap", "gap_note", "basis")
     prop_ids = {k: f"pd-{k.replace('_', '-')}" for k in prop_keys}
+    attr_ids = attribute_property_ids(list(model.elements.values()) + model.relationships)
 
-    def properties(parent, values: dict):
+    def properties(parent, values: dict, item: dict):
         values = {k: v for k, v in values.items() if v not in (None, "")}
-        if not values:
+        extra = attributes_of(item)
+        if not values and not extra:
             return
         props = ET.SubElement(parent, q("properties"))
         for key in prop_keys:
             if key in values:
                 prop = ET.SubElement(props, q("property"), {"propertyDefinitionRef": prop_ids[key]})
                 text_child(prop, "value", str(values[key]))
+        for key, value in extra.items():  # in the YAML's order
+            prop = ET.SubElement(props, q("property"), {"propertyDefinitionRef": attr_ids[key]})
+            text_child(prop, "value", attribute_value(value, "; "))
 
     root = ET.Element(q("model"), {"identifier": "id-aea-model"})
     text_child(root, "name", model_name)
-    text_child(root, "documentation", "Generated by aea_model.py from the aea YAML model (TOGAF 10 Content Metamodel mapped to ArchiMate 3.2).")
+    text_child(root, "documentation", "Generated by aea_model.py from the aea YAML model (TOGAF® Standard, 10th Edition content metamodel entities mapped to ArchiMate® 3.2 element types).")
     elements = ET.SubElement(root, q("elements"))
     for eid in sorted(model.elements):
         el = model.elements[eid]
@@ -1304,7 +1522,7 @@ def archimate_xml(model: Model, pack: RulePack, model_name: str) -> bytes:
         text_child(node, "name", el.get("name") or eid)
         if el.get("description"):
             text_child(node, "documentation", el["description"])
-        properties(node, {"togaf_entity": el["type"], "source": el.get("source"), "gap": el.get("gap"), "gap_note": el.get("gap_note")})
+        properties(node, {"togaf_entity": el["type"], "source": el.get("source"), "gap": el.get("gap"), "gap_note": el.get("gap_note")}, el)
     relationships = ET.SubElement(root, q("relationships"))
     used = defaultdict(int)
     for rel in sorted(model.relationships, key=lambda r: (r["source"], r["type"], r["target"], r.get("label") or "", r.get("access") or "")):
@@ -1318,11 +1536,14 @@ def archimate_xml(model: Model, pack: RulePack, model_name: str) -> bytes:
         node = ET.SubElement(relationships, q("relationship"), attributes)
         if rel.get("label"):
             text_child(node, "name", rel["label"])
-        properties(node, {"basis": rel.get("basis")})
+        properties(node, {"basis": rel.get("basis")}, rel)
     definitions = ET.SubElement(root, q("propertyDefinitions"))
     for key in prop_keys:
         definition = ET.SubElement(definitions, q("propertyDefinition"), {"identifier": prop_ids[key], "type": "string"})
         text_child(definition, "name", key)
+    for key, identifier in attr_ids.items():
+        definition = ET.SubElement(definitions, q("propertyDefinition"), {"identifier": identifier, "type": "string"})
+        text_child(definition, "name", f"attributes.{key}" if key in prop_keys else key)  # never two definitions with one name
     ET.indent(root, space="  ")
     return ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
 
@@ -1362,13 +1583,146 @@ def run_render(args) -> int:
             for file, render in (("roadmap.md", render_roadmap), ("gaps.md", render_gaps)):
                 (views / file).write_text(render(model, pack), encoding="utf-8", newline="\n")
                 written.append(str(views / file))
+        if has_attributes(model):
+            (views / "attributes.md").write_text(render_attributes(model, pack), encoding="utf-8", newline="\n")
+            written.append(str(views / "attributes.md"))
         for view in pack.views:
             if any(matches(el, view["rows"], pack) for el in model.elements.values()):
                 (views / view["file"]).write_text(render_pack_view(model, pack, view), encoding="utf-8", newline="\n")
                 written.append(str(views / view["file"]))
+        result = {"ok": True, "written": written}
+        if not getattr(args, "no_diagrams", False):
+            diagrams_module = load_diagrams_module()
+            if diagrams_module is None:
+                result["notice"] = f"{DIAGRAMS_SCRIPT.name} is not beside {Path(__file__).name}; diagrams were not written"
+            else:
+                diagrams = diagrams_module.build_diagrams(model, pack, diagram_core())
+                written += diagrams_module.write_diagrams(views, diagrams, GENERATED_NOTE.format(command="render"))
+                result["diagrams"] = [d.slug for d in diagrams]
     except OSError as exc:
         raise InputError(f"cannot write views in {views}: {exc}") from exc
-    print(json.dumps({"ok": True, "written": written}, indent=2))
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+@lru_cache(maxsize=1)
+def load_diagrams_module():
+    """aea_diagrams.py beside this script, or None when an older install lacks it."""
+    if not DIAGRAMS_SCRIPT.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("aea_diagrams", DIAGRAMS_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve their annotations through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+def diagram_core() -> SimpleNamespace:
+    """This module's helpers and constants, handed to aea_diagrams so it never imports this script."""
+    return SimpleNamespace(**globals())
+
+
+def build_diagrams(model: Model, pack: RulePack) -> list:
+    """Every phase-appropriate diagram for the model (aea_diagrams.Diagram: slug, title, phase, summary, mermaid,
+    svg); the entry point for publishers. Empty when aea_diagrams.py is missing."""
+    module = load_diagrams_module()
+    return module.build_diagrams(model, pack, diagram_core()) if module else []
+
+
+# ---------------------------------------------------------------- publish and handoff
+
+
+@lru_cache(maxsize=1)
+def load_publish_module():
+    """aea_publish.py beside this script; publish and handoff refuse without it."""
+    if not PUBLISH_SCRIPT.is_file():
+        raise InputError(f"{PUBLISH_SCRIPT.name} is not beside {Path(__file__).name}; reinstall the aea module to publish")
+    if load_diagrams_module() is None:
+        raise InputError(f"{DIAGRAMS_SCRIPT.name} is not beside {Path(__file__).name}; reinstall the aea module to publish")
+    spec = importlib.util.spec_from_file_location("aea_publish", PUBLISH_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_for_publishing(args):
+    """The model and rule pack, refused on schema errors like `render`; with the publish module."""
+    pack, model, findings = load(args.repository, args.rule_pack)
+    errors = [f for f in findings if f["severity"] == "error"]
+    if errors:
+        return None, None, None, findings, {"ok": False, "reason": "the model has schema errors; fix them before publishing", "findings": errors}
+    return pack, model, load_publish_module(), findings, None
+
+
+def model_label(args, model: Model) -> str:
+    """--name, else the repository folder's name, or its parent's when the folder is just `architecture`."""
+    if args.name:
+        return args.name
+    folder = Path(model.repository).resolve()
+    label = (folder.parent.name if folder.name.lower() in ("architecture", "architecture-repository", "model") else folder.name).replace("-", " ").replace("_", " ").strip()
+    return (label[:1].upper() + label[1:]) if label else "Enterprise architecture model"
+
+
+def run_publish(args) -> int:
+    pack, model, publisher, findings, refusal = load_for_publishing(args)
+    if refusal:
+        print(json.dumps(refusal, indent=2))
+        return 1
+    phase = latest_phase(model, pack)
+    prior = run_checks(model, pack, phase, findings)
+    gap_types = pack.gap_types()
+    gaps = {status: sum(1 for el in model.elements.values() if el.get("gap") == status) for status in GAP_STATUSES}
+    gaps["not_assessed"] = sum(1 for el in model.elements.values() if el.get("gap") is None and el["type"] in gap_types)
+    check = {"phase": phase, "findings": findings, "prior_phase_findings": prior, "gaps": gaps,
+             "counts": {**{s: sum(1 for f in findings if f["severity"] == s) for s in ("error", "warning", "info")},
+                        "unverified_rules_in_pack": sum(1 for _, entry in pack.entries() if entry["status"] == "unverified")}}
+    drift, snapshot = None, Path(args.repository) / "views" / ".snapshot.json"
+    if snapshot.is_file():
+        try:
+            before = json.loads(snapshot.read_text(encoding="utf-8"))
+            drift = state_changes(before, model_state(args.repository, args.rule_pack))
+            drift["_taken"] = before.get("taken") or "the last snapshot"
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError):
+            drift = None
+    packs = tuple(publisher.PACKS) if args.pack == "all" else (args.pack,)
+    out = Path(args.out) if args.out else Path(args.repository) / "publish"
+    try:
+        result = publisher.publish(model, pack, diagram_core(), load_diagrams_module(), out, packs, check, drift, model_label(args, model),
+                                   rasterizer=args.rasterizer, pdf=args.pdf)
+    except publisher.PublishError as exc:
+        raise InputError(str(exc)) from exc
+    except OSError as exc:
+        raise InputError(f"cannot write the packs in {out}: {exc}") from exc
+    result["check"] = {"phase": phase, **check["counts"]}
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def run_handoff(args) -> int:
+    pack, model, publisher, findings, refusal = load_for_publishing(args)
+    if refusal:
+        print(json.dumps(refusal, indent=2))
+        return 1
+    available = publisher.list_work_packages(model, pack, diagram_core(), load_diagrams_module())
+    if args.list:
+        print(json.dumps({"ok": True, "work_packages": available}, indent=2))
+        return 0
+    if not available:
+        raise InputError("the model holds no Work Package yet; run Phases E and F (aea-phase-ef-migration) first")
+    wanted = [w["id"] for w in available] if args.all else [args.work_package]
+    unknown = [w for w in wanted if w not in {x["id"] for x in available}]
+    if unknown:
+        raise InputError(f"{', '.join(map(repr, unknown))} is not a Work Package in the model; it holds {', '.join(w['id'] for w in available)}")
+    out = Path(args.out) if args.out else Path(args.repository) / "handoff"
+    try:
+        result = publisher.handoff(model, pack, diagram_core(), load_diagrams_module(), out, wanted, model_label(args, model),
+                                   rasterizer=args.rasterizer, pdf=args.pdf, docx=not args.markdown_only)
+    except publisher.PublishError as exc:
+        raise InputError(str(exc)) from exc
+    except OSError as exc:
+        raise InputError(f"cannot write the handoff in {out}: {exc}") from exc
+    print(json.dumps(result, indent=2))
     return 0
 
 
@@ -1376,8 +1730,8 @@ def run_render(args) -> int:
 
 
 def run_rules(args) -> int:
-    path = Path(args.rule_pack) if args.rule_pack else DEFAULT_RULE_PACK
-    pack = RulePack(load_yaml(path), path)
+    pack = load_pack(args.rule_pack)
+    path = pack.path
     if args.entities:
         result = {
             "rule_pack": str(path),
@@ -1431,18 +1785,27 @@ def run_snapshot(args) -> int:
 
 # ---------------------------------------------------------------- trace (Phase A)
 
-LABEL = r"(?:CAP|D|G|O|P|C|S)\d+(?:\.\d+)?"
+LABEL = r"(?:CAP|VS|D|G|O|P|C|S)\d+(?:\.\d+)?"
 VISION_SOURCE = re.compile(rf"^(?:Architecture Vision, [^,]+, {LABEL}|assumption)$", re.IGNORECASE)
-VISION_SECTIONS = {"stakeholders": "S", "drivers": "D", "goals": "G", "objectives": "O", "principles": "P", "constraints": "C", "capabilities in scope": "CAP"}
+VISION_SECTIONS = {"stakeholders": "S", "drivers": "D", "goals": "G", "objectives": "O", "principles": "P", "constraints": "C", "capabilities in scope": "CAP", "value streams": "VS"}
+OPTIONAL_SECTIONS = ("principles", "value streams")
 SECTION_TYPES = {
     "stakeholders": {"Stakeholder"}, "drivers": {"Driver", "Assessment"}, "goals": {"Goal"}, "objectives": {"Objective"},
     "principles": {"Principle"}, "constraints": {"Constraint"}, "capabilities in scope": {"Business Capability"},
+    "value streams": {"Value Stream"},  # stages as the vision states them, for Phase B to model
 }
 PHASE_A_TYPES = set().union(*SECTION_TYPES.values())  # Requirements may cite any section: Controls and later phases' needs
 BOLD_LABEL = re.compile(rf"\*\*({LABEL})\b", re.IGNORECASE)
 ANY_LABEL = re.compile(rf"\b({LABEL})\b", re.IGNORECASE)
 SOURCE_LABEL = re.compile(rf"^Architecture Vision, ([^,]+), ({LABEL})$", re.IGNORECASE)
 TOP_ITEM = re.compile(r"^(?:[-*+]|\d+\.)\s+\S")
+
+
+def vision_section(heading: str) -> str:
+    """A vision section heading or citation, lower case; any `Value stream...` heading, such as
+    `Value stream (handover to Phase B)`, is the value streams section."""
+    section = heading.strip().lower()
+    return "value streams" if section.startswith("value stream") else section
 
 
 def label_prefix_fits(label: str, prefix: str) -> bool:
@@ -1455,7 +1818,7 @@ def vision_items(text: str):
     table_rows, table_seen_separator, decision_text = [], [False], [False]
     for line in text.splitlines():
         if line.startswith("## "):
-            section = line[3:].strip().lower()
+            section = vision_section(line[3:])
             seen_sections.add(section)
             continue
         if section in VISION_SECTIONS:
@@ -1484,7 +1847,7 @@ def vision_items(text: str):
             if stripped and not stripped.startswith("<!--"):
                 decision_text[0] = True
     decisions += table_rows
-    missing_sections = [s for s in list(VISION_SECTIONS) + ["open decisions"] if s not in seen_sections and s != "principles"]
+    missing_sections = [s for s in list(VISION_SECTIONS) + ["open decisions"] if s not in seen_sections and s not in OPTIONAL_SECTIONS]
     unparsed = decision_text[0] and not decisions  # the section has content trace could not read as decisions
     return labels, duplicates, missing_sections, decisions, unparsed
 
@@ -1502,7 +1865,7 @@ def run_trace(args) -> int:
         m = SOURCE_LABEL.match(str(el.get("source", "")).strip())
         if not m:
             continue
-        cited_section, label = m.group(1).strip().lower(), m.group(2).upper()
+        cited_section, label = vision_section(m.group(1)), m.group(2).upper()
         label_of[eid] = label
         if label not in labels:
             unknown.append({"element": eid, "source": el["source"]})
@@ -1546,6 +1909,49 @@ def run_trace(args) -> int:
     return 0 if result["ok"] else 1
 
 
+def layer_file(layer: str, pack: RulePack) -> str:
+    writers = [p for p, spec in pack.phases.items() if layer in spec["layers"]]
+    return "\n".join([
+        f"# {layer}.yaml: the {layer} layer of the architecture model. Shape: `aea_model.py schema`.",
+        f"# Written by phase{'s' if len(writers) > 1 else ''} {', '.join(writers)} of the rule pack." if writers else "# No phase in the rule pack writes this layer yet.",
+        f"layer: {layer}",
+        "elements: []",
+        "relationships: []",
+        "open_questions: []",
+        "",
+    ])
+
+
+def run_init(args) -> int:
+    pack = load_pack(args.rule_pack)
+    repository = Path(args.repository)
+    layers = [s.strip() for s in args.layers.split(",") if s.strip()] if args.layers else list(pack.layers)
+    unknown = [layer for layer in layers if layer not in pack.layers]
+    if unknown or not layers:
+        raise InputError(f"--layers {', '.join(unknown) or '(none)'}: not a layer in the rule pack; it defines {', '.join(pack.layers)}")
+    if repository.exists() and not repository.is_dir():
+        raise InputError(f"{repository} exists and is not a folder")
+    created, kept = [], []
+    try:
+        for folder in ("model", "views", "docs"):
+            (repository / folder).mkdir(parents=True, exist_ok=True)
+        for layer in layers:
+            path = repository / "model" / f"{layer}.yaml"
+            if path.exists():
+                kept.append(str(path))  # never overwrite a model file
+                continue
+            path.write_text(layer_file(layer, pack), encoding="utf-8", newline="\n")
+            created.append(str(path))
+    except OSError as exc:
+        raise InputError(f"cannot scaffold {repository}: {exc}") from exc
+    result = {"ok": True, "repository": str(repository), "rule_pack": str(pack.path), "created": created, "kept": kept,
+              "folders": [str(repository / f) for f in ("model", "views", "docs")]}
+    if pack.notice:
+        result["notice"] = pack.notice
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 def run_schema(args) -> int:
     try:
         print(MODEL_SCHEMA.read_text(encoding="utf-8"), end="")
@@ -1560,32 +1966,13 @@ def run_diff(args) -> int:
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise InputError(f"cannot read snapshot {args.since}: {exc}") from exc
     after = model_state(args.repository, args.rule_pack)
+    result = state_changes(before, after)
     b, a = before.get("elements", {}), after["elements"]
-    key = lambda q: (q.get("about"), q.get("question"))
-    owners_before = {key(q): q.get("owner") for q in before.get("open_questions", [])}
-    owners_after = {key(q): q.get("owner") for q in after["open_questions"]}
-    still_open = {key(q) for q in after["open_questions"]}
-    previously = {key(q) for q in before.get("open_questions", [])}
-    result = {
-        "added": [{"id": e, **a[e]} for e in sorted(a.keys() - b.keys())],
-        "removed": [{"id": e, **b[e]} for e in sorted(b.keys() - a.keys())],
-        "renamed": [{"id": e, "from": b[e]["name"], "to": a[e]["name"]} for e in sorted(a.keys() & b.keys()) if b[e]["name"] != a[e]["name"]],
-        "retyped": [{"id": e, "from": b[e]["type"], "to": a[e]["type"]} for e in sorted(a.keys() & b.keys()) if b[e]["type"] != a[e]["type"]],
-        "gap_changes": [{"id": e, "from": b[e].get("gap"), "to": a[e]["gap"]} for e in sorted(a.keys() & b.keys()) if b[e].get("gap") != a[e]["gap"]],
-        "changed": [{"id": e, "type": a[e]["type"], "layer": a[e]["layer"]} for e in sorted(a.keys() & b.keys()) if b[e].get("digest") and b[e]["digest"] != a[e]["digest"]],
-        "open_questions_resolved": [{"about": q[0], "question": q[1], "owner": owners_before.get(q)} for q in sorted(previously - still_open, key=str)],
-        "open_questions_new": [{"about": q[0], "question": q[1], "owner": owners_after.get(q)} for q in sorted(still_open - previously, key=str)],
-        "open_question_owner_changes": [{"about": q[0], "question": q[1], "from": owners_before.get(q), "to": owners_after.get(q)} for q in sorted(previously & still_open, key=str) if owners_before.get(q) != owners_after.get(q)],
-    }
     tracked = "relationships" in before  # snapshots before 0.2.0 hold no relationships
     rels_before = {relationship_key(r): r for r in before.get("relationships", [])}
     rels_after = {relationship_key(r): r for r in after["relationships"]}
-    if tracked:
-        result["relationships_added"] = [{"relationship": relationship_text(rels_after[k]), "layer": k[-1]} for k in sorted(rels_after.keys() - rels_before.keys())]
-        result["relationships_removed"] = [{"relationship": relationship_text(rels_before[k]), "layer": k[-1]} for k in sorted(rels_before.keys() - rels_after.keys())]
     if args.phase:
-        path = Path(args.rule_pack) if args.rule_pack else DEFAULT_RULE_PACK
-        pack = RulePack(load_yaml(path), path)
+        pack = load_pack(args.rule_pack)
         require_phase(pack, args.phase)
         spec = pack.phases[args.phase]
         layers, types, append_only = spec["layers"], spec["types"], spec["append_only"]
@@ -1611,33 +1998,82 @@ def run_diff(args) -> int:
     return 0
 
 
+def state_changes(before: dict, after: dict) -> dict:
+    """What changed between two `model_state` snapshots: elements, open questions and (when the earlier one
+    tracks them) relationships; `diff` and the governance pack's drift summary both read it."""
+    b, a = before.get("elements", {}), after["elements"]
+    key = lambda q: (q.get("about"), q.get("question"))
+    owners_before = {key(q): q.get("owner") for q in before.get("open_questions", [])}
+    owners_after = {key(q): q.get("owner") for q in after["open_questions"]}
+    still_open = {key(q) for q in after["open_questions"]}
+    previously = {key(q) for q in before.get("open_questions", [])}
+    result = {
+        "added": [{"id": e, **a[e]} for e in sorted(a.keys() - b.keys())],
+        "removed": [{"id": e, **b[e]} for e in sorted(b.keys() - a.keys())],
+        "renamed": [{"id": e, "from": b[e]["name"], "to": a[e]["name"]} for e in sorted(a.keys() & b.keys()) if b[e]["name"] != a[e]["name"]],
+        "retyped": [{"id": e, "from": b[e]["type"], "to": a[e]["type"]} for e in sorted(a.keys() & b.keys()) if b[e]["type"] != a[e]["type"]],
+        "gap_changes": [{"id": e, "from": b[e].get("gap"), "to": a[e]["gap"]} for e in sorted(a.keys() & b.keys()) if b[e].get("gap") != a[e]["gap"]],
+        "changed": [{"id": e, "type": a[e]["type"], "layer": a[e]["layer"]} for e in sorted(a.keys() & b.keys()) if b[e].get("digest") and b[e]["digest"] != a[e]["digest"]],
+        "open_questions_resolved": [{"about": q[0], "question": q[1], "owner": owners_before.get(q)} for q in sorted(previously - still_open, key=str)],
+        "open_questions_new": [{"about": q[0], "question": q[1], "owner": owners_after.get(q)} for q in sorted(still_open - previously, key=str)],
+        "open_question_owner_changes": [{"about": q[0], "question": q[1], "from": owners_before.get(q), "to": owners_after.get(q)} for q in sorted(previously & still_open, key=str) if owners_before.get(q) != owners_after.get(q)],
+    }
+    tracked = "relationships" in before  # snapshots before 0.2.0 hold no relationships
+    rels_before = {relationship_key(r): r for r in before.get("relationships", [])}
+    rels_after = {relationship_key(r): r for r in after["relationships"]}
+    if tracked:
+        result["relationships_added"] = [{"relationship": relationship_text(rels_after[k]), "layer": k[-1]} for k in sorted(rels_after.keys() - rels_before.keys())]
+        result["relationships_removed"] = [{"relationship": relationship_text(rels_before[k]), "layer": k[-1]} for k in sorted(rels_before.keys() - rels_after.keys())]
+    return result
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
+    init = sub.add_parser("init", help="scaffold an empty architecture repository: model/<layer>.yaml for each rule pack layer, views/ and docs/")
+    init.add_argument("--repository", required=True, help="architecture repository folder to create or complete")
+    init.add_argument("--rule-pack")
+    init.add_argument("--layers", help="comma-separated layers to scaffold (default: every layer in the rule pack)")
     check = sub.add_parser("check", help="check the model against the schema and rule pack")
     check.add_argument("--repository", required=True, help="architecture repository folder holding model/")
     check.add_argument("--rule-pack", help="rule pack YAML (default: the one beside this script)")
-    check.add_argument("--phase", help="also apply this ADM phase's forbidden relationships and completeness (any phase in the rule pack, such as preliminary, a, b, c, d or ef)")
+    check.add_argument("--phase", help="also apply this ADM phase's forbidden relationships and completeness (any phase in the rule pack, such as preliminary, a, b, c, d or ef), and roll up the warnings earlier phases' checks still raise")
     check.add_argument("--report", help="write the findings as Markdown to this file")
-    render = sub.add_parser("render", help="write Markdown views to <repository>/views/")
+    render = sub.add_parser("render", help="write Markdown views, and Mermaid and SVG diagrams, to <repository>/views/")
     render.add_argument("--repository", required=True)
     render.add_argument("--rule-pack")
+    render.add_argument("--no-diagrams", action="store_true", help="write the Markdown views only, not views/diagrams/, diagrams.md or diagrams.html")
     export = sub.add_parser("export", help="write the model in an exchange format")
     export.add_argument("--repository", required=True)
     export.add_argument("--rule-pack")
-    export.add_argument("--format", required=True, choices=["archimate-xml"], help="archimate-xml: ArchiMate Model Exchange File Format XML")
+    export.add_argument("--format", required=True, choices=["archimate-xml"], help="archimate-xml: ArchiMate® Model Exchange File Format XML")
     export.add_argument("--out", help="file to write (default: <repository>/exports/archimate-model.xml)")
     export.add_argument("--name", default="Enterprise architecture model", help="model name in the export")
     rules = sub.add_parser("rules", help="list rule pack entries")
     rules.add_argument("--rule-pack")
     rules.add_argument("--status", choices=list(RULE_STATUSES), help="only entries with this status")
     rules.add_argument("--unverified", action="store_true", help="same as --status unverified")
-    rules.add_argument("--entities", action="store_true", help="only the TOGAF entity names a model may use, and the unmapped ones")
+    rules.add_argument("--entities", action="store_true", help="only the TOGAF® entity names a model may use, and the unmapped ones")
     snapshot = sub.add_parser("snapshot", help="save the model's elements and open questions for a later diff")
     snapshot.add_argument("--repository", required=True)
     snapshot.add_argument("--rule-pack")
     snapshot.add_argument("--out", required=True, help="JSON file to write")
     sub.add_parser("schema", help="print the annotated shape of a model layer file")
+    output_options = argparse.ArgumentParser(add_help=False)
+    output_options.add_argument("--repository", required=True)
+    output_options.add_argument("--rule-pack")
+    output_options.add_argument("--out", help="folder to write to (default: <repository>/publish or <repository>/handoff)")
+    output_options.add_argument("--name", help="model name on the cover (default: the repository's parent folder name)")
+    output_options.add_argument("--pdf", default="auto", choices=["auto", "never", "word", "libreoffice"], help="also write PDF: auto uses Microsoft Word or LibreOffice when installed (default auto)")
+    output_options.add_argument("--rasterizer", default="auto", choices=["auto", "none", "cairosvg", "browser", "svglib"], help="how diagrams become PNG pictures in Word (default: the first that works)")
+    publish = sub.add_parser("publish", parents=[output_options], help="write consolidated Word (and PDF) packs: executive and review board, governance and change")
+    publish.add_argument("--pack", default="all", choices=["all", "executive", "governance"], help="which pack (default all)")
+    handoff = sub.add_parser("handoff", parents=[output_options], help="write a scoped context package for one Work Package (Markdown, Word, PDF)")
+    which = handoff.add_mutually_exclusive_group(required=True)
+    which.add_argument("--work-package", help="the Work Package id")
+    which.add_argument("--all", action="store_true", help="every Work Package, in roadmap order")
+    which.add_argument("--list", action="store_true", help="list the Work Packages and the Plateau each completes towards; write nothing")
+    handoff.add_argument("--markdown-only", action="store_true", help="write Handoff-<id>.md only, no Word or PDF")
     trace = sub.add_parser("trace", help="line a Phase A Architecture Vision up with the model")
     trace.add_argument("--repository", required=True)
     trace.add_argument("--rule-pack")
@@ -1648,7 +2084,7 @@ def main(argv=None) -> int:
     diff.add_argument("--since", required=True, help="snapshot JSON written by `snapshot`")
     diff.add_argument("--phase", help="also list elements added or changed outside this phase's layers and types (any phase in the rule pack)")
     args = parser.parse_args(argv)
-    commands = {"check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema}
+    commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff}
     try:
         return commands[args.command](args)
     except InputError as exc:

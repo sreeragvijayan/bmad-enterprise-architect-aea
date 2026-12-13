@@ -1,0 +1,27 @@
+flowchart LR
+    subgraph P1["1. Baseline"]
+        direction TB
+        P1_empty["holds nothing yet"]
+    end
+    subgraph P2["2. Verified once, applied digitally"]
+        direction TB
+        n_cap_application_capture["Application Capture (enhanced)<br/>Business Capability"]
+        n_cap_identity_verification["Identity Verification (enhanced)<br/>Business Capability"]
+        n_proc_onboard_sme_customer["Onboard SME Customer (enhanced)<br/>Process"]
+        n_proc_verify_customer_identity["Verify Customer Identity (enhanced)<br/>Process"]
+    end
+    subgraph P3["3. Digital, compliant onboarding"]
+        direction TB
+        n_cap_account_provisioning["Account Provisioning (enhanced)<br/>Business Capability"]
+        n_cap_application_capture_2["Application Capture (enhanced)<br/>Business Capability"]
+        n_cap_compliance_management["Compliance Management (enhanced)<br/>Business Capability"]
+        n_cap_customer_due_diligence["Customer Due Diligence (enhanced)<br/>Business Capability"]
+        n_cap_customer_onboarding["Customer Onboarding (enhanced)<br/>Business Capability"]
+        n_cap_identity_verification_2["Identity Verification (enhanced)<br/>Business Capability"]
+        n_proc_provision_account["Provision Account (enhanced)<br/>Process"]
+        n_proc_screen_customer["Screen Customer for KYC/AML (enhanced)<br/>Process"]
+    end
+    P1 ==>|Identity checked per line to verified once, Web form and back-office queue to digital for every journey| P2
+    P2 ==>|Manual, inconsistent screening to consistent due diligence, Slow provisioning to opening in minutes| P3
+    classDef c0 fill:#dbeefc,stroke:#2f80c2,color:#1f2933
+    class n_cap_application_capture,n_cap_identity_verification,n_proc_onboard_sme_customer,n_proc_verify_customer_identity,n_cap_account_provisioning,n_cap_application_capture_2,n_cap_compliance_management,n_cap_customer_due_diligence,n_cap_customer_onboarding,n_cap_identity_verification_2,n_proc_provision_account,n_proc_screen_customer c0

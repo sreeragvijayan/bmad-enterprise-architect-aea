@@ -1,0 +1,20 @@
+flowchart LR
+    subgraph n_vs_onboard_customer_s["Onboard a Customer"]
+        direction LR
+        n_vs_onboard_customer_start_application>"Start Application"]
+        n_vs_onboard_customer_verify_identity>"Verify Identity"]
+        n_vs_onboard_customer_open_account>"Open Account"]
+    end
+    n_vs_onboard_customer_start_application --> n_vs_onboard_customer_verify_identity
+    n_vs_onboard_customer_verify_identity --> n_vs_onboard_customer_open_account
+    n_cap_customer_onboarding["Customer Onboarding (enhanced)<br/>no owner<br/>maturity not rated"]
+    n_cap_customer_onboarding -.->|serves| n_vs_onboard_customer_start_application
+    n_cap_customer_identity_management["Customer Identity Management (enhanced)<br/>no owner<br/>maturity not rated"]
+    n_cap_customer_identity_management -.->|serves| n_vs_onboard_customer_verify_identity
+    n_cap_identity_verification["Identity Verification (enhanced)<br/>no owner<br/>maturity not rated"]
+    n_cap_identity_verification -.->|serves| n_vs_onboard_customer_verify_identity
+    n_cap_customer_onboarding -.->|serves| n_vs_onboard_customer_open_account
+    classDef c0 fill:#334e68,stroke:#334e68,color:#ffffff
+    class n_vs_onboard_customer_start_application,n_vs_onboard_customer_verify_identity,n_vs_onboard_customer_open_account c0
+    classDef c1 fill:#eef0f3,stroke:#9aa5b1,color:#1f2933
+    class n_cap_customer_onboarding,n_cap_customer_identity_management,n_cap_identity_verification c1

@@ -1,0 +1,28 @@
+flowchart LR
+    subgraph g1["Towards One KYC record"]
+        direction TB
+        n_wp_onboarding_platform["Onboarding platform<br/>Work Package<br/>delivers: Onboarding platform live"]
+        n_wp_kyc_evidence_store["KYC evidence store<br/>Work Package<br/>delivers: KYC evidence store live"]
+        n_wp_single_identity_verification["Single identity verification<br/>Work Package<br/>delivers: Identity verified once"]
+    end
+    subgraph g2["Towards Digital onboarding"]
+        direction TB
+        n_wp_digital_onboarding_journey["Digital onboarding journey<br/>Work Package<br/>delivers: Digital onboarding live"]
+        n_wp_wealth_tool_retirement["Wealth tool retirement<br/>Work Package<br/>delivers: Wealth tool switched off"]
+    end
+    subgraph g3["Milestones"]
+        direction TB
+        n_iev_board_approval["Board approves the roadmap (Q1)<br/>Implementation Event"]
+        n_iev_kyc_remediation_complete["KYC remediation complete<br/>Implementation Event"]
+        n_iev_wealth_contract_end["Wealth vendor contract ends<br/>Implementation Event"]
+    end
+    n_iev_board_approval --> n_wp_onboarding_platform
+    n_wp_onboarding_platform --> n_wp_kyc_evidence_store
+    n_wp_kyc_evidence_store --> n_wp_single_identity_verification
+    n_wp_onboarding_platform --> n_wp_digital_onboarding_journey
+    n_wp_single_identity_verification --> n_wp_digital_onboarding_journey
+    n_wp_single_identity_verification --> n_iev_kyc_remediation_complete
+    n_wp_digital_onboarding_journey --> n_wp_wealth_tool_retirement
+    n_iev_wealth_contract_end --> n_wp_wealth_tool_retirement
+    classDef c0 fill:#fde3e6,stroke:#c25566,color:#1f2933
+    class n_wp_onboarding_platform,n_wp_kyc_evidence_store,n_wp_single_identity_verification,n_wp_digital_onboarding_journey,n_wp_wealth_tool_retirement,n_iev_board_approval,n_iev_kyc_remediation_complete,n_iev_wealth_contract_end c0

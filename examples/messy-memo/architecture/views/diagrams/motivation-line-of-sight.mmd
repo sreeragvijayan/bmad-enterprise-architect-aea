@@ -1,0 +1,77 @@
+flowchart LR
+    subgraph g1["Stakeholders"]
+        direction TB
+        n_stk_applicants_customers["Applicants and customers<br/>Stakeholder"]
+        n_stk_board["Board<br/>Stakeholder"]
+        n_stk_brokers["Brokers<br/>Stakeholder"]
+        n_stk_business_banking["Business Banking<br/>Stakeholder"]
+        n_stk_ceo["CEO<br/>Stakeholder"]
+        n_stk_cio["CIO<br/>Stakeholder"]
+        n_stk_exco["ExCo<br/>Stakeholder"]
+        n_stk_finance["Finance<br/>Stakeholder"]
+        n_stk_head_of_architecture["Head of Architecture<br/>Stakeholder"]
+        n_stk_operations["Operations<br/>Stakeholder"]
+        n_stk_regulator["Regulator<br/>Stakeholder"]
+        n_stk_retail_banking["Retail Banking<br/>Stakeholder"]
+        n_stk_risk["Risk<br/>Stakeholder"]
+        n_stk_wealth["Wealth<br/>Stakeholder"]
+    end
+    subgraph g2["Drivers and assessments"]
+        direction TB
+        n_drv_applicant_abandonment["Applicants abandon onboarding<br/>Driver"]
+        n_drv_slow_completion["Completed applications are slow<br/>Driver"]
+        n_drv_neobank_speed["Neobanks onboard faster and win younger customers<br/>Driver"]
+        n_drv_manual_onboarding_cost["Onboarding is manual and costly<br/>Driver"]
+        n_drv_regulator_kyc_finding["Regulator's KYC finding<br/>Driver"]
+    end
+    subgraph g3["Goals"]
+        direction TB
+        n_goal_best_bank_to_join["Be the best bank to join in our market<br/>Goal"]
+        n_goal_digital_onboarding["Digital onboarding across channels<br/>Goal"]
+        n_goal_lower_onboarding_cost["Lower onboarding cost<br/>Goal"]
+        n_goal_verify_once_reuse["Verify a customer once, reuse it everywhere<br/>Goal"]
+    end
+    subgraph g4["Objectives"]
+        direction TB
+        n_obj_faster_account_opening["Applicants get an account faster than today's wait of days<br/>Objective"]
+        n_obj_higher_onboarding_satisfaction["Customer satisfaction with onboarding goes up<br/>Objective"]
+        n_obj_verification_reused["Customers verified once are not verified again by another line<br/>Objective"]
+        n_obj_fewer_abandonments["Fewer applicants abandon onboarding<br/>Objective"]
+        n_obj_consistent_kyc_evidence["KYC evidence is consistent across retail, business banking and wealth<br/>Objective<br/>measures: Regulator's KYC finding closed by the end of next…"]
+        n_obj_lower_onboarding_cost["Onboarding costs less, with fewer applications handled by a person<br/>Objective"]
+    end
+    subgraph g5["Capabilities"]
+        direction TB
+        n_cap_customer_identity_management["Customer Identity Management (enhanced)<br/>Business Capability<br/>no owner"]
+        n_cap_customer_onboarding["Customer Onboarding (enhanced)<br/>Business Capability<br/>no owner"]
+        n_cap_identity_verification["Identity Verification (enhanced)<br/>Business Capability<br/>no owner"]
+    end
+    n_drv_applicant_abandonment -.-> n_goal_digital_onboarding
+    n_drv_slow_completion -.-> n_goal_digital_onboarding
+    n_drv_neobank_speed -.-> n_goal_digital_onboarding
+    n_drv_regulator_kyc_finding -.-> n_goal_verify_once_reuse
+    n_drv_manual_onboarding_cost -.-> n_goal_lower_onboarding_cost
+    n_drv_applicant_abandonment -.-> n_goal_best_bank_to_join
+    n_drv_neobank_speed -.-> n_goal_best_bank_to_join
+    n_obj_fewer_abandonments -.-> n_goal_digital_onboarding
+    n_obj_faster_account_opening -.-> n_goal_digital_onboarding
+    n_obj_consistent_kyc_evidence -.-> n_goal_verify_once_reuse
+    n_obj_verification_reused -.-> n_goal_verify_once_reuse
+    n_obj_lower_onboarding_cost -.-> n_goal_lower_onboarding_cost
+    n_obj_higher_onboarding_satisfaction -.-> n_goal_best_bank_to_join
+    n_stk_regulator --> n_drv_regulator_kyc_finding
+    n_stk_risk --> n_drv_regulator_kyc_finding
+    n_stk_operations --> n_drv_manual_onboarding_cost
+    n_stk_finance --> n_goal_lower_onboarding_cost
+    n_cap_customer_onboarding -.-> n_obj_fewer_abandonments
+    n_cap_customer_onboarding -.-> n_obj_faster_account_opening
+    n_cap_customer_onboarding -.-> n_obj_lower_onboarding_cost
+    n_cap_customer_onboarding -.-> n_obj_higher_onboarding_satisfaction
+    n_cap_identity_verification -.-> n_obj_consistent_kyc_evidence
+    n_cap_identity_verification -.-> n_obj_verification_reused
+    n_cap_customer_identity_management -.-> n_obj_consistent_kyc_evidence
+    n_cap_customer_identity_management -.-> n_obj_verification_reused
+    classDef c0 fill:#efe3fb,stroke:#8e5cc4,color:#1f2933
+    class n_stk_applicants_customers,n_stk_board,n_stk_brokers,n_stk_business_banking,n_stk_ceo,n_stk_cio,n_stk_exco,n_stk_finance,n_stk_head_of_architecture,n_stk_operations,n_stk_regulator,n_stk_retail_banking,n_stk_risk,n_stk_wealth,n_drv_applicant_abandonment,n_drv_slow_completion,n_drv_neobank_speed,n_drv_manual_onboarding_cost,n_drv_regulator_kyc_finding,n_goal_best_bank_to_join,n_goal_digital_onboarding,n_goal_lower_onboarding_cost,n_goal_verify_once_reuse,n_obj_faster_account_opening,n_obj_higher_onboarding_satisfaction,n_obj_verification_reused,n_obj_fewer_abandonments,n_obj_consistent_kyc_evidence,n_obj_lower_onboarding_cost c0
+    classDef c1 fill:#fbe9cf,stroke:#c27c1e,color:#1f2933
+    class n_cap_customer_identity_management,n_cap_customer_onboarding,n_cap_identity_verification c1

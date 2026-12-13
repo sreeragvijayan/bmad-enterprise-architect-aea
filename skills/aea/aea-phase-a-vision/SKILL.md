@@ -41,7 +41,7 @@ When `motivation.yaml` already exists, this run refines it: keep every `id`, cha
 ## Check and close
 
 1. Check with `uv run "{project-root}/_bmad/aea/scripts/aea_model.py" check --repository "{architecture_repository}" --rule-pack "{rule_pack}" --phase a --report "{architecture_repository}/views/check-report.md"`, and line the model up with the vision with `uv run "{project-root}/_bmad/aea/scripts/aea_model.py" trace --repository "{architecture_repository}" --rule-pack "{rule_pack}" --vision "<the vision document>"`. Fix every error and every vision label, citation or open decision `trace` reports as missing that is a modelling mistake; put the rest to the user.
-2. Render with `uv run "{project-root}/_bmad/aea/scripts/aea_model.py" render --repository "{architecture_repository}" --rule-pack "{rule_pack}"`.
+2. Render with `uv run "{project-root}/_bmad/aea/scripts/aea_model.py" render --repository "{architecture_repository}" --rule-pack "{rule_pack}"`. Point the user to `{architecture_repository}/views/diagrams.html`, which shows this phase's diagrams on one page.
 3. Run `uv run "{project-root}/_bmad/aea/scripts/aea_model.py" diff --repository "{architecture_repository}" --since "{architecture_repository}/views/.snapshot.json" --phase a`, and put to the user each element under `added_outside_phase`, since Phase A writes only the motivation and strategy layers, and under `removed` or `retyped`, since Phase B and the review board cite those ids.
 4. Report where the documents and model are, the check's counts, its `open_questions` with their owners, and its `assumptions`.
 5. Name the next step: the statement if only the vision is settled, otherwise Phase B, the `aea-phase-b-biz-arch` skill.

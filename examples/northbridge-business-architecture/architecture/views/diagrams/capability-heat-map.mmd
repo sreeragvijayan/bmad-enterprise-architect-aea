@@ -1,0 +1,25 @@
+flowchart LR
+    subgraph g1["Compliance Management"]
+        direction TB
+        n_cap_compliance_management["Compliance Management (enhanced)<br/>owner: Financial Crime Compliance<br/>maturity not rated"]
+    end
+    subgraph g2["Customer Acquisition"]
+        direction TB
+        n_cap_customer_acquisition["Customer Acquisition<br/>no owner<br/>maturity not rated"]
+        n_cap_lead_management["Lead Management<br/>no owner<br/>maturity not rated"]
+        n_cap_product_selection_offer["Product Selection & Offer<br/>owner: Retail Banking<br/>maturity not rated"]
+    end
+    subgraph g3["Customer Information Management"]
+        direction TB
+        n_cap_customer_information_management["Customer Information Management<br/>no owner<br/>maturity not rated"]
+    end
+    subgraph g4["Customer Onboarding"]
+        direction TB
+        n_cap_customer_onboarding["Customer Onboarding (enhanced)<br/>no owner<br/>maturity not rated"]
+        n_cap_account_provisioning["Account Provisioning (enhanced)<br/>owner: Group Operations<br/>maturity not rated"]
+        n_cap_application_capture["Application Capture (enhanced)<br/>no owner<br/>maturity not rated"]
+        n_cap_customer_due_diligence["Customer Due Diligence (enhanced)<br/>owner: Financial Crime Compliance<br/>maturity not rated"]
+        n_cap_identity_verification["Identity Verification (enhanced)<br/>no owner<br/>maturity not rated"]
+    end
+    classDef c0 fill:#eef0f3,stroke:#9aa5b1,color:#1f2933
+    class n_cap_compliance_management,n_cap_customer_acquisition,n_cap_lead_management,n_cap_product_selection_offer,n_cap_customer_information_management,n_cap_customer_onboarding,n_cap_account_provisioning,n_cap_application_capture,n_cap_customer_due_diligence,n_cap_identity_verification c0

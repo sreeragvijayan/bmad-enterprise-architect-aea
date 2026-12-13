@@ -1,0 +1,17 @@
+flowchart LR
+    subgraph g1["Zone not stated"]
+        direction TB
+        n_node_core_banking_host["Core Banking Host<br/>Physical Technology Component<br/>runs: Core Banking Platform Software<br/>provides: Core Banking Hosting"]
+        n_node_onboarding_platform["Onboarding Platform (new)<br/>Physical Technology Component<br/>runs: Container Runtime, Relational Database Engine<br/>devices: Rack Server<br/>artifacts: Digital Onboarding Image, KYC Evidence Schema<br/>hosts: Digital Onboarding, KYC Evidence Record<br/>provides: Application Hosting, Relational Data Service"]
+    end
+    subgraph g2["Networks and paths"]
+        direction TB
+        n_path_core_banking_link["Core Banking Link<br/>Path"]
+        n_net_data_centre_lan["Data Centre LAN<br/>Communication Network"]
+    end
+    n_net_data_centre_lan --> n_node_onboarding_platform
+    n_net_data_centre_lan --> n_node_core_banking_host
+    n_path_core_banking_link --> n_node_onboarding_platform
+    n_path_core_banking_link --> n_node_core_banking_host
+    classDef c0 fill:#dcf3d4,stroke:#4a9a35,color:#1f2933
+    class n_node_core_banking_host,n_node_onboarding_platform,n_path_core_banking_link,n_net_data_centre_lan c0
