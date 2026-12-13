@@ -53,6 +53,15 @@ Commands, each printing one JSON object on stdout:
             match open questions by the label they mention (or `model`) and by count, not by question
             wording or owner, so a reworded or reassigned decision still lines up
 
+check, render, publish and handoff take --initiative <id>: the model cut to the shared enterprise elements (tagged with
+no `initiative` or `initiatives`) plus those tagged with <id>, an id from the `initiatives` registry in
+<repository>/manifest.yaml when there is one ({id, name, status: active | proposed | completed, owner}). Views, packs and
+handoffs then say so, and go to views/, publish/ or handoff/ under initiatives/<id>/. Without it, the whole repository,
+as before. Every check also warns when two or more active initiatives change the same capability, application,
+technology node or baseline element (`initiative-collision`; info when one of them is completed or proposed), and when
+a Work Package that triggers, flows to or feeds a Deliverable to another lands on a later Plateau than it
+(`plateau-sequence`).
+
 A --rule-pack named togaf-archimate-rules.yaml (the pack's name before v0.2) that no longer loads is
 replaced by aea-rules.yaml beside it, or beside this script, with a `notice` saying so.
 
@@ -115,6 +124,13 @@ RULE_ID = re.compile(r"^[ERG]\d{2,}$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 LEGACY_RULE_KEYS = ("verified", "ref", "between_layer", "decision", "citation")
 VERIFIED_VIA = {"verified": ("practitioner-review", "archi-import"), "house-rule": ("house-rule",)}
+MANIFEST_FILE = "manifest.yaml"  # optional, beside model/: the `initiatives` registry
+INITIATIVE_STATUSES = ("active", "proposed", "completed")
+INITIATIVE_KEYS = ("initiative", "initiatives")  # either or both, on an element, relationship or open question
+# What two initiatives may not change at once without a decision: capabilities, applications and technology nodes,
+# and any element the baseline already holds (its `gap` is not `new`).
+COLLISION_TYPES = {"Capability", "Application Component", "Node", "Device", "System Software", "Technology Service"}
+CHANGE_LABELS = {"replaces", "retires", "modifies"}  # a relationship with one of these labels changes its target
 
 
 class InputError(Exception):
@@ -413,14 +429,48 @@ class Model:
         self.elements: dict[str, dict] = {}
         self.relationships: list[dict] = []
         self.open_questions: list[dict] = []
+        self.manifest = None  # manifest.yaml beside model/, when there is one
+        self.initiatives: dict[str, dict] = {}  # its `initiatives` registry, by id
+        self.initiative: dict | None = None  # set on a copy scoped by `scope_to_initiative`
+        self.full: "Model | None" = None  # the whole model a scoped copy was cut from
         if not model_dir.is_dir():
             if not allow_missing:
                 raise InputError(f"no model folder at {model_dir}")
             return
         for path in sorted(model_dir.glob("*.yaml")):
             self.files[path.stem] = load_yaml(path) or {}
+        if (repository / MANIFEST_FILE).is_file():
+            self.manifest = load_yaml(repository / MANIFEST_FILE) or {}
+
+    def index_manifest(self, findings: list):
+        """The manifest's `initiatives` registry: each entry {id, name?, status?, owner?}, ids unique and kebab-case."""
+        if self.manifest is None:
+            return
+        if not isinstance(self.manifest, dict):
+            findings.append(finding("error", "schema", f"{MANIFEST_FILE} is not a mapping", file=MANIFEST_FILE))
+            return
+        entries = self.manifest.get("initiatives") or []
+        if not isinstance(entries, list):
+            findings.append(finding("error", "schema", "`initiatives` must be a list", file=MANIFEST_FILE))
+            return
+        for i, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                findings.append(finding("error", "schema", f"initiatives[{i}] must be a mapping", file=MANIFEST_FILE))
+                continue
+            iid = entry.get("id")
+            problems = [] if isinstance(iid, str) and ID_PATTERN.match(iid) else [f"id {iid!r} is missing or not kebab-case"]
+            problems += bad_fields(entry, strings=("name", "status", "owner", "description"))
+            if not problems and entry.get("status") is not None and entry["status"] not in INITIATIVE_STATUSES:
+                problems.append(f"`status` is {entry['status']!r}; use one of {', '.join(INITIATIVE_STATUSES)}")
+            if not problems and iid in self.initiatives:
+                problems.append(f"initiative id {iid!r} is listed twice")
+            if problems:
+                findings.append(finding("error", "schema", f"initiatives[{i}]: " + "; ".join(problems), file=MANIFEST_FILE))
+                continue
+            self.initiatives[iid] = {"id": iid, **{k: entry[k] for k in ("name", "status", "owner") if entry.get(k) is not None}}
 
     def index(self, findings: list, pack: RulePack):
+        self.index_manifest(findings)
         for layer, data in self.files.items():
             file = f"model/{layer}.yaml"
             if not isinstance(data, dict):
@@ -450,7 +500,7 @@ class Model:
         problems = bad_fields(element, strings=("type", "name", "description", "source", "gap", "gap_note"), required=("type",), integers=("order",))
         if not problems and element.get("gap") is not None and element["gap"] not in GAP_STATUSES:
             problems.append(f"`gap` is {element['gap']!r}; use one of {', '.join(GAP_STATUSES)}")
-        problems += attribute_problems(element)
+        problems += attribute_problems(element) + initiative_problems(element)
         if problems:
             findings.append(finding("error", "schema", "; ".join(problems), file=file, element=eid))
             return
@@ -469,18 +519,90 @@ class Model:
                 problems.append("`access` applies only to an `access` relationship")
             elif rel["access"] not in ACCESS_TYPES:
                 problems.append(f"`access` is {rel['access']!r}; use one of {', '.join(ACCESS_TYPES)}")
-        problems += attribute_problems(rel)
+        problems += attribute_problems(rel) + initiative_problems(rel)
         if problems:
             findings.append(finding("error", "schema", f"relationship {rel.get('source')!r} -> {rel.get('target')!r}: " + "; ".join(problems), file=file))
             return
         self.relationships.append(rel)
 
     def _add_open_questions(self, question: dict, file: str, layer: str, findings: list):
-        problems = bad_fields(question, strings=("about", "question", "owner"), required=("question",))
+        problems = bad_fields(question, strings=("about", "question", "owner"), required=("question",)) + initiative_problems(question)
         if problems:
             findings.append(finding("error", "schema", "open question: " + "; ".join(problems), file=file))
             return
-        self.open_questions.append({"about": question.get("about", "model"), "question": question.get("question", ""), "owner": question.get("owner"), "file": file})
+        entry = {"about": question.get("about", "model"), "question": question.get("question", ""), "owner": question.get("owner"), "file": file}
+        if initiatives_of(question):  # only when tagged, so untagged models print exactly as before
+            entry["initiatives"] = initiatives_of(question)
+        self.open_questions.append(entry)
+
+
+def initiative_problems(item: dict) -> list[str]:
+    """`initiative` is one kebab-case initiative id; `initiatives` a list of them. Both are optional."""
+    problems = []
+    one, many = item.get("initiative"), item.get("initiatives")
+    if one is not None and not (isinstance(one, str) and ID_PATTERN.match(one)):
+        problems.append("`initiative` must be one kebab-case initiative id")
+    if many is not None and not (isinstance(many, list) and all(isinstance(i, str) and ID_PATTERN.match(i) for i in many)):
+        problems.append("`initiatives` must be a list of kebab-case initiative ids")
+    return problems
+
+
+def initiatives_of(item: dict) -> list[str]:
+    """The initiatives an element, relationship or open question belongs to, in the order written; none = shared."""
+    found = [item["initiative"]] if isinstance(item.get("initiative"), str) else []
+    found += [i for i in item.get("initiatives") or [] if isinstance(i, str)] if isinstance(item.get("initiatives"), list) else []
+    return list(dict.fromkeys(found))
+
+
+def in_initiative(item: dict, initiative: str) -> bool:
+    """Whether an item is in an initiative's scope: shared (tagged with no initiative), or tagged with this one."""
+    tags = initiatives_of(item)
+    return not tags or initiative in tags
+
+
+def initiative_status(model: "Model", initiative: str) -> str:
+    """An initiative's registry status; one the registry does not list (or with no status) counts as active."""
+    return (model.initiatives.get(initiative) or {}).get("status") or "active"
+
+
+def initiative_label(entry: dict) -> str:
+    """`Name (`id`), status, owner X` for a scope stamp on views, packs and handoffs."""
+    text = f"{entry['name']} (`{entry['id']}`)" if entry.get("name") else f"`{entry['id']}`"
+    return text + "".join(f", {part}" for part in (entry.get("status"), f"owner {entry['owner']}" if entry.get("owner") else None) if part)
+
+
+def initiative_stamp(entry: dict) -> str:
+    return f"_Initiative scope: {initiative_label(entry)}. Shared enterprise elements, plus those tagged for this initiative; other initiatives' work is left out._"
+
+
+def resolve_initiative(model: "Model", initiative: str) -> dict:
+    """The registry entry for `--initiative`; refused when the registry does not list it, or, with no registry,
+    when nothing in the model is tagged with it."""
+    if not ID_PATTERN.match(initiative):
+        raise InputError(f"--initiative {initiative!r} is not a kebab-case initiative id")
+    if initiative in model.initiatives:
+        return model.initiatives[initiative]
+    if model.initiatives:
+        raise InputError(f"--initiative {initiative!r} is not in the `initiatives` registry of {MANIFEST_FILE}; it lists {', '.join(sorted(model.initiatives))}")
+    items = list(model.elements.values()) + model.relationships + model.open_questions
+    if not any(initiative in initiatives_of(item) for item in items):
+        raise InputError(f"--initiative {initiative!r}: no element, relationship or open question is tagged with it, and there is no {MANIFEST_FILE} registry")
+    return {"id": initiative}
+
+
+def scope_to_initiative(model: "Model", initiative: str) -> "Model":
+    """A copy of the model holding the shared enterprise elements and those of one initiative: elements tagged with
+    no initiative or with this one, the relationships (in scope themselves) among them, and the open questions in
+    scope about them. A relationship to an element the whole model lacks stays, so `check` still reports it dangling."""
+    entry = resolve_initiative(model, initiative)
+    scoped = object.__new__(Model)
+    scoped.repository, scoped.files, scoped.manifest, scoped.initiatives = model.repository, model.files, model.manifest, model.initiatives
+    scoped.initiative, scoped.full = entry, model
+    scoped.elements = {e: el for e, el in model.elements.items() if in_initiative(el, initiative)}
+    kept = lambda eid: eid in scoped.elements or eid not in model.elements
+    scoped.relationships = [r for r in model.relationships if in_initiative(r, initiative) and kept(r.get("source")) and kept(r.get("target"))]
+    scoped.open_questions = [q for q in model.open_questions if in_initiative(q, initiative) and kept(q.get("about"))]
+    return scoped
 
 
 def attribute_problems(item: dict) -> list[str]:
@@ -689,6 +811,113 @@ def check_gaps(model: Model, pack: RulePack, findings: list):
             findings.append(finding("warning", "gap-consistency", "every element realizing this capability is eliminated", file=el["_file"], element=eid))
         if eid in parent_cap and eliminated(model, parent_cap[eid]):
             findings.append(finding("warning", "gap-consistency", f"its parent capability {parent_cap[eid]} is eliminated", file=el["_file"], element=eid))
+
+
+def check_initiative_tags(model: Model, findings: list):
+    """With an `initiatives` registry, every initiative an item is tagged with must be in it."""
+    if not model.initiatives:
+        return
+    items = ([(el, {"element": eid}) for eid, el in model.elements.items()]
+             + [(r, {"relationship": f"{r['source']} -[{r['type']}]-> {r['target']}"}) for r in model.relationships]
+             + [(q, {"element": q["about"]}) for q in model.open_questions])
+    for item, where in items:
+        unknown = [i for i in initiatives_of(item) if i not in model.initiatives]
+        if unknown:
+            findings.append(finding("warning", "initiative-unknown", f"tagged with {', '.join(unknown)}, not in the `initiatives` registry of {MANIFEST_FILE}",
+                                    file=item.get("_file") or item.get("file"), hint=f"Add {'them' if len(unknown) > 1 else 'it'} to {MANIFEST_FILE} with a status and owner, or fix the tag.", **where))
+
+
+def realized_by_work_package(model: Model, pack: RulePack, wp: str) -> list[tuple[str, str]]:
+    """(element, deliverable or gap) pairs a Work Package reaches: through a Deliverable that realizes the element, or a Gap
+    both are associated with. Implementation and motivation elements are left out: planning and why, not change."""
+    reached = []
+    for d in targets(model, pack, wp, ("realization",), kinds=("Deliverable",)):
+        reached += [(t, d) for t in targets(model, pack, d, ("realization",))]
+    for gap in targets(model, pack, wp, ("association",), "out", ("Gap",)) + targets(model, pack, wp, ("association",), "in", ("Gap",)):
+        reached += [(t, gap) for t in targets(model, pack, gap, ("association",), "out") + targets(model, pack, gap, ("association",), "in")]
+    return [(e, via) for e, via in reached if archimate_type(model.elements[e], pack) not in IMPLEMENTATION_TYPES and model.elements[e].get("_layer") != "motivation"]
+
+
+def initiative_touches(model: Model, pack: RulePack) -> dict[str, dict[str, set]]:
+    """For each element, the initiatives that change it and how: it is tagged with one and `enhanced` or `eliminated`;
+    a relationship labelled `replaces`, `retires` or `modifies` from an element of one points at it; or a Work Package of
+    one delivers it, through a Deliverable or a Gap."""
+    touches = defaultdict(lambda: defaultdict(set))
+    for eid, el in model.elements.items():
+        if el.get("gap") in ("enhanced", "eliminated"):
+            for i in initiatives_of(el):
+                touches[eid][i].add("retires it" if el["gap"] == "eliminated" else "modifies it")
+    for rel in model.relationships:
+        s, t = ends(model, rel)
+        if s and t and str(rel.get("label") or "").strip().lower() in CHANGE_LABELS:
+            for i in initiatives_of(rel) or initiatives_of(s):
+                touches[t["id"]][i].add(f"{str(rel['label']).strip().lower()} it through `{s['id']}`")
+    for wp in sorted(e for e in model.elements if of_type(model, pack, e, "Work Package")):
+        for e, via in realized_by_work_package(model, pack, wp):
+            for i in initiatives_of(model.elements[wp]) or initiatives_of(model.elements[via]):
+                touches[e][i].add(f"schedules Work Package `{wp}`")
+    return touches
+
+
+def check_initiative_collisions(model: Model, pack: RulePack, findings: list):
+    """Two or more initiatives changing the same capability, application, technology node or baseline element: a
+    warning when at least two are active, else (a completed or proposed one among them) an info. Judged on the whole
+    model; a scoped copy reports only the collisions its initiative is part of."""
+    whole = model.full or model
+    scope = (model.initiative or {}).get("id")
+    for eid, by_initiative in sorted(initiative_touches(whole, pack).items()):
+        el = whole.elements[eid]
+        if len(by_initiative) < 2 or (scope and scope not in by_initiative):
+            continue
+        if not (archimate_type(el, pack) in COLLISION_TYPES or el.get("gap") != "new"):
+            continue
+        ids = sorted(by_initiative)
+        statuses = {i: initiative_status(whole, i) for i in ids}
+        active = [i for i in ids if statuses[i] == "active"]
+        parts = [f"`{i}` ({statuses[i]}) {' and '.join(sorted(by_initiative[i]))}" for i in ids]
+        severity = "warning" if len(active) >= 2 else "info"
+        hint = ("Agree which initiative owns the change: sequence their Work Packages with a `triggering` between them, merge the work into one "
+                "initiative, or record the decision as an open question for the architecture review board." if severity == "warning" else
+                "One of them is not active; confirm the later change builds on the earlier one, then retag or close the finished initiative.")
+        findings.append(finding(severity, "initiative-collision", f"{len(ids)} initiatives change this {el['type']}: " + "; ".join(parts),
+                                file=el["_file"], element=eid, initiatives=ids, hint=hint))
+
+
+def work_package_dependencies(model: Model, pack: RulePack) -> list[tuple[str, str, str]]:
+    """(before, after, how) for each Work Package that must come before another: it triggers or flows to it, or the
+    other is associated with a Deliverable it realizes (takes that Deliverable as an input). In model order."""
+    is_wp = lambda e: e in model.elements and of_type(model, pack, e, "Work Package")
+    found = {}
+    for rel in model.relationships:
+        s, t = rel.get("source"), rel.get("target")
+        if rel.get("type") in ("triggering", "flow") and is_wp(s) and is_wp(t) and s != t:
+            found.setdefault((s, t), "triggers" if rel["type"] == "triggering" else "flows to")
+    for wp in (e for e in model.elements if is_wp(e)):
+        for d in targets(model, pack, wp, ("realization",), kinds=("Deliverable",)):
+            for user in targets(model, pack, d, ("association",), "out") + targets(model, pack, d, ("association",), "in"):
+                if is_wp(user) and user != wp:
+                    found.setdefault((wp, user), f"feeds Deliverable `{d}` to")
+    return [(a, b, how) for (a, b), how in found.items()]
+
+
+def check_plateau_sequence(model: Model, pack: RulePack, findings: list):
+    """A Work Package that comes before another (triggers it, flows to it, or feeds it a Deliverable) but completes
+    towards a later Plateau than it. Judged on the whole model; a scoped copy reports those touching its scope."""
+    whole = model.full or model
+    sequence = plateau_sequence(whole, pack)
+    if len(sequence) < 2:
+        return
+    placed, rank = work_package_plateaus(whole, pack, sequence), {p: i for i, p in enumerate(sequence)}
+    for a, b, how in sorted(work_package_dependencies(whole, pack)):
+        if model.full is not None and a not in model.elements and b not in model.elements:
+            continue
+        pa, pb = placed.get(a), placed.get(b)
+        if pa and pb and rank[pa] > rank[pb]:
+            findings.append(finding(
+                "warning", "plateau-sequence",
+                f"`{a}` {how} `{b}`, but `{a}` completes towards Plateau `{pa}` (#{rank[pa] + 1}), after `{b}`'s Plateau `{pb}` (#{rank[pb] + 1})",
+                file=whole.elements[a]["_file"], element=a, relationship=f"{a} -> {b}",
+                hint=f"Move `{a}`'s Deliverables to Plateau `{pb}` or earlier, move `{b}` later, or drop the dependency if `{b}` does not need `{a}` first."))
 
 
 def matches(element: dict, names, pack: RulePack) -> bool:
@@ -907,6 +1136,9 @@ def run_checks(model: Model, pack: RulePack, phase: str | None, findings: list) 
     check_elements(model, pack, phase, findings)
     check_relationships(model, pack, phase, findings)
     check_gaps(model, pack, findings)
+    check_initiative_tags(model, findings)
+    check_initiative_collisions(model, pack, findings)
+    check_plateau_sequence(model, pack, findings)
     if not phase:
         return []
     check_completeness(model, pack, phase, findings)
@@ -920,8 +1152,18 @@ def latest_phase(model: Model, pack: RulePack) -> str | None:
     return phase if phase in pack.phases else None
 
 
-def run_check(args) -> int:
+def scoped_load(args, require_clean: bool = False):
+    """`load`, then the model cut to `--initiative` when one is given. Schema errors anywhere in the repository are kept
+    (a scoped run must not hide a broken file); the registry and scope are resolved only when the load succeeds."""
     pack, model, findings = load(args.repository, args.rule_pack)
+    initiative = getattr(args, "initiative", None)
+    if initiative and not (require_clean and any(f["severity"] == "error" for f in findings)):
+        model = scope_to_initiative(model, initiative)
+    return pack, model, findings
+
+
+def run_check(args) -> int:
+    pack, model, findings = scoped_load(args)
     require_phase(pack, args.phase)
     prior = run_checks(model, pack, args.phase, findings)
     by_status = {status: sum(1 for _, entry in pack.entries() if entry["status"] == status) for status in RULE_STATUSES}
@@ -944,6 +1186,8 @@ def run_check(args) -> int:
         "findings": findings,
         "prior_phase_findings": prior,
     }
+    if model.initiative:
+        result["initiative"] = model.initiative
     if pack.notice:
         result["notice"] = pack.notice
     if args.report:
@@ -962,6 +1206,7 @@ def report_markdown(result: dict) -> str:
     lines = [
         "# Architecture check report", "", GENERATED_NOTE.format(command="check"), "",
         f"- Phase: {result['phase'] or 'none (schema and relationships only)'}",
+    ] + ([f"- Initiative scope: {initiative_label(result['initiative'])}; shared enterprise elements plus those tagged for it"] if result.get("initiative") else []) + [
         f"- Result: {'pass' if result['ok'] else 'FAIL'}: {c['error']} errors, {c['warning']} warnings"
         + (f", plus {c['prior_phase_warnings']} open warnings from earlier phases" if c.get("prior_phase_warnings") else ""),
         f"- Model: {c['elements']} elements, {c['relationships']} relationships, {c['open_questions']} open questions",
@@ -975,6 +1220,7 @@ def report_markdown(result: dict) -> str:
             for f in rows:
                 where = f.get("element") or f.get("relationship") or f.get("file", "")
                 note = " (unverified rule)" if f.get("unverified_rule") else ""
+                note += f" Fix: {f['hint']}" if f.get("hint") else ""
                 lines.append(f"| {f['rule']} | `{where}` | {f['message']}{note} |")
             lines.append("")
     prior = result.get("prior_phase_findings") or []
@@ -1566,38 +1812,50 @@ def run_export(args) -> int:
     return 0
 
 
+def initiative_folder(base: Path, model: Model) -> Path:
+    """Where a command scoped by `--initiative` writes by default: <base>/initiatives/<id>/, so it never overwrites the
+    whole repository's views, packs or handoffs."""
+    return base / "initiatives" / model.initiative["id"] if model.initiative else base
+
+
 def run_render(args) -> int:
-    pack, model, findings = load(args.repository, args.rule_pack)
+    pack, model, findings = scoped_load(args, require_clean=True)
     errors = [f for f in findings if f["severity"] == "error"]
     if errors:
         print(json.dumps({"ok": False, "reason": "the model has schema errors; fix them before rendering", "findings": errors}, indent=2))
         return 1
-    views = Path(args.repository) / "views"
+    views = initiative_folder(Path(args.repository) / "views", model)
+    note = GENERATED_NOTE.format(command="render")
+    stamped = note + ("\n\n" + initiative_stamp(model.initiative) if model.initiative else "")
     written = []
+
+    def write(file: str, text: str):
+        (views / file).write_text(text.replace(note, stamped, 1), encoding="utf-8", newline="\n")
+        written.append(str(views / file))
+
     try:
         views.mkdir(parents=True, exist_ok=True)
         for file, render in (("capability-map.md", render_capability_map), ("value-streams.md", render_value_streams), ("ownership.md", render_ownership), ("motivation-trace.md", render_motivation_trace), ("gap-analysis.md", render_gap_analysis)):
-            (views / file).write_text(render(model, pack), encoding="utf-8", newline="\n")
-            written.append(str(views / file))
+            write(file, render(model, pack))
         if any(el["type"] in IMPLEMENTATION_VIEW_TYPES for el in model.elements.values()):
             for file, render in (("roadmap.md", render_roadmap), ("gaps.md", render_gaps)):
-                (views / file).write_text(render(model, pack), encoding="utf-8", newline="\n")
-                written.append(str(views / file))
+                write(file, render(model, pack))
         if has_attributes(model):
-            (views / "attributes.md").write_text(render_attributes(model, pack), encoding="utf-8", newline="\n")
-            written.append(str(views / "attributes.md"))
+            write("attributes.md", render_attributes(model, pack))
         for view in pack.views:
             if any(matches(el, view["rows"], pack) for el in model.elements.values()):
-                (views / view["file"]).write_text(render_pack_view(model, pack, view), encoding="utf-8", newline="\n")
-                written.append(str(views / view["file"]))
+                write(view["file"], render_pack_view(model, pack, view))
         result = {"ok": True, "written": written}
+        if model.initiative:
+            result["initiative"] = model.initiative
         if not getattr(args, "no_diagrams", False):
             diagrams_module = load_diagrams_module()
             if diagrams_module is None:
                 result["notice"] = f"{DIAGRAMS_SCRIPT.name} is not beside {Path(__file__).name}; diagrams were not written"
             else:
                 diagrams = diagrams_module.build_diagrams(model, pack, diagram_core())
-                written += diagrams_module.write_diagrams(views, diagrams, GENERATED_NOTE.format(command="render"))
+                plain = initiative_stamp(model.initiative).strip("_").replace("`", "") if model.initiative else None
+                written += diagrams_module.write_diagrams(views, diagrams, stamped, plain)
                 result["diagrams"] = [d.slug for d in diagrams]
     except OSError as exc:
         raise InputError(f"cannot write views in {views}: {exc}") from exc
@@ -1647,8 +1905,8 @@ def load_publish_module():
 
 
 def load_for_publishing(args):
-    """The model and rule pack, refused on schema errors like `render`; with the publish module."""
-    pack, model, findings = load(args.repository, args.rule_pack)
+    """The model and rule pack (cut to `--initiative` when given), refused on schema errors like `render`; with the publish module."""
+    pack, model, findings = scoped_load(args, require_clean=True)
     errors = [f for f in findings if f["severity"] == "error"]
     if errors:
         return None, None, None, findings, {"ok": False, "reason": "the model has schema errors; fix them before publishing", "findings": errors}
@@ -1681,20 +1939,22 @@ def run_publish(args) -> int:
     if snapshot.is_file():
         try:
             before = json.loads(snapshot.read_text(encoding="utf-8"))
-            drift = state_changes(before, model_state(args.repository, args.rule_pack))
+            drift = state_changes(scoped_state(before, model) if model.initiative else before, state_of(model))
             drift["_taken"] = before.get("taken") or "the last snapshot"
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError):
             drift = None
     packs = tuple(publisher.PACKS) if args.pack == "all" else (args.pack,)
-    out = Path(args.out) if args.out else Path(args.repository) / "publish"
+    out = Path(args.out) if args.out else initiative_folder(Path(args.repository) / "publish", model)
     try:
         result = publisher.publish(model, pack, diagram_core(), load_diagrams_module(), out, packs, check, drift, model_label(args, model),
-                                   rasterizer=args.rasterizer, pdf=args.pdf)
+                                   rasterizer=args.rasterizer, pdf=args.pdf, initiative=model.initiative)
     except publisher.PublishError as exc:
         raise InputError(str(exc)) from exc
     except OSError as exc:
         raise InputError(f"cannot write the packs in {out}: {exc}") from exc
     result["check"] = {"phase": phase, **check["counts"]}
+    if model.initiative:
+        result["initiative"] = model.initiative
     print(json.dumps(result, indent=2))
     return 0
 
@@ -1705,23 +1965,27 @@ def run_handoff(args) -> int:
         print(json.dumps(refusal, indent=2))
         return 1
     available = publisher.list_work_packages(model, pack, diagram_core(), load_diagrams_module())
+    scoped = {"initiative": model.initiative} if model.initiative else {}
     if args.list:
-        print(json.dumps({"ok": True, "work_packages": available}, indent=2))
+        print(json.dumps({"ok": True, **scoped, "work_packages": available}, indent=2))
         return 0
     if not available:
-        raise InputError("the model holds no Work Package yet; run Phases E and F (aea-phase-ef-migration) first")
+        raise InputError(f"initiative {model.initiative['id']!r} holds no Work Package; tag one with it, or leave out --initiative" if model.initiative
+                         else "the model holds no Work Package yet; run Phases E and F (aea-phase-ef-migration) first")
     wanted = [w["id"] for w in available] if args.all else [args.work_package]
     unknown = [w for w in wanted if w not in {x["id"] for x in available}]
     if unknown:
-        raise InputError(f"{', '.join(map(repr, unknown))} is not a Work Package in the model; it holds {', '.join(w['id'] for w in available)}")
-    out = Path(args.out) if args.out else Path(args.repository) / "handoff"
+        where = f"initiative {model.initiative['id']!r}" if model.initiative else "the model"
+        raise InputError(f"{', '.join(map(repr, unknown))} is not a Work Package in {where}; it holds {', '.join(w['id'] for w in available)}")
+    out = Path(args.out) if args.out else initiative_folder(Path(args.repository) / "handoff", model)
     try:
         result = publisher.handoff(model, pack, diagram_core(), load_diagrams_module(), out, wanted, model_label(args, model),
-                                   rasterizer=args.rasterizer, pdf=args.pdf, docx=not args.markdown_only)
+                                   rasterizer=args.rasterizer, pdf=args.pdf, docx=not args.markdown_only, initiative=model.initiative)
     except publisher.PublishError as exc:
         raise InputError(str(exc)) from exc
     except OSError as exc:
         raise InputError(f"cannot write the handoff in {out}: {exc}") from exc
+    result.update(scoped)
     print(json.dumps(result, indent=2))
     return 0
 
@@ -1757,6 +2021,22 @@ def element_digest(element: dict) -> str:
 
 def model_state(repository: str, rule_pack: str | None, allow_missing: bool = False) -> dict:
     _, model, _ = load(repository, rule_pack, allow_missing)
+    return state_of(model)
+
+
+def scoped_state(before: dict, model: Model) -> dict:
+    """A whole-repository snapshot cut to a scoped model's view: its elements in scope, plus those the whole model no
+    longer holds (removed since); relationships among those. Other initiatives' elements then read as unchanged, not removed."""
+    whole = model.full or model
+    keep = lambda eid: eid in model.elements or eid not in whole.elements
+    cut = {**before, "elements": {e: v for e, v in (before.get("elements") or {}).items() if keep(e)}}
+    if "relationships" in before:
+        out_of_scope = {relationship_key(r) for r in state_of(whole)["relationships"]} - {relationship_key(r) for r in state_of(model)["relationships"]}
+        cut["relationships"] = [r for r in before["relationships"] if keep(r.get("source")) and keep(r.get("target")) and relationship_key(r) not in out_of_scope]
+    return cut
+
+
+def state_of(model: Model) -> dict:
     return {
         "elements": {e: {"name": el.get("name", ""), "type": el["type"], "file": el["_file"], "layer": el["_layer"], "gap": el.get("gap"), "digest": element_digest(el)} for e, el in model.elements.items()},
         "open_questions": [{"about": q["about"], "question": q["question"], "owner": q.get("owner")} for q in model.open_questions],
@@ -2027,6 +2307,9 @@ def state_changes(before: dict, after: dict) -> dict:
     return result
 
 
+INITIATIVE_HELP = "scope to one initiative: the shared enterprise elements (tagged with no initiative) plus those tagged with this id; an id from the `initiatives` registry in manifest.yaml when there is one"
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2039,10 +2322,12 @@ def main(argv=None) -> int:
     check.add_argument("--rule-pack", help="rule pack YAML (default: the one beside this script)")
     check.add_argument("--phase", help="also apply this ADM phase's forbidden relationships and completeness (any phase in the rule pack, such as preliminary, a, b, c, d or ef), and roll up the warnings earlier phases' checks still raise")
     check.add_argument("--report", help="write the findings as Markdown to this file")
+    check.add_argument("--initiative", help=INITIATIVE_HELP + "; collisions and sequencing are still judged against the whole repository")
     render = sub.add_parser("render", help="write Markdown views, and Mermaid and SVG diagrams, to <repository>/views/")
     render.add_argument("--repository", required=True)
     render.add_argument("--rule-pack")
     render.add_argument("--no-diagrams", action="store_true", help="write the Markdown views only, not views/diagrams/, diagrams.md or diagrams.html")
+    render.add_argument("--initiative", help=INITIATIVE_HELP + "; writes to <repository>/views/initiatives/<id>/")
     export = sub.add_parser("export", help="write the model in an exchange format")
     export.add_argument("--repository", required=True)
     export.add_argument("--rule-pack")
@@ -2062,7 +2347,8 @@ def main(argv=None) -> int:
     output_options = argparse.ArgumentParser(add_help=False)
     output_options.add_argument("--repository", required=True)
     output_options.add_argument("--rule-pack")
-    output_options.add_argument("--out", help="folder to write to (default: <repository>/publish or <repository>/handoff)")
+    output_options.add_argument("--out", help="folder to write to (default: <repository>/publish or <repository>/handoff, with initiatives/<id>/ under it for --initiative)")
+    output_options.add_argument("--initiative", help=INITIATIVE_HELP)
     output_options.add_argument("--name", help="model name on the cover (default: the repository's parent folder name)")
     output_options.add_argument("--pdf", default="auto", choices=["auto", "never", "word", "libreoffice"], help="also write PDF: auto uses Microsoft Word or LibreOffice when installed (default auto)")
     output_options.add_argument("--rasterizer", default="auto", choices=["auto", "none", "cairosvg", "browser", "svglib"], help="how diagrams become PNG pictures in Word (default: the first that works)")

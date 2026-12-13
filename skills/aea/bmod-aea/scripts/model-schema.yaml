@@ -24,6 +24,10 @@ elements:
                            # capability heat map), trust_zone or zone on a node (deployment and trust zones),
                            # start and end (YYYY-MM-DD) on a Work Package and date on an Implementation Event
                            # (a dated Gantt roadmap). None is required.
+    # initiative: kyc-uplift   # optional, on any element, relationship or open question: the initiative it belongs to;
+    # initiatives: [kyc-uplift, cloud-move]  # or several. Untagged items are shared enterprise content, in every
+                           # initiative's scope. `--initiative <id>` on check, render, publish and handoff keeps the
+                           # shared items plus those tagged with <id>.
   # An Objective keeps `type: Objective` here; which ArchiMate element it maps to is the organisation's
   # decision, recorded once in the rule pack's Objective entry (E07: `archimate`, `note` and its
   # verification), not per model.
@@ -80,3 +84,15 @@ open_questions:
 #   - {source: wp-kyc-platform, type: association, target: gap-manual-kyc}
 # Who carries out a Work Package is an `assignment` from a Business Actor or Role, kept in
 # business.yaml with its source: {source: ou-group-operations, type: assignment, target: wp-kyc-platform}
+
+# --- manifest.yaml (optional, beside model/) ------------------------------------------------
+# The initiatives the repository holds. With it, `--initiative` takes only an id it lists, a tag it
+# does not list is an `initiative-unknown` warning, and its status sets how collisions report:
+# two or more `active` initiatives changing one element is a warning; a `completed` or
+# `proposed` one among them makes it info. An initiative it does not list counts as active.
+#
+# initiatives:
+#   - id: kyc-uplift         # kebab-case, unique
+#     name: KYC uplift
+#     status: active         # active | proposed | completed
+#     owner: Head of Onboarding

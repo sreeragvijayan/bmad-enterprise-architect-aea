@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0 - unreleased
+
+Enterprise reuse, multi-initiative scoping and ARB gates. Milestone 1: multi-initiative scoping, collision detection and plateau sequencing.
+
+- **Initiative metadata.** Elements, relationships and open questions (and so Phase G and H governance, decision and dispensation records) may carry `initiative: <id>` or `initiatives: [<id>, ...]`, kebab-case; anything else is a schema error. An optional `manifest.yaml` beside `model/` lists the `initiatives` registry (`id`, `name`, `status: active | proposed | completed`, `owner`); malformed entries are schema errors, and with a registry a tag it does not list is an `initiative-unknown` warning.
+- **`--initiative <id>`** on `check`, `render`, `publish` and `handoff` cuts the model to the shared enterprise elements (tagged with no initiative) plus those tagged with `<id>`; a relationship stays when it is in scope itself and both its ends are. The id must be in the registry, or, without one, tagged somewhere in the model. `check` reports the scope as `initiative` and in its Markdown report; `render` writes stamped views and diagrams to `views/initiatives/<id>/`; `publish` stamps the cover and the summaries of both packs and writes to `publish/initiatives/<id>/`, with drift judged against the scoped slice of the last snapshot; `handoff` lists and writes only the initiative's Work Packages, stamped, to `handoff/initiatives/<id>/`, and the scope manifest names the initiative. Schema errors anywhere in the repository still refuse a scoped run. Without `--initiative`, every command behaves exactly as in 1.1.0.
+- **Cross-initiative collisions.** `check` (whole or scoped) reports `initiative-collision` when two or more initiatives change the same capability, application, technology node or baseline element (`gap` not `new`): an element tagged with them that is `enhanced` or `eliminated`, a relationship labelled `replaces`, `retires` or `modifies` from one of their elements, or a Work Package of theirs that delivers it through a Deliverable or a Gap. A warning when two or more are active, info when a completed or proposed one is among them; each finding lists the `initiatives` and carries a remediation `hint`, which the Markdown report shows. A scoped check judges the whole repository and reports the collisions its initiative is part of.
+- **Plateau sequencing.** `check` warns (`plateau-sequence`) when a Work Package triggers another, flows to it (where the rule pack allows a Work Package `flow`), or feeds it a Deliverable (an association between the Deliverable and the other Work Package), yet completes towards a later Plateau than it, with a `hint` to move one or drop the dependency.
+- The rule pack is unchanged (0.9.0). The shipped examples raise none of the new findings and render byte for byte as before.
+
 ## 1.1.0 - 2026-12-12
 
 Visuals, publishable packs and pilot ergonomics. Milestone 1: engine fixes from the Meridian end-to-end pilot.
