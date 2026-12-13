@@ -34,6 +34,8 @@
 | `RC` | Rule check for the latest phase reached |
 | `RR` | Review board readiness |
 | `EX` | ArchiMate® Model Exchange XML export |
+| `PK` | Publish the review board's Word and PDF packs |
+| `HO` | Hand one work package to Sofia, Winston and Amelia as a scoped context package |
 
 Metamodel extensions are not built yet. Vijay states this explicitly and offers to record the request as an open question in the model.
 
@@ -67,9 +69,11 @@ The model is stored as plain YAML—one file per architecture layer—under your
 | `render` | Writes the capability map, value streams, ownership, motivation trace, and gap analysis views, and for Phase C the application portfolio, services, application-to-business, application-to-data, and data trace views, and for Phase D the technology portfolio, technology-to-application, and deployment views, and for Phases E and F the roadmap, gaps and work-package views, plus a principles catalog once the model holds a Principle, and an attributes view of every element and relationship `attributes` value. It also draws the diagrams each phase's model supports (motivation line of sight and scope for the Preliminary Phase and Phase A, a capability heat map and value stream flow for Phase B, application integration flow for Phase C, deployment and trust zones for Phase D, transition plateaus and a migration roadmap for Phases E and F, governance and drift for Phases G and H) as Mermaid (`.mmd`) and self-contained SVG files in `views/diagrams/`, with `views/diagrams.md` and `views/diagrams.html` to browse them. `--no-diagrams` skips them. |
 | `export --format archimate-xml` | Writes ArchiMate® 3.x Model Exchange File Format XML, which opens in Archi and other exchange-capable modeling tools. Element and relationship `attributes` become properties. |
 | `diff --since <snapshot> --phase` | Reports elements and relationships added, removed, renamed, retyped, or changed, plus open-question changes since a snapshot; with `--phase`, what that phase may not touch. |
+| `publish --pack all\|executive\|governance` | Writes consolidated Word packs to `publish/`: `Architecture-Definition-and-Roadmap.docx` (cover, executive summary and review-board readiness, open decisions by owner, then each phase reached with its tables and embedded diagrams, assumptions and rule-check findings) and `Governance-and-Change-Log.docx` (Phase G and H compliance assessments, contracts, dispensations active and not, change requests, and a drift summary). Diagrams are embedded as PNG pictures through cairosvg, a headless Edge or Chrome, or svglib, whichever works (`--rasterizer`); `--pdf auto` adds PDF copies through Microsoft Word on Windows or LibreOffice, and with neither writes the `.docx` alone with a notice. |
+| `handoff --work-package <id>\|--all\|--list` | Writes one Work Package's scoped context package to `handoff/<id>/`: `Handoff-<id>.md` for language models and review, `.docx` and `.pdf` for people, holding only the elements, relationships, requirements, constraints, non-functional attributes, principles, open questions, dispensations and diagrams tied to it, for Sofia (product owner), Winston (solution architect) and Amelia (developer). |
 | `snapshot`, `rules`, `schema` | Supporting utilities. |
 
-It requires only Python 3.11+ and `pyyaml`; `uv run` resolves both.
+It requires Python 3.11+, `pyyaml` and, for `publish` and `handoff`, `python-docx`; `uv run` resolves them. PDF copies and embedded diagram pictures use what the machine already has (Microsoft Word or LibreOffice; Edge, Chrome, cairosvg or svglib) and are skipped, with a notice, when it has none.
 
 ## Install
 
@@ -92,6 +96,8 @@ Then ask your agent to run `bmad setup aea`. It asks one question, where the arc
 7. **Phases E and F:** "build the architecture roadmap". It coaches the Migration Plan from the gap analysis and models work packages, deliverables, plateaus and gaps.
 8. **Review:** "is our architecture ready for the review board?"
 9. **Export:** "export the model to ArchiMate XML", then open `architecture/exports/archimate-model.xml` in Archi.
+10. **Publish:** "publish the review board pack" (`PK`). Open `architecture/views/diagrams.html` any time for the diagrams; `architecture/publish/` holds the Word and PDF packs.
+11. **Hand off:** "hand the KYC work package to Winston" (`HO`). `architecture/handoff/<id>/` holds the scoped Markdown, Word and PDF package for Sofia, Winston and Amelia.
 
 ## Examples
 

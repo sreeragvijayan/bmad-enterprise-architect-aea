@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyyaml>=6.0.2,<7"]
+# dependencies = ["pyyaml>=6.0.2,<7", "python-docx>=1.1,<2"]
 # ///
 """aea_model: check, render, export and compare the aea enterprise architecture model.
 
@@ -35,6 +35,19 @@ Commands, each printing one JSON object on stdout:
   diff      elements added, removed, renamed and changed, and open questions resolved, since --since;
             with --phase, what was added or changed outside that phase's layers and types
   schema    prints the shape of a layer file (not JSON: the annotated YAML itself)
+  publish   consolidated Word (.docx) packs from the model and its diagrams (aea_publish.py beside this script) to
+            <repository>/publish/ or --out: `executive` (Architecture-Definition-and-Roadmap.docx, for the
+            architecture review board) and `governance` (Governance-and-Change-Log.docx, Phase G and H records
+            and drift); --pack all (the default) writes both, the governance pack only when the model holds
+            implementation or governance records. Diagrams are embedded as PNG pictures, rasterized by
+            cairosvg, a headless Edge or Chrome browser, or svglib, whichever is found first (--rasterizer
+            picks one; with none, each diagram is named with the path of its SVG file instead). --pdf auto
+            (the default) also writes a PDF through Microsoft Word on Windows or LibreOffice when one is
+            installed, and otherwise writes the .docx only, with a `notice` saying so
+  handoff   --work-package <id>, --all or --list: a scoped context package for one Work Package, holding only
+            the model elements, relationships, requirements, constraints, principles, open questions,
+            dispensations and diagrams tied to it, as Handoff-<id>.md (for language models and review) and
+            Handoff-<id>.docx (and .pdf as for publish) in <repository>/handoff/<id>/ or --out
   trace     --vision: which labelled items of a Phase A Architecture Vision the model holds, and
             which model sources or open decisions do not line up with it. v0.1 limit: open decisions
             match open questions by the label they mention (or `model`) and by count, not by question
@@ -43,7 +56,8 @@ Commands, each printing one JSON object on stdout:
 A --rule-pack named togaf-archimate-rules.yaml (the pack's name before v0.2) that no longer loads is
 replaced by aea-rules.yaml beside it, or beside this script, with a `notice` saying so.
 
-Exit 0 on success (check: no errors), 1 when check, render, export or trace finds problems, 2 on a usage or input error.
+Exit 0 on success (check: no errors), 1 when check, render, export, publish, handoff or trace finds problems, 2 on a
+usage or input error.
 """
 
 from __future__ import annotations
@@ -66,6 +80,8 @@ DEFAULT_RULE_PACK = Path(__file__).resolve().parent / "aea-rules.yaml"
 LEGACY_RULE_PACK_NAME = "togaf-archimate-rules.yaml"  # the pack's name before v0.2.0; old installs still point at it
 MODEL_SCHEMA = Path(__file__).resolve().parent / "model-schema.yaml"
 DIAGRAMS_SCRIPT = Path(__file__).resolve().parent / "aea_diagrams.py"  # optional: render skips diagrams, with a notice, without it
+PUBLISH_SCRIPT = Path(__file__).resolve().parent / "aea_publish.py"  # needed by publish and handoff only
+LATEST_PHASE_LAYERS = (("implementation", "ef"), ("technology", "d"), ("application", "c"), ("business", "b"), ("strategy", "a"), ("motivation", "preliminary"))
 RELATIONSHIP_TYPES = {
     "composition", "aggregation", "assignment", "realization", "serving", "access",
     "influence", "triggering", "flow", "specialization", "association",
@@ -886,16 +902,28 @@ def prior_phase_findings(model: Model, pack: RulePack, phase: str, findings: lis
     return rolled
 
 
+def run_checks(model: Model, pack: RulePack, phase: str | None, findings: list) -> list[dict]:
+    """Every check `check` runs, appended to `findings`; returns the earlier phases' warnings rolled up."""
+    check_elements(model, pack, phase, findings)
+    check_relationships(model, pack, phase, findings)
+    check_gaps(model, pack, findings)
+    if not phase:
+        return []
+    check_completeness(model, pack, phase, findings)
+    return prior_phase_findings(model, pack, phase, findings)
+
+
+def latest_phase(model: Model, pack: RulePack) -> str | None:
+    """The latest ADM phase whose layer the model holds (`ef` for implementation.yaml down to `preliminary` for
+    motivation.yaml alone, `a` when none), the phase a model is judged by; None when the rule pack lacks it."""
+    phase = next((p for layer, p in LATEST_PHASE_LAYERS if layer in model.files), "a")
+    return phase if phase in pack.phases else None
+
+
 def run_check(args) -> int:
     pack, model, findings = load(args.repository, args.rule_pack)
     require_phase(pack, args.phase)
-    check_elements(model, pack, args.phase, findings)
-    check_relationships(model, pack, args.phase, findings)
-    check_gaps(model, pack, findings)
-    prior = []
-    if args.phase:
-        check_completeness(model, pack, args.phase, findings)
-        prior = prior_phase_findings(model, pack, args.phase, findings)
+    prior = run_checks(model, pack, args.phase, findings)
     by_status = {status: sum(1 for _, entry in pack.entries() if entry["status"] == status) for status in RULE_STATUSES}
     unverified = by_status["unverified"]
     gap_counts = {status: sum(1 for el in model.elements.values() if el.get("gap") == status) for status in GAP_STATUSES}
@@ -1601,6 +1629,103 @@ def build_diagrams(model: Model, pack: RulePack) -> list:
     return module.build_diagrams(model, pack, diagram_core()) if module else []
 
 
+# ---------------------------------------------------------------- publish and handoff
+
+
+@lru_cache(maxsize=1)
+def load_publish_module():
+    """aea_publish.py beside this script; publish and handoff refuse without it."""
+    if not PUBLISH_SCRIPT.is_file():
+        raise InputError(f"{PUBLISH_SCRIPT.name} is not beside {Path(__file__).name}; reinstall the aea module to publish")
+    if load_diagrams_module() is None:
+        raise InputError(f"{DIAGRAMS_SCRIPT.name} is not beside {Path(__file__).name}; reinstall the aea module to publish")
+    spec = importlib.util.spec_from_file_location("aea_publish", PUBLISH_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_for_publishing(args):
+    """The model and rule pack, refused on schema errors like `render`; with the publish module."""
+    pack, model, findings = load(args.repository, args.rule_pack)
+    errors = [f for f in findings if f["severity"] == "error"]
+    if errors:
+        return None, None, None, findings, {"ok": False, "reason": "the model has schema errors; fix them before publishing", "findings": errors}
+    return pack, model, load_publish_module(), findings, None
+
+
+def model_label(args, model: Model) -> str:
+    """--name, else the repository folder's name, or its parent's when the folder is just `architecture`."""
+    if args.name:
+        return args.name
+    folder = Path(model.repository).resolve()
+    label = (folder.parent.name if folder.name.lower() in ("architecture", "architecture-repository", "model") else folder.name).replace("-", " ").replace("_", " ").strip()
+    return (label[:1].upper() + label[1:]) if label else "Enterprise architecture model"
+
+
+def run_publish(args) -> int:
+    pack, model, publisher, findings, refusal = load_for_publishing(args)
+    if refusal:
+        print(json.dumps(refusal, indent=2))
+        return 1
+    phase = latest_phase(model, pack)
+    prior = run_checks(model, pack, phase, findings)
+    gap_types = pack.gap_types()
+    gaps = {status: sum(1 for el in model.elements.values() if el.get("gap") == status) for status in GAP_STATUSES}
+    gaps["not_assessed"] = sum(1 for el in model.elements.values() if el.get("gap") is None and el["type"] in gap_types)
+    check = {"phase": phase, "findings": findings, "prior_phase_findings": prior, "gaps": gaps,
+             "counts": {**{s: sum(1 for f in findings if f["severity"] == s) for s in ("error", "warning", "info")},
+                        "unverified_rules_in_pack": sum(1 for _, entry in pack.entries() if entry["status"] == "unverified")}}
+    drift, snapshot = None, Path(args.repository) / "views" / ".snapshot.json"
+    if snapshot.is_file():
+        try:
+            before = json.loads(snapshot.read_text(encoding="utf-8"))
+            drift = state_changes(before, model_state(args.repository, args.rule_pack))
+            drift["_taken"] = before.get("taken") or "the last snapshot"
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError):
+            drift = None
+    packs = tuple(publisher.PACKS) if args.pack == "all" else (args.pack,)
+    out = Path(args.out) if args.out else Path(args.repository) / "publish"
+    try:
+        result = publisher.publish(model, pack, diagram_core(), load_diagrams_module(), out, packs, check, drift, model_label(args, model),
+                                   rasterizer=args.rasterizer, pdf=args.pdf)
+    except publisher.PublishError as exc:
+        raise InputError(str(exc)) from exc
+    except OSError as exc:
+        raise InputError(f"cannot write the packs in {out}: {exc}") from exc
+    result["check"] = {"phase": phase, **check["counts"]}
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def run_handoff(args) -> int:
+    pack, model, publisher, findings, refusal = load_for_publishing(args)
+    if refusal:
+        print(json.dumps(refusal, indent=2))
+        return 1
+    available = publisher.list_work_packages(model, pack, diagram_core(), load_diagrams_module())
+    if args.list:
+        print(json.dumps({"ok": True, "work_packages": available}, indent=2))
+        return 0
+    if not available:
+        raise InputError("the model holds no Work Package yet; run Phases E and F (aea-phase-ef-migration) first")
+    wanted = [w["id"] for w in available] if args.all else [args.work_package]
+    unknown = [w for w in wanted if w not in {x["id"] for x in available}]
+    if unknown:
+        raise InputError(f"{', '.join(map(repr, unknown))} is not a Work Package in the model; it holds {', '.join(w['id'] for w in available)}")
+    out = Path(args.out) if args.out else Path(args.repository) / "handoff"
+    try:
+        result = publisher.handoff(model, pack, diagram_core(), load_diagrams_module(), out, wanted, model_label(args, model),
+                                   rasterizer=args.rasterizer, pdf=args.pdf, docx=not args.markdown_only)
+    except publisher.PublishError as exc:
+        raise InputError(str(exc)) from exc
+    except OSError as exc:
+        raise InputError(f"cannot write the handoff in {out}: {exc}") from exc
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 # ---------------------------------------------------------------- rules
 
 
@@ -1841,29 +1966,11 @@ def run_diff(args) -> int:
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise InputError(f"cannot read snapshot {args.since}: {exc}") from exc
     after = model_state(args.repository, args.rule_pack)
+    result = state_changes(before, after)
     b, a = before.get("elements", {}), after["elements"]
-    key = lambda q: (q.get("about"), q.get("question"))
-    owners_before = {key(q): q.get("owner") for q in before.get("open_questions", [])}
-    owners_after = {key(q): q.get("owner") for q in after["open_questions"]}
-    still_open = {key(q) for q in after["open_questions"]}
-    previously = {key(q) for q in before.get("open_questions", [])}
-    result = {
-        "added": [{"id": e, **a[e]} for e in sorted(a.keys() - b.keys())],
-        "removed": [{"id": e, **b[e]} for e in sorted(b.keys() - a.keys())],
-        "renamed": [{"id": e, "from": b[e]["name"], "to": a[e]["name"]} for e in sorted(a.keys() & b.keys()) if b[e]["name"] != a[e]["name"]],
-        "retyped": [{"id": e, "from": b[e]["type"], "to": a[e]["type"]} for e in sorted(a.keys() & b.keys()) if b[e]["type"] != a[e]["type"]],
-        "gap_changes": [{"id": e, "from": b[e].get("gap"), "to": a[e]["gap"]} for e in sorted(a.keys() & b.keys()) if b[e].get("gap") != a[e]["gap"]],
-        "changed": [{"id": e, "type": a[e]["type"], "layer": a[e]["layer"]} for e in sorted(a.keys() & b.keys()) if b[e].get("digest") and b[e]["digest"] != a[e]["digest"]],
-        "open_questions_resolved": [{"about": q[0], "question": q[1], "owner": owners_before.get(q)} for q in sorted(previously - still_open, key=str)],
-        "open_questions_new": [{"about": q[0], "question": q[1], "owner": owners_after.get(q)} for q in sorted(still_open - previously, key=str)],
-        "open_question_owner_changes": [{"about": q[0], "question": q[1], "from": owners_before.get(q), "to": owners_after.get(q)} for q in sorted(previously & still_open, key=str) if owners_before.get(q) != owners_after.get(q)],
-    }
     tracked = "relationships" in before  # snapshots before 0.2.0 hold no relationships
     rels_before = {relationship_key(r): r for r in before.get("relationships", [])}
     rels_after = {relationship_key(r): r for r in after["relationships"]}
-    if tracked:
-        result["relationships_added"] = [{"relationship": relationship_text(rels_after[k]), "layer": k[-1]} for k in sorted(rels_after.keys() - rels_before.keys())]
-        result["relationships_removed"] = [{"relationship": relationship_text(rels_before[k]), "layer": k[-1]} for k in sorted(rels_before.keys() - rels_after.keys())]
     if args.phase:
         pack = load_pack(args.rule_pack)
         require_phase(pack, args.phase)
@@ -1889,6 +1996,35 @@ def run_diff(args) -> int:
             ]
     print(json.dumps(result, indent=2))
     return 0
+
+
+def state_changes(before: dict, after: dict) -> dict:
+    """What changed between two `model_state` snapshots: elements, open questions and (when the earlier one
+    tracks them) relationships; `diff` and the governance pack's drift summary both read it."""
+    b, a = before.get("elements", {}), after["elements"]
+    key = lambda q: (q.get("about"), q.get("question"))
+    owners_before = {key(q): q.get("owner") for q in before.get("open_questions", [])}
+    owners_after = {key(q): q.get("owner") for q in after["open_questions"]}
+    still_open = {key(q) for q in after["open_questions"]}
+    previously = {key(q) for q in before.get("open_questions", [])}
+    result = {
+        "added": [{"id": e, **a[e]} for e in sorted(a.keys() - b.keys())],
+        "removed": [{"id": e, **b[e]} for e in sorted(b.keys() - a.keys())],
+        "renamed": [{"id": e, "from": b[e]["name"], "to": a[e]["name"]} for e in sorted(a.keys() & b.keys()) if b[e]["name"] != a[e]["name"]],
+        "retyped": [{"id": e, "from": b[e]["type"], "to": a[e]["type"]} for e in sorted(a.keys() & b.keys()) if b[e]["type"] != a[e]["type"]],
+        "gap_changes": [{"id": e, "from": b[e].get("gap"), "to": a[e]["gap"]} for e in sorted(a.keys() & b.keys()) if b[e].get("gap") != a[e]["gap"]],
+        "changed": [{"id": e, "type": a[e]["type"], "layer": a[e]["layer"]} for e in sorted(a.keys() & b.keys()) if b[e].get("digest") and b[e]["digest"] != a[e]["digest"]],
+        "open_questions_resolved": [{"about": q[0], "question": q[1], "owner": owners_before.get(q)} for q in sorted(previously - still_open, key=str)],
+        "open_questions_new": [{"about": q[0], "question": q[1], "owner": owners_after.get(q)} for q in sorted(still_open - previously, key=str)],
+        "open_question_owner_changes": [{"about": q[0], "question": q[1], "from": owners_before.get(q), "to": owners_after.get(q)} for q in sorted(previously & still_open, key=str) if owners_before.get(q) != owners_after.get(q)],
+    }
+    tracked = "relationships" in before  # snapshots before 0.2.0 hold no relationships
+    rels_before = {relationship_key(r): r for r in before.get("relationships", [])}
+    rels_after = {relationship_key(r): r for r in after["relationships"]}
+    if tracked:
+        result["relationships_added"] = [{"relationship": relationship_text(rels_after[k]), "layer": k[-1]} for k in sorted(rels_after.keys() - rels_before.keys())]
+        result["relationships_removed"] = [{"relationship": relationship_text(rels_before[k]), "layer": k[-1]} for k in sorted(rels_before.keys() - rels_after.keys())]
+    return result
 
 
 def main(argv=None) -> int:
@@ -1923,6 +2059,21 @@ def main(argv=None) -> int:
     snapshot.add_argument("--rule-pack")
     snapshot.add_argument("--out", required=True, help="JSON file to write")
     sub.add_parser("schema", help="print the annotated shape of a model layer file")
+    output_options = argparse.ArgumentParser(add_help=False)
+    output_options.add_argument("--repository", required=True)
+    output_options.add_argument("--rule-pack")
+    output_options.add_argument("--out", help="folder to write to (default: <repository>/publish or <repository>/handoff)")
+    output_options.add_argument("--name", help="model name on the cover (default: the repository's parent folder name)")
+    output_options.add_argument("--pdf", default="auto", choices=["auto", "never", "word", "libreoffice"], help="also write PDF: auto uses Microsoft Word or LibreOffice when installed (default auto)")
+    output_options.add_argument("--rasterizer", default="auto", choices=["auto", "none", "cairosvg", "browser", "svglib"], help="how diagrams become PNG pictures in Word (default: the first that works)")
+    publish = sub.add_parser("publish", parents=[output_options], help="write consolidated Word (and PDF) packs: executive and review board, governance and change")
+    publish.add_argument("--pack", default="all", choices=["all", "executive", "governance"], help="which pack (default all)")
+    handoff = sub.add_parser("handoff", parents=[output_options], help="write a scoped context package for one Work Package (Markdown, Word, PDF)")
+    which = handoff.add_mutually_exclusive_group(required=True)
+    which.add_argument("--work-package", help="the Work Package id")
+    which.add_argument("--all", action="store_true", help="every Work Package, in roadmap order")
+    which.add_argument("--list", action="store_true", help="list the Work Packages and the Plateau each completes towards; write nothing")
+    handoff.add_argument("--markdown-only", action="store_true", help="write Handoff-<id>.md only, no Word or PDF")
     trace = sub.add_parser("trace", help="line a Phase A Architecture Vision up with the model")
     trace.add_argument("--repository", required=True)
     trace.add_argument("--rule-pack")
@@ -1933,7 +2084,7 @@ def main(argv=None) -> int:
     diff.add_argument("--since", required=True, help="snapshot JSON written by `snapshot`")
     diff.add_argument("--phase", help="also list elements added or changed outside this phase's layers and types (any phase in the rule pack)")
     args = parser.parse_args(argv)
-    commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema}
+    commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff}
     try:
         return commands[args.command](args)
     except InputError as exc:

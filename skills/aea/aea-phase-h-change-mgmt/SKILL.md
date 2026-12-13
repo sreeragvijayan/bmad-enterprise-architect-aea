@@ -32,7 +32,7 @@ Once the document meets its template's `done when` and the user has confirmed it
 ## Check and close
 
 1. Run `uv run "{project-root}/_bmad/aea/scripts/aea_model.py" check --repository "{architecture_repository}" --rule-pack "{rule_pack}" --phase h --report "{architecture_repository}/views/check-report.md"`.
-2. Render views with `uv run "{project-root}/_bmad/aea/scripts/aea_model.py" render --repository "{architecture_repository}" --rule-pack "{rule_pack}"`.
+2. Render views with `uv run "{project-root}/_bmad/aea/scripts/aea_model.py" render --repository "{architecture_repository}" --rule-pack "{rule_pack}"`. Point the user to `{architecture_repository}/views/diagrams.html`, which shows this phase's diagrams on one page. Then publish the Governance and Change Log with `uv run "{project-root}/_bmad/aea/scripts/aea_model.py" publish --pack governance --repository "{architecture_repository}" --rule-pack "{rule_pack}"`: `{architecture_repository}/publish/Governance-and-Change-Log.docx` (and `.pdf` where Microsoft Word or LibreOffice is installed) holds the compliance assessments, dispensations with whether each is still active, change requests and the drift summary, ready for the review board.
 3. Run `uv run "{project-root}/_bmad/aea/scripts/aea_model.py" diff --repository "{architecture_repository}" --since "{architecture_repository}/views/.snapshot.json" --phase h`.
 4. Report check counts, open questions with owners, assumptions, unsigned rules count, and recommended next ADM phase or action.
 5. Run `{workflow.on_complete}`.
