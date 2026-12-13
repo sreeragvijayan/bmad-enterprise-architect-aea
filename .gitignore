@@ -19,3 +19,5 @@ skills-lock.json
 .idea/
 .DS_Store
 Thumbs.db
+
+.venv/

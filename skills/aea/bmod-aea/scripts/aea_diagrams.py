@@ -10,6 +10,7 @@ elements for, Mermaid source (`views/diagrams/<slug>.mmd`) and a self-contained 
     Phase B                   capability heat map (maturity gap, owner); value stream flow
     Phase C                   application integration flow
     Phase D                   deployment and trust zones
+    Phases B to D             operating model transition (baseline against target across the nine dimensions of operating-model.md)
     Phases E and F            transition plateaus; migration roadmap (a Gantt chart when Work Packages carry dates)
     Phases G and H            governance and drift
 
@@ -826,6 +827,107 @@ def build_deployment(ctx: Context) -> Diagram | None:
                          legend_for_layers(ctx, infra + links) + legend_for_edges(edges))
 
 
+# ---------------------------------------------------------------- baseline and target operating model
+
+# The transition columns of each operating-model dimension, read left (baseline) to right (target): (heading, note,
+# the `change` values of aea_model.operating_model rows it holds).
+TRANSITION_COLUMNS = (
+    ("Retired", "in the baseline only", ("eliminated",)),
+    ("Carried over", "unchanged, or not assessed", ("unchanged", "not assessed")),
+    ("Enhanced", "changed for the target", ("enhanced",)),
+    ("New", "in the target only", ("new",)),
+)
+NOT_ASSESSED_STYLE = ("#ffffff", "#9aa5b1")
+
+
+def transition_node(row: dict) -> Node:
+    """One element of an operating-model dimension: its type, how its state moves (maturity, say) and its detail."""
+    change = row["change"]
+    style = GAP_STYLE[change][1:] if change in GAP_STYLE else NOT_ASSESSED_STYLE
+    lines = [row["type"]]
+    if row["baseline"] != row["target"] and "—" not in (row["baseline"], row["target"]) and row["target"] != "retired":
+        lines.append(f"{row['baseline']} → {row['target']}")
+    if row["detail"]:
+        lines.append(clip(row["detail"], 110))
+    return Node(row["id"], row["name"], lines, style, change == "eliminated", "not assessed" if change == "not assessed" else None,
+                tooltip=f"{row['name']} ({row['type']}, id {row['id']}): {row['change']}")
+
+
+def text_part(lines: list[tuple[str, str]], width: int = 900) -> Part:
+    """Lines of text, each (class, text), wrapped to `width`: a heading or note between the parts of a diagram."""
+    out, y = [], 0
+    for cls, text in lines:
+        for line in wrap(text, int(width / (7.4 if cls == "h" else 6.3))):
+            y += 17 if cls == "h" else 14
+            out.append(f'<text class="{cls}" x="0" y="{y}">{x(line)}</text>')
+    return Part(width, y + 4, "".join(out))
+
+
+def build_operating_model(ctx: Context) -> Diagram | None:
+    """The baseline and target operating models of operating-model.md drawn as a transition: tiles counting each
+    dimension's elements in the baseline and the target, grouped as the operating model and its enablers; then, per
+    dimension with elements, what is retired, carried over, enhanced and new. A dimension with no elements keeps its
+    tile and is named as not modelled yet. The same rows (`core.operating_model`), so the same `--initiative` scope."""
+    core = ctx.core
+    if not hasattr(core, "operating_model") or not core.has_assessed_gaps(ctx.model, ctx.pack):
+        return None
+    dimensions = core.operating_model(ctx.model, ctx.pack)
+    if not any(d["rows"] for d in dimensions):
+        return None
+    groups = getattr(core, "OPERATING_MODEL_GROUPS", ())
+    notes_of = getattr(core, "operating_model_notes", lambda d: [])
+    numbered = list(enumerate(dimensions, 1))
+    parts, boards, mermaid_notes, used = [], [], [], set()
+    for group, label in groups or ((None, ""),):
+        members = [(i, d) for i, d in numbered if group is None or d.get("group") == group]
+        if not members:
+            continue
+        tiles = []
+        for _, d in members:
+            c = d["counts"]
+            changed = c["new"] + c["enhanced"] + c["eliminated"]
+            accent = LAYER_STYLE["strategy"][1] if changed else MUTED if d["rows"] else PANEL_EDGE
+            tiles.append((f"{c['baseline']} → {c['target']}", d.get("short", d["title"]) + ("" if d["rows"] else ": not modelled yet"), accent))
+        if label:
+            parts.append(text_part([("h", label)]))
+        parts.append(tiles_part(tiles))
+    for i, d in numbered:
+        c, notes = d["counts"], notes_of(d)
+        if not d["rows"]:
+            continue
+        columns = []
+        for heading, note, changes in TRANSITION_COLUMNS:
+            rows = [r for r in d["rows"] if r["change"] in changes]
+            rows.sort(key=lambda r: changes.index(r["change"]))  # stable: unchanged before not assessed, model order otherwise
+            used |= {r["change"] for r in rows}
+            nodes = [transition_node(r) for r in rows[:MAX_HELD]]
+            if len(rows) > MAX_HELD:
+                nodes.append(Node(f"{d['key']}-{slugify(heading)}--more", f"+{len(rows) - MAX_HELD} more", ["see operating-model.md"], ("#ffffff", "#cbd2d9")))
+            columns.append(Column(f"{heading} ({len(rows)})", nodes, note))
+        heading = f"{i}. {d['title']}: baseline {c['baseline']}, target {c['target']}"
+        board = Board(columns, heading=heading, chevrons=True, reorder=False)
+        boards.append(board)
+        parts.append(board_part(board, "operating-model-transition"))
+        if notes:
+            parts.append(text_part([("s", n) for n in notes]))
+    empty = [(i, d) for i, d in numbered if not d["rows"]]
+    if empty:
+        lines = [("h", "Not modelled yet")]
+        for i, d in empty:
+            lines.append(("s", " ".join([f"{i}. {d['title']}: no {' or '.join(d['types'])} in the model."] + notes_of(d))))
+            mermaid_notes.append(f"    %% not modelled yet: {i}. {d['title']}")
+        parts.append(text_part(lines))
+    legend = [(GAP_STYLE[g][0], GAP_STYLE[g][1], GAP_STYLE[g][2], g == "eliminated") for g in GAP_STYLE if g in used]
+    if "not assessed" in used:
+        legend.append(("Not assessed", *NOT_ASSESSED_STYLE, False))
+    summary = ("How the operating model moves from baseline to target: capabilities, value streams and services, processes, channels and locations, "
+               "then the enablers (organization and people, technology and platforms, data, governance). Per dimension, what is retired, carried over, "
+               "enhanced and new, read from each element's `gap`; the tiles count elements in the baseline and in the target.")
+    mermaid = mermaid_boards(boards) + ("\n" + "\n".join(mermaid_notes) if mermaid_notes else "")
+    return Diagram("operating-model-transition", "Operating model transition", "Phases B to D", summary, mermaid,
+                   svg_document("operating-model-transition", "Operating model transition", summary, parts, legend))
+
+
 # ---------------------------------------------------------------- Phases E to H
 
 
@@ -1052,9 +1154,9 @@ def build_governance(ctx: Context) -> Diagram | None:
 
 
 BUILDERS = (build_motivation, build_scope, build_capability_heatmap, build_value_streams, build_application_flow, build_deployment,
-            build_plateaus, build_roadmap, build_governance)
+            build_operating_model, build_plateaus, build_roadmap, build_governance)
 SLUGS = ("motivation-line-of-sight", "scope-and-context", "capability-heat-map", "value-stream-flow", "application-integration-flow",
-         "deployment-and-trust-zones", "transition-plateaus", "migration-roadmap", "governance-and-drift")
+         "deployment-and-trust-zones", "operating-model-transition", "transition-plateaus", "migration-roadmap", "governance-and-drift")
 
 
 def build_diagrams(model, pack, core) -> list[Diagram]:
