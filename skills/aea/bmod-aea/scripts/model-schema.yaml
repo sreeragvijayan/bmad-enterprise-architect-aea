@@ -17,7 +17,9 @@ elements:
     order: 1               # whole number; required on a value stream stage, unique within its stream
     gap: enhanced          # baseline to target: unchanged | enhanced | new | eliminated; absent = not assessed
     gap_note: Extend to SME and wealth customers.  # optional; what changes, shown in the gap analysis
-    attributes: {}         # optional free map, e.g. {measures: ["NPS >= 45 by FY27"]} on an Objective
+    attributes: {}         # optional free map, e.g. {measures: ["NPS >= 45 by FY27"]} on an Objective, or
+                           # {baseline_maturity: 2, target_maturity: 4} on a capability; shown in views/attributes.md
+                           # (maturity also in the capability map) and exported as ArchiMate properties
   # An Objective keeps `type: Objective` here; which ArchiMate element it maps to is the organisation's
   # decision, recorded once in the rule pack's Objective entry (E07: `archimate`, `note` and its
   # verification), not per model.
@@ -31,6 +33,8 @@ relationships:
     basis: inferred        # optional: stated | inferred | assumed; absent means stated by the input
     # access: read         # only on an `access` relationship: read | write | readwrite | access;
                            # absent means the mode is not stated (exported without accessType)
+    # attributes: {}       # optional free map, as on an element: on a `flow`, say,
+                           # {key: node_id, contract: inventory-events-v1, latency_budget_ms: 500}
 
 open_questions:
   # Gaps the input did not settle, kept visible instead of guessed.

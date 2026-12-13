@@ -173,6 +173,9 @@
         <property propertyDefinitionRef="pd-source">
           <value xml:lang="en">Architecture Vision §3</value>
         </property>
+        <property propertyDefinitionRef="pd-attr-togaf-entity">
+          <value xml:lang="en">Control</value>
+        </property>
       </properties>
     </element>
     <element identifier="id-con-identity-data-in-country" xsi:type="Constraint">
@@ -427,6 +430,9 @@
         <property propertyDefinitionRef="pd-source">
           <value xml:lang="en">Architecture Vision §2 O1.2</value>
         </property>
+        <property propertyDefinitionRef="pd-attr-measures">
+          <value xml:lang="en">Standard retail account opened end to end in &lt; 10 minutes for 90% of applications by Q2 FY27</value>
+        </property>
       </properties>
     </element>
     <element identifier="id-obj-kyc-reinspection" xsi:type="Outcome">
@@ -438,6 +444,9 @@
         </property>
         <property propertyDefinitionRef="pd-source">
           <value xml:lang="en">Architecture Vision §2 O2.1</value>
+        </property>
+        <property propertyDefinitionRef="pd-attr-measures">
+          <value xml:lang="en">Zero material findings at regulator KYC re-inspection, Q4 FY27</value>
         </property>
       </properties>
     </element>
@@ -451,6 +460,9 @@
         <property propertyDefinitionRef="pd-source">
           <value xml:lang="en">Architecture Vision §2 O1.1</value>
         </property>
+        <property propertyDefinitionRef="pd-attr-measures">
+          <value xml:lang="en">Onboarding completion rate 62% -&gt; 85% by end FY27</value>
+        </property>
       </properties>
     </element>
     <element identifier="id-obj-reduce-manual-review" xsi:type="Outcome">
@@ -462,6 +474,9 @@
         </property>
         <property propertyDefinitionRef="pd-source">
           <value xml:lang="en">Architecture Vision §2 O3.1</value>
+        </property>
+        <property propertyDefinitionRef="pd-attr-measures">
+          <value xml:lang="en">Share of applications needing manual review 70% -&gt; 25% by end FY27</value>
         </property>
       </properties>
     </element>
@@ -1126,6 +1141,12 @@
     </propertyDefinition>
     <propertyDefinition identifier="pd-basis" type="string">
       <name xml:lang="en">basis</name>
+    </propertyDefinition>
+    <propertyDefinition identifier="pd-attr-measures" type="string">
+      <name xml:lang="en">measures</name>
+    </propertyDefinition>
+    <propertyDefinition identifier="pd-attr-togaf-entity" type="string">
+      <name xml:lang="en">attributes.togaf_entity</name>
     </propertyDefinition>
   </propertyDefinitions>
 </model>

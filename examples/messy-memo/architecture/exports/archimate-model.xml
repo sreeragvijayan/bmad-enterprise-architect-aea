@@ -830,6 +830,9 @@
         <property propertyDefinitionRef="pd-source">
           <value xml:lang="en">Architecture Vision, Objectives, O2.1</value>
         </property>
+        <property propertyDefinitionRef="pd-attr-measures">
+          <value xml:lang="en">Regulator's KYC finding closed by the end of next financial year</value>
+        </property>
       </properties>
     </element>
     <element identifier="id-obj-faster-account-opening" xsi:type="Outcome">
@@ -1872,6 +1875,9 @@
     </propertyDefinition>
     <propertyDefinition identifier="pd-basis" type="string">
       <name xml:lang="en">basis</name>
+    </propertyDefinition>
+    <propertyDefinition identifier="pd-attr-measures" type="string">
+      <name xml:lang="en">measures</name>
     </propertyDefinition>
   </propertyDefinitions>
 </model>

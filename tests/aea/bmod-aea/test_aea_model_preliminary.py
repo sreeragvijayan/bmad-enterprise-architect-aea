@@ -242,7 +242,8 @@ class PreliminaryTest(unittest.TestCase):
         self.assertEqual({e.get(XSI_TYPE) for e in elements}, {"Principle"})
         rels = root.findall("a:relationships/a:relationship", NS)
         self.assertEqual([(r.get("source"), r.get(XSI_TYPE), r.get("target")) for r in rels], [("id-pr-reuse-platforms", "Specialization", "id-pr-reuse")])
-        self.assertNotIn("principle_scope", out.read_text(encoding="utf-8"))  # attributes stay in the YAML
+        scoped = root.find("a:elements/a:element[@identifier='id-pr-model-first']/a:properties/a:property[@propertyDefinitionRef='pd-attr-principle-scope']/a:value", NS)
+        self.assertEqual(scoped.text, "architecture")  # attributes are exported as properties since v1.1
 
     def test_export_refuses_failing_model(self):
         model = preliminary_model()

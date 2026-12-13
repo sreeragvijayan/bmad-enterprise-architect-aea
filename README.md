@@ -61,10 +61,11 @@ The model is stored as plain YAML—one file per architecture layer—under your
 
 | Command | Does |
 | --- | --- |
-| `check --phase preliminary\|a\|b\|c\|d\|ef` | Runs schema, relationship, and phase completeness checks. `--report` writes Markdown. |
+| `init` | Scaffolds an empty architecture repository: one check-clean `model/<layer>.yaml` per rule-pack layer, plus `views/` and `docs/`. Never overwrites a file. |
+| `check --phase preliminary\|a\|b\|c\|d\|ef\|g\|h` | Runs schema, relationship, and phase completeness checks, and lists the warnings earlier phases' checks still raise (such as an owner pending) apart from the phase's own. `--report` writes Markdown. |
 | `trace --vision <doc>` | Lines up every labeled vision item and open decision with the model. |
-| `render` | Writes the capability map, value streams, ownership, motivation trace, and gap analysis views, and for Phase C the application portfolio, services, application-to-business, application-to-data, and data trace views, and for Phase D the technology portfolio, technology-to-application, and deployment views, and for Phases E and F the roadmap, gaps and work-package views, plus a principles catalog once the model holds a Principle. |
-| `export --format archimate-xml` | Writes ArchiMate® 3.x Model Exchange File Format XML, which opens in Archi and other exchange-capable modeling tools. |
+| `render` | Writes the capability map, value streams, ownership, motivation trace, and gap analysis views, and for Phase C the application portfolio, services, application-to-business, application-to-data, and data trace views, and for Phase D the technology portfolio, technology-to-application, and deployment views, and for Phases E and F the roadmap, gaps and work-package views, plus a principles catalog once the model holds a Principle, and an attributes view of every element and relationship `attributes` value. |
+| `export --format archimate-xml` | Writes ArchiMate® 3.x Model Exchange File Format XML, which opens in Archi and other exchange-capable modeling tools. Element and relationship `attributes` become properties. |
 | `diff --since <snapshot> --phase` | Reports elements and relationships added, removed, renamed, retyped, or changed, plus open-question changes since a snapshot; with `--phase`, what that phase may not touch. |
 | `snapshot`, `rules`, `schema` | Supporting utilities. |
 

@@ -21,7 +21,7 @@ aea_model = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(aea_model)
 
 # The shipped rule pack's version and rule counts by status; every phase's tests read them from here.
-PACK_VERSION = "0.8.0"
+PACK_VERSION = "0.9.0"
 MODULE_VERSION = "1.0.0"
 PACK_STATUS = {"unverified": 0, "verified": 103, "house-rule": 64}
 

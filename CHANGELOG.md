@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0 - unreleased
+
+Visuals, publishable packs and pilot ergonomics. Milestone 1: engine fixes from the Meridian end-to-end pilot.
+
+- **`aea_model.py init`** scaffolds an architecture repository: one empty, check-clean `model/<layer>.yaml` per rule-pack layer (each naming the phases that write it), plus `views/` and `docs/`. `--layers` narrows it; it never overwrites a file.
+- **Stale rule pack name.** A `--rule-pack` still named `togaf-archimate-rules.yaml` (the name before v0.2.0) that is missing or fails to load is replaced by `aea-rules.yaml` beside it, or beside the script, with a `notice` in the output naming the config to fix. Any other pack that fails to load still refuses.
+- **Phase A value-stream labels.** Rule pack 0.9.0: Phase A's `source_pattern`, `source_hint` and G10 accept `Architecture Vision, <section>, VS<n>[.<n>]`, so Value Streams Phase B models from stages the vision states keep `check --phase a` green. `trace` reads an optional `Value streams` section (any heading starting `Value stream`) with `VS` labels; the vision template gains it (template 1.1.0).
+- **Prior-phase warnings.** `check --phase <p>` also runs the completeness checks of every phase before `p` in rule-pack order and lists the warnings they still raise (an `owner-pending` from Phase B in a Phase E/F check, say) as `prior_phase_findings`, tagged with their phase and counted as `prior_phase_warnings`. They do not change the result; the Markdown report lists them under "Open warnings from earlier phases".
+- **Roadmap placement.** A Work Package goes under the Plateau it completes towards: the latest Plateau its Deliverables realize, or by which everything they realize has arrived. An element arrives in the first Plateau holding it other than the baseline (the first Plateau, when a later one exists and it holds no `new` element); an eliminated one in the Plateau after the last one holding it. Enhanced elements in the baseline no longer put Work Packages "Towards Baseline" (seen in `examples/messy-memo`, now fixed).
+- **Attributes kept downstream.** Relationships may carry `attributes` too (key, contract, latency budget on a `flow`); `attributes` on either must be a mapping. The export writes them as `<properties>` with one property definition per key (`pd-attr-<key>`; named `attributes.<key>` where a key matches a built-in property). `render` writes `attributes.md` (every element and relationship attribute), shows `baseline_maturity` → `target_maturity` and other attributes in the capability map, adds a stage-attributes column to value streams that have them, and rule-pack catalog views take `{heading, attribute: <key>}` and `field: attributes` columns.
+- Examples re-rendered and re-exported: both gain `attributes.md` and Objective `measures` properties; `messy-memo`'s roadmap places its Work Packages on their transition Plateaus.
+
 ## 0.6.0 - unreleased
 
 Phases G (implementation governance) and H (architecture change management).

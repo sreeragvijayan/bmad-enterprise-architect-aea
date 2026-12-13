@@ -372,7 +372,8 @@ class PhaseEFTest(unittest.TestCase):
         kinds = {e.get(xsi) for e in root.findall("a:elements/a:element", ns)}
         self.assertTrue({"WorkPackage", "Deliverable", "ImplementationEvent", "Plateau", "Gap"} <= kinds)
         self.assertIn("Triggering", {r.get(xsi) for r in root.findall("a:relationships/a:relationship", ns)})
-        self.assertEqual(len(root.findall("a:propertyDefinitions/a:propertyDefinition", ns)), 5)  # unchanged since v0.1
+        names = [d.find("a:name", ns).text for d in root.findall("a:propertyDefinitions/a:propertyDefinition", ns)]
+        self.assertEqual(names, ["togaf_entity", "source", "gap", "gap_note", "basis", "measures"])  # v0.1's five, then one per attribute key
         first = out.read_bytes()
         self.run_cli("export", "--format", "archimate-xml", "--repository", str(self.repo), "--rule-pack", self.pack, "--out", str(out))
         self.assertEqual(out.read_bytes(), first)
