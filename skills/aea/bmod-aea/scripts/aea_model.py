@@ -13,7 +13,11 @@ of The Open Group; this project is not affiliated with it.
 
 Commands, each printing one JSON object on stdout:
   init      scaffolds <repository>/model/ with one empty, check-clean layer file per rule pack layer
-            (--layers narrows them), plus views/ and docs/; never overwrites a file that exists
+            (--layers narrows them), plus views/ and docs/; never overwrites a file that exists.
+            --with-routing-rule [auto|claude|agents|both] also appends the Architecture-First Routing Rule
+            block to the workspace's CLAUDE.md and AGENTS.md (--workspace, default the repository's parent):
+            invoke Vijay (aea-agent-chief-architect) first when <repository>/manifest.yaml exists or a
+            multi-system initiative begins; a file already holding the block is left as it is
   check     schema, relationship and (with --phase, any phase the rule pack defines) completeness
             checks; --report writes Markdown. With --phase, the warnings the earlier phases' checks
             still raise (an owner pending, say) are rolled up as `prior_phase_findings`, apart from
@@ -50,7 +54,20 @@ Commands, each printing one JSON object on stdout:
   handoff   --work-package <id>, --all or --list: a scoped context package for one Work Package, holding only
             the model elements, relationships, requirements, constraints, principles, open questions,
             dispensations and diagrams tied to it, as Handoff-<id>.md (for language models and review) and
-            Handoff-<id>.docx (and .pdf as for publish) in <repository>/handoff/<id>/ or --out
+            Handoff-<id>.docx (and .pdf as for publish) in <repository>/handoff/<id>/ or --out. --target sa adds the
+            Phase G must-pass conformance checklist (principles, constraints in scope, trust-zone boundaries crossed,
+            non-functional attributes, dispensation expiries); --target ba or pm writes the EA Guardrails & Capability
+            Context Pack, ea-guardrails.md, for Mary or John instead (drivers and outcomes, capability boundaries and
+            gaps, value streams, principles, active constraints and dispensations, open decisions), to --out as a .md
+            file or folder, default <repository>/handoff/
+  ingest    --source <file.json|file.csv> [--dry-run]: discovery findings (elements, relationships, open questions)
+            merged into model/*.yaml with ids normalized or derived, duplicates by id or by type and name updated
+            rather than added, and relationship ends resolved by id or name; the merged model must pass `check` or
+            nothing is written. --dry-run prints the plan, a YAML diff and the check, and writes nothing
+  ingest-decision  --source <file.json|file.yaml> [--dry-run]: a return receipt from Winston (sa), Sofia (po) or the
+            review board (arb): ADRs and building block selections, waivers with expiries, work package status
+            (planned -> in_progress -> completed) and closed open questions, written as Phase G governance records;
+            strict validation, then the post-merge check and gate-check summary
   trace     --vision: which labelled items of a Phase A Architecture Vision the model holds, and
             which model sources or open decisions do not line up with it. v0.1 limit: open decisions
             match open questions by the label they mention (or `model`) and by count, not by question
@@ -3774,6 +3791,8 @@ def run_publish(args) -> int:
 
 
 def run_handoff(args) -> int:
+    if getattr(args, "target", None) in ("ba", "pm"):
+        return run_guardrails(args)
     pack, model, publisher, findings, refusal = load_for_publishing(args)
     if refusal:
         print(json.dumps(refusal, indent=2))
@@ -3794,7 +3813,8 @@ def run_handoff(args) -> int:
     out = Path(args.out) if args.out else initiative_folder(Path(args.repository) / "handoff", model)
     try:
         result = publisher.handoff(model, pack, diagram_core(), load_diagrams_module(), out, wanted, model_label(args, model),
-                                   rasterizer=args.rasterizer, pdf=args.pdf, docx=not args.markdown_only, initiative=model.initiative)
+                                   rasterizer=args.rasterizer, pdf=args.pdf, docx=not args.markdown_only, initiative=model.initiative,
+                                   target=getattr(args, "target", None))
     except publisher.PublishError as exc:
         raise InputError(str(exc)) from exc
     except OSError as exc:
@@ -4291,6 +4311,9 @@ def run_init(args) -> int:
         raise InputError(f"cannot scaffold {repository}: {exc}") from exc
     result = {"ok": True, "repository": str(repository), "rule_pack": str(pack.path), "created": created, "kept": kept,
               "folders": [str(repository / f) for f in ("model", "views", "docs")]}
+    if args.with_routing_rule:
+        workspace = Path(args.workspace) if args.workspace else repository.resolve().parent
+        result["routing_rule"] = install_routing_rule(workspace, repository, args.with_routing_rule)
     if pack.notice:
         result["notice"] = pack.notice
     print(json.dumps(result, indent=2))
@@ -4372,6 +4395,928 @@ def state_changes(before: dict, after: dict) -> dict:
     return result
 
 
+# ---------------------------------------------------------------- role-targeted handoffs (v1.5)
+
+HANDOFF_TARGETS = ("ba", "pm", "sa")
+GUARDRAILS_FILE = "ea-guardrails.md"
+TARGET_AGENTS = {"ba": ("Mary, the Business Analyst", "bmad-agent-analyst"), "pm": ("John, the Product Manager", "bmad-agent-pm"),
+                 "sa": ("Winston, the Solution Architect", "bmad-agent-architect")}
+DRIVER_TYPES = ("Driver", "Assessment")
+OUTCOME_TYPES = ("Goal", "Objective", "Outcome")
+
+
+def governance_kind(element: dict) -> str | None:
+    """`dispensation` for a Phase G or H dispensation or waiver, `record` for any other governance record, else None."""
+    found = governance_section(element)
+    if not found:
+        return None
+    return "dispensation" if found[1].startswith(("dispensation", "waiver")) else "record"
+
+
+def ordered_by_name(model: Model, ids) -> list[str]:
+    return sorted(ids, key=lambda e: (name(model, e).casefold(), e))
+
+
+def ids_of_types(model: Model, types: tuple) -> list[str]:
+    return ordered_by_name(model, [e for e, el in model.elements.items() if el.get("type") in types])
+
+
+def guardrails(model: Model, pack: RulePack, today=None) -> dict:
+    """What the business analyst and product manager must plan inside: the drivers and outcomes, the target capability
+    boundaries and gaps, the value streams, the enterprise principles, the constraints and dispensations still in force and
+    the open decisions. Reads the model as it is; nothing in it is required."""
+    import datetime as dt
+    today = today or dt.date.today()
+    owned = owners(model, pack)
+    parents = capability_parents(model, pack)
+    stage_parent = value_stream_parents(model, pack)
+    capabilities = []
+    for e in ids_of_types(model, ("Business Capability",)):
+        el, values = model.elements[e], attributes_of(model.elements[e])
+        capabilities.append({"id": e, "name": name(model, e), "gap": el.get("gap"), "gap_note": el.get("gap_note") or "", "parent": parents.get(e),
+                             "owners": owned.get(e, []), "baseline_maturity": values.get("baseline_maturity"), "target_maturity": values.get("target_maturity")})
+    streams = []
+    for e in ids_of_types(model, ("Value Stream",)):
+        if e in stage_parent:
+            continue
+        stages = sorted((s for s, p in stage_parent.items() if p == e), key=lambda s: (model.elements[s].get("order") or 0, name(model, s)))
+        streams.append({"id": e, "name": name(model, e), "gap": model.elements[e].get("gap"), "stages": stages})
+    constraints, dispensations = [], []
+    for e in ids_of_types(model, ("Constraint", "Requirement")):
+        kind = governance_kind(model.elements[e])
+        if kind == "dispensation":
+            if record_active(model.elements[e], today):
+                expires = record_expiry(model.elements[e])
+                dispensations.append({"id": e, "name": name(model, e), "expires": expires.isoformat() if expires else None})
+        elif kind is None and model.elements[e]["type"] == "Constraint":
+            constraints.append(e)
+    case = enterprise_case(model) or {}
+    return {
+        "drivers": ids_of_types(model, DRIVER_TYPES), "outcomes": ids_of_types(model, OUTCOME_TYPES),
+        "strategic_intent": case.get("strategic_intent"), "case_outcomes": [str(o) for o in as_list(case.get("outcomes") or [])],
+        "capabilities": capabilities, "gaps": ids_of_types(model, ("Gap",)), "value_streams": streams,
+        "principles": ids_of_types(model, ("Principle",)), "constraints": constraints, "dispensations": dispensations,
+        "open_questions": model.open_questions,
+    }
+
+
+def guardrails_markdown(model: Model, g: dict, target: str, label: str, initiative: dict | None = None) -> str:
+    who, skill = TARGET_AGENTS[target]
+    el = model.elements
+    ref = lambda e: f"{cell_text(name(model, e))} `{e}`"
+    lines = ["# EA Guardrails & Capability Context Pack", "",
+             f"_Generated by `aea_model.py handoff --target {target}` from `model/*.yaml`. Edit the YAML, not this file._", "",
+             f"- Model: {label}", f"- For: {who} (`{skill}`)"]
+    if initiative:
+        lines.append(f"- Initiative scope: {initiative_label(initiative)}")
+    lines += ["", "## How to use this pack", ""]
+    if target == "ba":
+        lines += ["- Frame the product brief and discovery inside the capability boundaries below: name the capability each finding concerns, by id.",
+                  "- Treat the principles and active constraints as given; record a finding that challenges one as an open question for Vijay.",
+                  "- Return discovery findings (new capabilities, actors, processes, applications) as JSON or CSV for `aea_model.py ingest`, never by editing the model."]
+    else:
+        lines += ["- Trace every PRD goal and epic to a driver, goal or outcome below, and every functional area to a capability, by id.",
+                  "- Carry the principles and active constraints into the PRD as non-functional requirements; a dispensation is temporary and has an expiry.",
+                  "- Scope changes that add or drop a capability, or cross a value stream boundary, go back to Vijay as findings for `aea_model.py ingest`."]
+    lines += ["", "## Strategic drivers and outcomes", ""]
+    if g["strategic_intent"]:
+        lines += [f"**Strategic intent:** {g['strategic_intent']}", ""]
+    rows = [(e, "") for e in g["drivers"] + g["outcomes"]]
+    if rows:
+        lines += ["| Kind | Driver or outcome | Measures |", "|---|---|---|"]
+        lines += [f"| {el[e]['type']} | {ref(e)} | {cell_text(attribute_value(attributes_of(el[e]).get('measures', '')))} |" for e, _ in rows]
+    lines += [f"- Business case outcome: {cell_text(o)}" for o in g["case_outcomes"]]
+    if not rows and not g["case_outcomes"]:
+        lines.append("The model records no driver, goal or outcome yet.")
+    lines += ["", "## Target capability boundaries and gaps", ""]
+    if g["capabilities"]:
+        lines += ["| Capability | Within | Change | Maturity | Owner | Note |", "|---|---|---|---|---|---|"]
+        for c in g["capabilities"]:
+            maturity = " → ".join(str(v) for v in (c["baseline_maturity"], c["target_maturity"]) if v is not None)
+            lines.append(f"| {ref(c['id'])} | {ref(c['parent']) if c['parent'] else ''} | {c['gap'] or 'not assessed'} | {maturity} | "
+                         f"{', '.join(name(model, o) for o in c['owners'])} | {cell_text(c['gap_note'])} |")
+    else:
+        lines.append("The model records no business capability yet.")
+    if g["gaps"]:
+        lines += ["", "Gaps the roadmap closes:", ""] + [f"- {ref(e)}: {cell_text(el[e].get('description') or '')}".rstrip(": ") for e in g["gaps"]]
+    lines += ["", "## Value streams", ""]
+    lines += [f"- {ref(v['id'])}" + (f": {' → '.join(cell_text(name(model, s)) for s in v['stages'])}" if v["stages"] else "") + (f" ({v['gap']})" if v["gap"] else "")
+              for v in g["value_streams"]] or ["The model records no value stream yet."]
+    lines += ["", "## Enterprise principles", ""]
+    lines += [f"- {ref(e)}" + (f": {cell_text(el[e]['description'])}" if el[e].get("description") else "") for e in g["principles"]] or ["The model records no architecture principle yet."]
+    lines += ["", "## Active constraints", ""]
+    lines += [f"- {ref(e)}" + (f": {cell_text(el[e]['description'])}" if el[e].get("description") else "") for e in g["constraints"]] or ["No constraint is recorded."]
+    if g["dispensations"]:
+        lines += ["", "Active dispensations (temporary, plan without relying on them past expiry):", ""]
+        lines += [f"- {ref(d['id'])}, " + (f"expires {d['expires']}" if d["expires"] else "no expiry stated") for d in g["dispensations"]]
+    lines += ["", "## Open decisions", ""]
+    lines += [f"- `{q['about']}`: {cell_text(q['question'])}" + (f" (owner: {cell_text(q['owner'])})" if q.get("owner") else " (no owner yet)") for q in g["open_questions"]] or ["None."]
+    lines += ["", "## Boundary", "",
+              "The capability map, value streams, principles and constraints stay with the enterprise model and Vijay, the Chief Enterprise Architect "
+              "(`aea-agent-chief-architect`). Product scope inside them is yours. Anything that adds, splits or drops a capability, changes a value stream, "
+              "or cannot meet a principle or constraint goes back to Vijay: as findings for `aea_model.py ingest`, or as a dispensation request for "
+              "`aea_model.py ingest-decision`.", "", "## Guardrail manifest", "", "```yaml", f"target: {target}"]
+    if initiative:
+        lines.append(f"initiative: {initiative['id']}")
+    manifest = {"drivers": g["drivers"], "outcomes": g["outcomes"], "capabilities": [c["id"] for c in g["capabilities"]], "gaps": g["gaps"],
+                "value_streams": [v["id"] for v in g["value_streams"]], "principles": g["principles"], "constraints": g["constraints"],
+                "dispensations": [d["id"] for d in g["dispensations"]]}
+    lines += [f"{k}: [{', '.join(v)}]" for k, v in manifest.items()] + [f"open_questions: {len(g['open_questions'])}", "```"]
+    return "\n".join(lines) + "\n"
+
+
+def guardrails_path(args, model: Model) -> Path:
+    """--out as a .md file, or a folder for ea-guardrails.md; default <repository>/handoff/ (initiatives/<id>/ under it)."""
+    if args.out:
+        out = Path(args.out)
+        return out if out.suffix.lower() == ".md" else out / GUARDRAILS_FILE
+    return initiative_folder(Path(args.repository) / "handoff", model) / GUARDRAILS_FILE
+
+
+def run_guardrails(args) -> int:
+    if args.work_package or args.all or args.list:
+        raise InputError(f"--target {args.target} writes the enterprise guardrails pack ({GUARDRAILS_FILE}) and takes no --work-package, --all or --list; "
+                         "use --target sa for a work package")
+    pack, model, findings = scoped_load(args, require_clean=True)
+    errors = [f for f in findings if f["severity"] == "error"]
+    if errors:
+        print(json.dumps({"ok": False, "reason": "the model has schema errors; fix them before handing off", "findings": errors}, indent=2))
+        return 1
+    g = guardrails(model, pack)
+    path = guardrails_path(args, model)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(guardrails_markdown(model, g, args.target, model_label(args, model), model.initiative), encoding="utf-8", newline="\n")
+    except OSError as exc:
+        raise InputError(f"cannot write {path}: {exc}") from exc
+    who, skill = TARGET_AGENTS[args.target]
+    result = {"ok": True, "target": args.target, "for": {"agent": who, "skill": skill}, "written": [str(path)],
+              "counts": {"drivers": len(g["drivers"]), "outcomes": len(g["outcomes"]), "capabilities": len(g["capabilities"]), "gaps": len(g["gaps"]),
+                         "value_streams": len(g["value_streams"]), "principles": len(g["principles"]), "constraints": len(g["constraints"]),
+                         "dispensations": len(g["dispensations"]), "open_questions": len(g["open_questions"])}}
+    if model.initiative:
+        result["initiative"] = model.initiative
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+# ---------------------------------------------------------------- inbound intake: ingest and ingest-decision (v1.5)
+
+
+class IntakeError(InputError):
+    """An intake source that fails validation; every problem is listed, and nothing is written (exit 2)."""
+
+    def __init__(self, source: str, problems: list[str]):
+        super().__init__(f"{source}: {len(problems)} problem{'s' if len(problems) != 1 else ''} in the intake source; nothing was written")
+        self.problems = problems
+
+
+INTAKE_TOP_KEYS = {"source", "description", "elements", "relationships", "open_questions"}
+INTAKE_ELEMENT_KEYS = {"id", "type", "name", "description", "source", "gap", "gap_note", "attributes", "initiative", "initiatives", "order"}
+INTAKE_RELATIONSHIP_KEYS = {"source", "from", "type", "relationship", "target", "to", "label", "basis", "access", "attributes", "initiative", "initiatives"}
+INTAKE_QUESTION_KEYS = {"about", "question", "owner", "initiative", "initiatives"}
+INTAKE_CSV_COLUMNS = {"record", "id", "type", "name", "description", "source", "gap", "gap_note", "initiative", "order",
+                      "from", "relationship", "to", "label", "basis", "access", "about", "question", "owner"}
+INTAKE_RECORDS = ("element", "relationship", "open_question")
+INTAKE_HISTORY = "history"
+TYPE_PREFIXES = {
+    "Business Capability": "cap", "Value Stream": "vs", "Course of Action": "coa", "Stakeholder": "stk", "Driver": "drv", "Goal": "goal",
+    "Objective": "obj", "Principle": "pr", "Requirement": "req", "Constraint": "con", "Assessment": "asm", "Organization Unit": "ou",
+    "Actor": "actor", "Role": "role", "Business Service": "bsvc", "Function": "fn", "Process": "proc", "Event": "evt", "Product": "prod",
+    "Contract": "ctr", "Business Information": "binfo", "Location": "loc", "Data Entity": "data", "Logical Application Component": "app",
+    "Physical Application Component": "app", "Information System Service": "asvc", "Technology Service": "tsvc",
+    "Logical Technology Component": "tech", "Physical Technology Component": "node", "Application Interface": "aif",
+    "Technology Interface": "tif", "Device": "dev", "Artifact": "art", "Work Package": "wp", "Deliverable": "dlv", "Plateau": "pl",
+    "Gap": "gap", "Implementation Event": "iev", "Outcome": "out",
+}
+
+
+def slug(text) -> str:
+    return re.sub(r"-{2,}", "-", re.sub(r"[^a-z0-9]+", "-", str(text).strip().lower())).strip("-")
+
+
+def derived_id(type_: str, label: str) -> str:
+    prefix = TYPE_PREFIXES.get(type_) or slug(type_) or "el"
+    body = slug(label)
+    if len(body) > 48:
+        body = body[:48].rsplit("-", 1)[0] or body[:48]
+    return f"{prefix}-{body}" if body else prefix
+
+
+def read_intake(path: Path, allowed: tuple) -> object:
+    """A JSON, YAML or (for `ingest`) CSV intake source."""
+    suffix = path.suffix.lower()
+    if suffix not in allowed:
+        raise InputError(f"--source {path}: use a {' or '.join(allowed)} file")
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError as exc:
+        raise InputError(f"not found: {path}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InputError(f"cannot read {path}: {exc}") from exc
+    try:
+        if suffix == ".json":
+            return json.loads(text)
+        if suffix in (".yaml", ".yml"):
+            return yaml.safe_load(text)
+    except (json.JSONDecodeError, yaml.YAMLError) as exc:
+        raise InputError(f"invalid {suffix[1:].upper()} in {path}: {exc}") from exc
+    return csv_intake(text, path)
+
+
+def csv_cell(value: str):
+    value = value.strip()
+    if value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    return int(value) if re.fullmatch(r"-?\d+", value) else value
+
+
+def csv_intake(text: str, path: Path) -> dict:
+    """One record a row: `record` (element, relationship or open_question; inferred from the filled columns when left out),
+    the element columns (id, type, name, description, source, gap, gap_note, initiative, order, and attr.<key> for attributes),
+    the relationship columns (from, relationship, to, label, basis, access) or the open question columns (about, question, owner)."""
+    import csv
+    import io
+    reader = csv.DictReader(io.StringIO(text))
+    headers = [h.strip().lower() for h in (reader.fieldnames or [])]
+    unknown = [h for h in headers if h not in INTAKE_CSV_COLUMNS and not h.startswith(("attr.", "attributes."))]
+    if unknown:
+        raise IntakeError(str(path), [f"column {h!r} is not an intake column; use {', '.join(sorted(INTAKE_CSV_COLUMNS))} or attr.<key>" for h in unknown])
+    data = {"elements": [], "relationships": [], "open_questions": []}
+    problems = []
+    for n, raw in enumerate(reader, start=2):
+        row = {k.strip().lower(): (v or "").strip() for k, v in raw.items() if k is not None}
+        row = {k: v for k, v in row.items() if v != ""}
+        if not row:
+            continue
+        record = row.pop("record", None) or ("relationship" if "from" in row or "to" in row else "open_question" if "question" in row else "element")
+        if record not in INTAKE_RECORDS:
+            problems.append(f"row {n}: `record` is {record!r}; use one of {', '.join(INTAKE_RECORDS)}")
+            continue
+        attrs = {k.split(".", 1)[1]: csv_cell(row.pop(k)) for k in list(row) if k.startswith(("attr.", "attributes."))}
+        if record == "element":
+            entry = {k: (csv_cell(v) if k == "order" else v) for k, v in row.items()}
+            if attrs:
+                entry["attributes"] = attrs
+            entry["_row"] = n
+            data["elements"].append(entry)
+        elif record == "relationship":
+            entry = {"source" if k == "from" else "target" if k == "to" else "type" if k == "relationship" else k: v for k, v in row.items()}
+            if attrs:
+                entry["attributes"] = attrs
+            entry["_row"] = n
+            data["relationships"].append(entry)
+        else:
+            data["open_questions"].append({**row, "_row": n})
+    if problems:
+        raise IntakeError(str(path), problems)
+    return data
+
+
+def model_index(files: dict) -> tuple[dict, dict]:
+    """Element id -> (layer, the element's dict in `files`), and (type, name folded) -> id, from raw layer files."""
+    by_id, by_name = {}, {}
+    for layer, data in files.items():
+        for item in (data.get("elements") or []) if isinstance(data, dict) else []:
+            if isinstance(item, dict) and isinstance(item.get("id"), str):
+                by_id.setdefault(item["id"], (layer, item))
+                if isinstance(item.get("name"), str):
+                    by_name.setdefault((item.get("type"), item["name"].strip().casefold()), item["id"])
+    return by_id, by_name
+
+
+def layer_data(files: dict, layer: str) -> dict:
+    if layer not in files or not isinstance(files[layer], dict):
+        files[layer] = {"layer": layer, "elements": [], "relationships": [], "open_questions": []}
+    for section in ("elements", "relationships", "open_questions"):
+        if not isinstance(files[layer].get(section), list):
+            files[layer][section] = []
+    return files[layer]
+
+
+def relationship_signature(rel: dict) -> tuple:
+    return (rel.get("source"), rel.get("type"), rel.get("target"), rel.get("label") or None)
+
+
+def existing_relationships(files: dict) -> set:
+    return {relationship_signature(r) for data in files.values() if isinstance(data, dict) for r in (data.get("relationships") or []) if isinstance(r, dict)}
+
+
+def where(entry: dict, section: str, i: int) -> str:
+    return f"{section}[{i}]" + (f" (row {entry['_row']})" if "_row" in entry else "")
+
+
+def merge_fields(target: dict, entry: dict, fields: tuple) -> dict:
+    """Sets each field `entry` carries on `target` (attributes key by key); returns {field: {from, to}} for what changed."""
+    changes = {}
+    for key in fields:
+        if key not in entry or entry[key] in (None, ""):
+            continue
+        if key == "attributes":
+            if not isinstance(target.get("attributes"), dict):
+                target["attributes"] = {}
+            attrs = target["attributes"]
+            for k, v in entry["attributes"].items():
+                if attrs.get(k) != v:
+                    changes[f"attributes.{k}"] = {"from": attrs.get(k), "to": v}
+                    attrs[k] = v
+            if not attrs:
+                target.pop("attributes", None)
+        elif target.get(key) != entry[key]:
+            changes[key] = {"from": target.get(key), "to": entry[key]}
+            target[key] = entry[key]
+    return changes
+
+
+class Resolver:
+    """Element references in an intake source: an id in the model or the source, the id it normalizes to, or a unique name."""
+
+    def __init__(self, by_id: dict, aliases: dict, names: dict):
+        self.by_id, self.aliases, self.names = by_id, aliases, names
+
+    def __call__(self, ref) -> str | None:
+        if not isinstance(ref, str) or not ref.strip():
+            return None
+        if ref in self.by_id:
+            return ref
+        for key in (ref, slug(ref)):
+            if key in self.aliases:
+                return self.aliases[key]
+        if slug(ref) in self.by_id:
+            return slug(ref)
+        found = self.names.get(ref.strip().casefold())
+        return found if isinstance(found, str) else None
+
+
+def plan_ingest(model: Model, pack: RulePack, data, label: str) -> dict:
+    """The additions and updates a discovery source makes to the raw layer files (copied, never changed in place)."""
+    import copy
+    problems: list[str] = []
+    if isinstance(data, list):
+        data = {"elements": data}
+    if not isinstance(data, dict):
+        raise IntakeError(label, ["the source must be a mapping with `elements`, `relationships` and `open_questions`, or a list of elements"])
+    problems += [f"top-level key {k!r} is not an intake key; use {', '.join(sorted(INTAKE_TOP_KEYS))}" for k in data if k not in INTAKE_TOP_KEYS]
+    sections = {}
+    for section in ("elements", "relationships", "open_questions"):
+        items = data.get(section) or []
+        if not isinstance(items, list):
+            problems.append(f"`{section}` must be a list")
+            items = []
+        sections[section] = items
+    default_source = data.get("source") if isinstance(data.get("source"), str) and data["source"].strip() else f"Discovery intake, {label}"
+    files = copy.deepcopy(model.files)
+    by_id, by_name = model_index(files)
+    plan = {"files": files, "changed": set(), "added": [], "updated": [], "unchanged": [], "normalized": [], "duplicates": [],
+            "relationships_added": [], "relationships_skipped": [], "open_questions_added": [], "open_questions_skipped": []}
+    aliases, names, seen = {}, defaultdict(set), {}
+    for eid, (_, item) in by_id.items():
+        if isinstance(item.get("name"), str):
+            names[item["name"].strip().casefold()].add(eid)
+    for i, entry in enumerate(sections["elements"]):
+        at = where(entry, "elements", i) if isinstance(entry, dict) else f"elements[{i}]"
+        if not isinstance(entry, dict):
+            problems.append(f"{at}: must be a mapping")
+            continue
+        entry = {k: v for k, v in entry.items() if k != "_row"}
+        bad = [k for k in entry if k not in INTAKE_ELEMENT_KEYS]
+        bad_problems = [f"{at}: key {k!r} is not an element key; use {', '.join(sorted(INTAKE_ELEMENT_KEYS))}" for k in bad]
+        type_, label_ = entry.get("type"), entry.get("name")
+        if not isinstance(type_, str) or not type_.strip():
+            bad_problems.append(f"{at}: `type` is required (a TOGAF® entity name; `aea_model.py rules --entities` lists them)")
+        elif type_ in pack.unmapped:
+            bad_problems.append(f"{at}: {type_} has no ArchiMate® element type; model it as {pack.unmapped[type_]['model_as']}")
+        elif type_ not in pack.elements:
+            bad_problems.append(f"{at}: {type_!r} is not a TOGAF® entity type in the rule pack (`aea_model.py rules --entities` lists them)")
+        if not isinstance(label_, str) or not label_.strip():
+            bad_problems.append(f"{at}: `name` is required")
+        bad_problems += [f"{at}: {p}" for p in bad_fields(entry, strings=("id", "description", "source", "gap", "gap_note"), integers=("order",)) + attribute_problems(entry) + initiative_problems(entry)]
+        if entry.get("gap") is not None and entry["gap"] not in GAP_STATUSES:
+            bad_problems.append(f"{at}: `gap` is {entry['gap']!r}; use one of {', '.join(GAP_STATUSES)}")
+        if bad_problems:
+            problems += bad_problems
+            continue
+        raw_id = entry.get("id")
+        eid = slug(raw_id) if raw_id else derived_id(type_, label_)
+        if not eid:
+            problems.append(f"{at}: id {raw_id!r} has no letters or digits to make a kebab-case id from")
+            continue
+        if raw_id and eid != raw_id:
+            plan["normalized"].append({"from": raw_id, "to": eid})
+        if eid in seen:
+            plan["duplicates"].append({"id": eid, "existing": seen[eid], "reason": "listed more than once in the source; the first entry is kept"})
+            continue
+        existing = None
+        if eid in by_id:
+            if by_id[eid][1].get("type") != type_:
+                if raw_id:
+                    problems.append(f"{at}: id {eid!r} is already a {by_id[eid][1].get('type')} in model/{by_id[eid][0]}.yaml; give this {type_} another id")
+                    continue
+                n = 2
+                while f"{eid}-{n}" in by_id:
+                    n += 1
+                eid = f"{eid}-{n}"
+            else:
+                existing = eid
+        if existing is None:
+            match = by_name.get((type_, label_.strip().casefold()))
+            if match:
+                plan["duplicates"].append({"id": eid, "existing": match, "reason": f"a {type_} named {label_.strip()!r} is already in the model"})
+                existing = match
+        if raw_id:
+            aliases[raw_id] = existing or eid
+        aliases[eid] = existing or eid
+        seen[eid] = existing or eid
+        if existing:
+            layer, item = by_id[existing]
+            changes = merge_fields(item, entry, ("name", "description", "source", "gap", "gap_note", "order", "initiative", "initiatives", "attributes"))
+            if changes:
+                plan["updated"].append({"id": existing, "type": type_, "layer": layer, "changes": changes})
+                plan["changed"].add(layer)
+            else:
+                plan["unchanged"].append(existing)
+            continue
+        layer = pack.elements[type_]["layer"]
+        item = {"id": eid, "type": type_, "name": label_.strip()}
+        for key in ("description", "order", "gap", "gap_note", "initiative", "initiatives", "attributes"):
+            if entry.get(key) not in (None, "", {}, []):
+                item[key] = entry[key]
+        item["source"] = entry.get("source") or default_source
+        layer_data(files, layer)["elements"].append(item)
+        by_id[eid] = (layer, item)
+        names[item["name"].casefold()].add(eid)
+        plan["added"].append({"id": eid, "type": type_, "name": item["name"], "layer": layer})
+        plan["changed"].add(layer)
+    resolve = Resolver(by_id, aliases, {n: next(iter(ids)) for n, ids in names.items() if len(ids) == 1})
+    known = existing_relationships(files)
+    for i, entry in enumerate(sections["relationships"]):
+        at = where(entry, "relationships", i) if isinstance(entry, dict) else f"relationships[{i}]"
+        if not isinstance(entry, dict):
+            problems.append(f"{at}: must be a mapping")
+            continue
+        entry = {k: v for k, v in entry.items() if k != "_row"}
+        bad = [f"{at}: key {k!r} is not a relationship key; use {', '.join(sorted(INTAKE_RELATIONSHIP_KEYS))}" for k in entry if k not in INTAKE_RELATIONSHIP_KEYS]
+        s_ref, t_ref = entry.get("source", entry.get("from")), entry.get("target", entry.get("to"))
+        typ = entry.get("type", entry.get("relationship"))
+        if typ not in RELATIONSHIP_TYPES:
+            bad.append(f"{at}: relationship type {typ!r} is not one of {', '.join(sorted(RELATIONSHIP_TYPES))}")
+        s, t = resolve(s_ref), resolve(t_ref)
+        for end, ref, found in (("source", s_ref, s), ("target", t_ref, t)):
+            if found is None:
+                bad.append(f"{at}: {end} {ref!r} is not an element id or unique name in the model or the source")
+        rel = {"source": s, "type": typ, "target": t, **{k: entry[k] for k in ("label", "basis", "access", "attributes", "initiative", "initiatives") if entry.get(k) not in (None, "", {}, [])}}
+        bad += [f"{at}: {p}" for p in bad_fields(rel, strings=("label", "basis", "access")) + attribute_problems(rel) + initiative_problems(rel)]
+        if rel.get("basis") is not None and rel["basis"] not in RELATIONSHIP_BASES:
+            bad.append(f"{at}: `basis` is {rel['basis']!r}; use one of {', '.join(RELATIONSHIP_BASES)}")
+        if bad:
+            problems += bad
+            continue
+        text = f"{s} -[{typ}{':' + rel['label'] if rel.get('label') else ''}]-> {t}"
+        if relationship_signature(rel) in known:
+            plan["relationships_skipped"].append({"relationship": text, "reason": "already in the model or listed twice"})
+            continue
+        known.add(relationship_signature(rel))
+        layer = by_id[s][0]
+        layer_data(files, layer)["relationships"].append(rel)
+        plan["relationships_added"].append({"relationship": text, "layer": layer})
+        plan["changed"].add(layer)
+    asked = {(q.get("about", "model"), str(q.get("question", "")).strip().casefold()) for data in files.values() if isinstance(data, dict)
+             for q in (data.get("open_questions") or []) if isinstance(q, dict)}
+    for i, entry in enumerate(sections["open_questions"]):
+        at = where(entry, "open_questions", i) if isinstance(entry, dict) else f"open_questions[{i}]"
+        if not isinstance(entry, dict):
+            problems.append(f"{at}: must be a mapping")
+            continue
+        entry = {k: v for k, v in entry.items() if k != "_row"}
+        bad = [f"{at}: key {k!r} is not an open question key; use {', '.join(sorted(INTAKE_QUESTION_KEYS))}" for k in entry if k not in INTAKE_QUESTION_KEYS]
+        bad += [f"{at}: {p}" for p in bad_fields(entry, strings=("about", "question", "owner"), required=("question",)) + initiative_problems(entry)]
+        about = entry.get("about", "model")
+        target = "model" if about == "model" else resolve(about)
+        if target is None:
+            bad.append(f"{at}: about {about!r} is not an element id or unique name in the model or the source")
+        if bad:
+            problems += bad
+            continue
+        key = (target, entry["question"].strip().casefold())
+        if key in asked:
+            plan["open_questions_skipped"].append({"about": target, "question": entry["question"], "reason": "already open in the model"})
+            continue
+        asked.add(key)
+        layer = by_id[target][0] if target != "model" else ("motivation" if "motivation" in files else next(iter(files), "motivation"))
+        question = {"about": target, "question": entry["question"].strip(), **{k: entry[k] for k in ("owner", "initiative", "initiatives") if entry.get(k)}}
+        layer_data(files, layer)["open_questions"].append(question)
+        plan["open_questions_added"].append({k: question[k] for k in ("about", "question")} | ({"owner": question["owner"]} if question.get("owner") else {}))
+        plan["changed"].add(layer)
+    if problems:
+        raise IntakeError(label, problems)
+    return plan
+
+
+def require_clean_model(repository: Path, pack: RulePack, model: Model, findings: list, command: str):
+    if not (repository / "model").is_dir():
+        raise InputError(f"no model folder at {repository / 'model'}; run `aea_model.py init` first")
+    run_checks(model, pack, None, findings)
+    errors = [f for f in findings if f["severity"] == "error"]
+    if errors:
+        return {"ok": False, "reason": f"the model fails `check` before {command}; fix it first", "findings": errors}
+    return None
+
+
+def yaml_preview(before: dict, after: dict, layers) -> dict:
+    """A unified diff of each changed layer file, as `dump_yaml` writes it, for a dry run."""
+    import difflib
+    preview = {}
+    for layer in sorted(layers):
+        old = dump_yaml(before[layer]).splitlines(keepends=True) if layer in before else []
+        new = dump_yaml(after[layer]).splitlines(keepends=True)
+        preview[f"model/{layer}.yaml"] = "".join(difflib.unified_diff(old, new, f"a/model/{layer}.yaml", f"b/model/{layer}.yaml"))
+    return preview
+
+
+def archive_model(repository: Path, prefix: str, now) -> Path:
+    import shutil
+    base = repository / INTAKE_HISTORY / f"{prefix}-{now.strftime('%Y%m%dT%H%M%SZ')}"
+    folder, n = base, 2
+    while folder.exists() and any(folder.iterdir()):
+        folder, n = base.with_name(f"{base.name}-{n}"), n + 1
+    folder.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(repository / "model", folder / "model", dirs_exist_ok=True)
+    if (repository / MANIFEST_FILE).is_file():
+        shutil.copy2(repository / MANIFEST_FILE, folder / MANIFEST_FILE)
+    return folder
+
+
+def apply_intake(repository: Path, pack: RulePack, model: Model, plan: dict, dry_run: bool, prefix: str, result: dict, gates: bool = False) -> int:
+    """Checks the merged model against the rule pack; writes the changed layer files (after archiving model/) unless it fails or
+    this is a dry run. Fills in `result` and prints it."""
+    import datetime as dt
+    after: list = []
+    merged = model_from_files(repository, plan["files"], model.manifest, pack, after)
+    run_checks(merged, pack, None, after)
+    counts = {s: sum(1 for f in after if f["severity"] == s) for s in ("error", "warning", "info")}
+    result["changed_files"] = [f"model/{layer}.yaml" for layer in sorted(plan["changed"])]
+    result["check"] = {"ok": counts["error"] == 0, **counts}
+    if gates:
+        readiness = gate_readiness(merged, pack, base_findings=after)
+        result["gate_readiness"] = {"ok": readiness["ok"], "current_gate": readiness["current_gate"], **{g["gate"]: g["status"] for g in readiness["gates"]}}
+    if counts["error"]:
+        result["ok"] = False
+        result["reason"] = "the merged model would fail `check`; nothing was written"
+        result["findings"] = [f for f in after if f["severity"] == "error"]
+        print(json.dumps(result, indent=2, default=str))
+        return 1
+    if dry_run:
+        result["preview"] = yaml_preview(model.files, plan["files"], plan["changed"])
+    elif plan["changed"]:
+        now = dt.datetime.now(dt.timezone.utc)
+        try:
+            folder = archive_model(repository, prefix, now)
+            for layer in sorted(plan["changed"]):
+                (repository / "model" / f"{layer}.yaml").write_text(dump_yaml(plan["files"][layer]), encoding="utf-8", newline="\n")
+        except OSError as exc:
+            raise InputError(f"cannot write the {prefix.split('-', 1)[1]} into {repository / 'model'}: {exc}") from exc
+        result["snapshot"] = str(folder)
+        result["notice"] = "rewritten layer files are re-serialized: YAML comments in them are not kept (the originals are in the snapshot folder)"
+    else:
+        result["notice"] = "nothing to change: every entry is already in the model; nothing was written"
+    print(json.dumps(result, indent=2, default=str))
+    return 0
+
+
+def run_ingest(args) -> int:
+    repository, source = Path(args.repository), Path(args.source)
+    pack, model, findings = load(args.repository, args.rule_pack)
+    refusal = require_clean_model(repository, pack, model, findings, "ingest")
+    if refusal:
+        print(json.dumps(refusal, indent=2))
+        return 1
+    plan = plan_ingest(model, pack, read_intake(source, (".json", ".csv", ".yaml", ".yml")), source.name)
+    result = {"ok": True, "dry_run": bool(args.dry_run), "source": str(source),
+              "summary": {"elements_added": len(plan["added"]), "elements_updated": len(plan["updated"]), "elements_unchanged": len(plan["unchanged"]),
+                          "duplicates": len(plan["duplicates"]), "ids_normalized": len(plan["normalized"]), "relationships_added": len(plan["relationships_added"]),
+                          "relationships_skipped": len(plan["relationships_skipped"]), "open_questions_added": len(plan["open_questions_added"]),
+                          "open_questions_skipped": len(plan["open_questions_skipped"])},
+              **{k: plan[k] for k in ("added", "updated", "unchanged", "duplicates", "normalized", "relationships_added", "relationships_skipped",
+                                      "open_questions_added", "open_questions_skipped")}}
+    return apply_intake(repository, pack, model, plan, args.dry_run, "pre-ingest", result)
+
+
+DECISION_ORIGINS = {"sa": "Winston (Solution Architect)", "po": "Sofia (Product Owner)", "arb": "Architecture Review Board"}
+DECISION_TOP_KEYS = {"from", "by", "date", "work_package", "summary", "decisions", "waivers", "work_packages", "questions_closed"}
+DECISION_KEYS = {"kind", "id", "ref", "title", "status", "decision", "rationale", "product", "applies_to", "principles", "date"}
+WAIVER_KEYS = {"id", "ref", "title", "status", "expires", "principles", "applies_to", "rationale", "conditions", "date"}
+WP_STATUS_KEYS = {"id", "status", "note"}
+QUESTION_CLOSE_KEYS = {"about", "question", "answer"}
+DECISION_KINDS = {"adr": ("Architecture decisions", "ADR", "con-adr"), "sbb": ("Building block selections", "SBB", "con-sbb")}
+DECISION_STATUSES = ("proposed", "accepted", "rejected", "superseded")
+WAIVER_STATUSES = ("requested", "approved", "rejected", "revoked", "expired", "closed")
+WORK_PACKAGE_STATUSES = ("planned", "in_progress", "completed")
+
+
+def iso_date(value) -> str | None:
+    import datetime as dt
+    if isinstance(value, dt.datetime):
+        return value.date().isoformat()
+    if isinstance(value, dt.date):
+        return value.isoformat()
+    if isinstance(value, str) and DATE.match(value.strip()):
+        try:
+            return dt.date.fromisoformat(value.strip()).isoformat()
+        except ValueError:
+            return None
+    return None
+
+
+def status_word(value) -> str:
+    return re.sub(r"[\s-]+", "_", str(value).strip().lower())
+
+
+def record_label(files: dict, section: str, prefix: str) -> str:
+    """The next `<prefix><n>` label among the governance records of one section, such as ADR3."""
+    taken = []
+    for data in files.values():
+        for item in (data.get("elements") or []) if isinstance(data, dict) else []:
+            parts = [p.strip() for p in str(item.get("source", "")).split(",")] if isinstance(item, dict) else []
+            if len(parts) > 2 and parts[1].lower() == section.lower():
+                m = re.match(rf"^{prefix}-?(\d+)$", parts[2], re.IGNORECASE)
+                if m:
+                    taken.append(int(m.group(1)))
+    return f"{prefix}{max(taken, default=0) + 1}"
+
+
+def plan_decisions(model: Model, pack: RulePack, data, label: str, today: str) -> dict:
+    """The governance records, work-package status changes and closed questions a return receipt makes."""
+    import copy
+    if not isinstance(data, dict):
+        raise IntakeError(label, ["the receipt must be a mapping with `from` and at least one of decisions, waivers, work_packages, questions_closed"])
+    problems = [f"top-level key {k!r} is not a receipt key; use {', '.join(sorted(DECISION_TOP_KEYS))}" for k in data if k not in DECISION_TOP_KEYS]
+    origin = data.get("from")
+    if origin not in DECISION_ORIGINS:
+        problems.append(f"`from` is {origin!r}; use one of {', '.join(DECISION_ORIGINS)} (Winston the solution architect, Sofia the product owner, or the architecture review board)")
+    date = iso_date(data["date"]) if data.get("date") is not None else today
+    if date is None:
+        problems.append(f"`date` is {data.get('date')!r}; use a YYYY-MM-DD date")
+    by = data.get("by") if isinstance(data.get("by"), str) and data["by"].strip() else DECISION_ORIGINS.get(origin, "")
+    sections = {}
+    for key in ("decisions", "waivers", "work_packages", "questions_closed"):
+        items = data.get(key) or []
+        if not isinstance(items, list):
+            problems.append(f"`{key}` must be a list")
+            items = []
+        sections[key] = items
+    if not any(sections.values()) and not problems:
+        problems.append("the receipt holds no decisions, waivers, work_packages or questions_closed")
+    files = copy.deepcopy(model.files)
+    by_id, by_name = model_index(files)
+    kind_of = lambda e: by_id[e][1].get("type") if e in by_id else None
+    default_wp = data.get("work_package")
+    if default_wp is not None and kind_of(default_wp) != "Work Package":
+        problems.append(f"`work_package` {default_wp!r} is not a Work Package in the model")
+    plan = {"files": files, "changed": set(), "records_added": [], "records_updated": [], "relationships_added": [], "work_packages": [],
+            "questions_closed": [], "unchanged": []}
+    known = existing_relationships(files)
+
+    def refs(at: str, entry: dict, key: str, kind: str | None = None) -> list[str]:
+        values = entry.get(key) or []
+        values = [values] if isinstance(values, str) else values
+        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+            problems.append(f"{at}: `{key}` must be a list of element ids")
+            return []
+        for v in values:
+            if v not in by_id:
+                problems.append(f"{at}: `{key}` names {v!r}, which is not an element in the model")
+            elif kind and kind_of(v) != kind:
+                problems.append(f"{at}: `{key}` names {v!r}, a {kind_of(v)}, not a {kind}")
+        return [v for v in values if v in by_id]
+
+    def record(at: str, entry: dict, section: str, prefix: str, id_prefix: str, attrs: dict, links: list[tuple[str, str]], description):
+        title = entry["title"].strip()
+        eid = slug(entry["id"]) if entry.get("id") else f"{id_prefix}-{slug(title)}"[:64].rstrip("-")
+        existing = eid if eid in by_id else by_name.get(("Constraint", title.casefold()))
+        if existing and (kind_of(existing) != "Constraint" or not governance_section(by_id[existing][1])):
+            problems.append(f"{at}: id {existing!r} is already a {kind_of(existing)} in the model that is not a governance record; give it another id")
+            return
+        attrs = {k: v for k, v in attrs.items() if v not in (None, "", [])}
+        if existing:
+            layer, item = by_id[existing]
+            changes = merge_fields(item, {"attributes": attrs, **({"description": description} if description else {})}, ("description", "attributes"))
+            eid = existing
+            if changes:
+                plan["records_updated"].append({"id": eid, "section": section, "changes": changes})
+                plan["changed"].add(layer)
+        else:
+            ref = entry.get("ref") or record_label(files, section, prefix)
+            item = {"id": eid, "type": "Constraint", "name": title, **({"description": description} if description else {}),
+                    "source": f"Implementation Governance, {section}, {ref}", "attributes": attrs}
+            layer_data(files, "motivation")["elements"].append(item)
+            by_id[eid] = ("motivation", item)
+            plan["records_added"].append({"id": eid, "section": section, "ref": ref, "name": title, "status": attrs.get("status")})
+            plan["changed"].add("motivation")
+        layer = by_id[eid][0]
+        added_links = False
+        for target, link in links:
+            rel = {"source": eid, "type": "association", "target": target, "label": link}
+            if relationship_signature(rel) not in known:
+                known.add(relationship_signature(rel))
+                layer_data(files, layer)["relationships"].append(rel)
+                plan["relationships_added"].append({"relationship": f"{eid} -[association:{link}]-> {target}", "layer": layer})
+                plan["changed"].add(layer)
+                added_links = True
+        if existing and not added_links and not any(u["id"] == eid for u in plan["records_updated"]):
+            plan["unchanged"].append(eid)
+
+    def common(at: str, entry: dict, keys: set) -> bool:
+        before = len(problems)
+        if not isinstance(entry, dict):
+            problems.append(f"{at}: must be a mapping")
+            return False
+        problems.extend(f"{at}: key {k!r} is not allowed here; use {', '.join(sorted(keys))}" for k in entry if k not in keys)
+        problems.extend(f"{at}: {p}" for p in bad_fields(entry, strings=tuple(k for k in ("id", "ref", "title", "decision", "rationale", "product", "conditions", "note", "kind") if k in keys)))
+        if "title" in keys and (not isinstance(entry.get("title"), str) or not entry["title"].strip()):
+            problems.append(f"{at}: `title` is required")
+        if entry.get("date") is not None and iso_date(entry["date"]) is None:
+            problems.append(f"{at}: `date` is {entry['date']!r}; use a YYYY-MM-DD date")
+        return len(problems) == before
+
+    for i, entry in enumerate(sections["decisions"]):
+        at = f"decisions[{i}]"
+        if not common(at, entry, DECISION_KEYS):
+            continue
+        kind = status_word(entry.get("kind", "adr"))
+        status = status_word(entry.get("status", "accepted"))
+        if kind not in DECISION_KINDS:
+            problems.append(f"{at}: `kind` is {entry.get('kind')!r}; use adr (an architecture decision record) or sbb (a solution building block selection)")
+            continue
+        if status not in DECISION_STATUSES:
+            problems.append(f"{at}: `status` is {entry.get('status')!r}; use one of {', '.join(DECISION_STATUSES)}")
+            continue
+        if kind == "sbb" and not entry.get("product"):
+            problems.append(f"{at}: a building block selection needs `product`, the solution building block chosen")
+            continue
+        n = len(problems)
+        applies = refs(at, entry, "applies_to") or ([default_wp] if default_wp in by_id else [])
+        principles = refs(at, entry, "principles", "Principle")
+        if len(problems) > n:
+            continue
+        section, prefix, id_prefix = DECISION_KINDS[kind]
+        attrs = {"kind": kind, "status": status, "product": entry.get("product"), "rationale": entry.get("rationale"), "decided_by": by,
+                 "decided_on": iso_date(entry["date"]) if entry.get("date") else date}
+        record(at, entry, section, prefix, id_prefix, attrs, [(a, "applies to") for a in applies] + [(p, "upholds") for p in principles], entry.get("decision"))
+    for i, entry in enumerate(sections["waivers"]):
+        at = f"waivers[{i}]"
+        if not common(at, entry, WAIVER_KEYS):
+            continue
+        status = status_word(entry.get("status", ""))
+        if status not in WAIVER_STATUSES:
+            problems.append(f"{at}: `status` is {entry.get('status')!r}; use one of {', '.join(WAIVER_STATUSES)}")
+            continue
+        expires = iso_date(entry["expires"]) if entry.get("expires") is not None else None
+        if entry.get("expires") is not None and expires is None:
+            problems.append(f"{at}: `expires` is {entry['expires']!r}; use a YYYY-MM-DD date")
+            continue
+        if status == "approved" and not expires:
+            problems.append(f"{at}: an approved waiver needs `expires`, the date it lapses")
+            continue
+        n = len(problems)
+        applies = refs(at, entry, "applies_to") or ([default_wp] if default_wp in by_id else [])
+        principles = refs(at, entry, "principles", "Principle")
+        if len(problems) > n:
+            continue
+        if not applies and not principles:
+            problems.append(f"{at}: a waiver needs `principles` it waives or `applies_to` elements (or a top-level `work_package`)")
+            continue
+        attrs = {"status": status, "expires": expires, "conditions": entry.get("conditions"), "rationale": entry.get("rationale"),
+                 "decided_by" if status != "requested" else "requested_by": by, "decided_on" if status != "requested" else "requested_on": iso_date(entry["date"]) if entry.get("date") else date}
+        record(at, entry, "Dispensations", "DS", "con-waiver", attrs, [(a, "applies to") for a in applies] + [(p, "waives") for p in principles], entry.get("rationale"))
+    rank = {s: n for n, s in enumerate(WORK_PACKAGE_STATUSES)}
+    for i, entry in enumerate(sections["work_packages"]):
+        at = f"work_packages[{i}]"
+        if not common(at, entry, WP_STATUS_KEYS):
+            continue
+        wp, status = entry.get("id"), status_word(entry.get("status", ""))
+        if kind_of(wp) != "Work Package":
+            problems.append(f"{at}: {wp!r} is not a Work Package in the model")
+            continue
+        if status not in WORK_PACKAGE_STATUSES:
+            problems.append(f"{at}: `status` is {entry.get('status')!r}; use one of {', '.join(WORK_PACKAGE_STATUSES)} (planned -> in_progress -> completed)")
+            continue
+        layer, item = by_id[wp]
+        current = status_word(attributes_of(item).get("status", "")) or None
+        if current in rank and rank[status] < rank[current]:
+            problems.append(f"{at}: {wp} is {current}; a status moves planned -> in_progress -> completed and cannot go back to {status}")
+            continue
+        if current == status:
+            plan["unchanged"].append(wp)
+            continue
+        merge_fields(item, {"attributes": {"status": status}}, ("attributes",))
+        plan["work_packages"].append({"id": wp, "from": current, "to": status, **({"note": entry["note"]} if entry.get("note") else {})})
+        plan["changed"].add(layer)
+    for i, entry in enumerate(sections["questions_closed"]):
+        at = f"questions_closed[{i}]"
+        if not common(at, entry, QUESTION_CLOSE_KEYS):
+            continue
+        about, question = entry.get("about"), entry.get("question")
+        if not isinstance(about, str) or not isinstance(question, str) or not question.strip():
+            problems.append(f"{at}: `about` and `question` are required, as the open question is written in the model")
+            continue
+        found = None
+        for layer, layer_file_data in files.items():
+            for q in (layer_file_data.get("open_questions") or []) if isinstance(layer_file_data, dict) else []:
+                if isinstance(q, dict) and q.get("about", "model") == about and str(q.get("question", "")).strip().casefold() == question.strip().casefold():
+                    found = (layer, q)
+                    break
+            if found:
+                break
+        if not found:
+            open_here = [q["question"] for q in model.open_questions if q["about"] == about]
+            problems.append(f"{at}: no open question about {about!r} reads {question!r}" + (f"; open about it: {'; '.join(open_here)}" if open_here else ""))
+            continue
+        files[found[0]]["open_questions"].remove(found[1])
+        plan["questions_closed"].append({"about": about, "question": found[1].get("question"), "answer": entry.get("answer"), "file": f"model/{found[0]}.yaml"})
+        plan["changed"].add(found[0])
+    if problems:
+        raise IntakeError(label, problems)
+    plan["origin"] = {"from": origin, "by": by, "date": date}
+    return plan
+
+
+def run_ingest_decision(args) -> int:
+    import datetime as dt
+    repository, source = Path(args.repository), Path(args.source)
+    pack, model, findings = load(args.repository, args.rule_pack)
+    refusal = require_clean_model(repository, pack, model, findings, "ingest-decision")
+    if refusal:
+        print(json.dumps(refusal, indent=2))
+        return 1
+    plan = plan_decisions(model, pack, read_intake(source, (".json", ".yaml", ".yml")), source.name, dt.date.today().isoformat())
+    keys = ("records_added", "records_updated", "relationships_added", "work_packages", "questions_closed", "unchanged")
+    result = {"ok": True, "dry_run": bool(args.dry_run), "source": str(source), "receipt": plan["origin"],
+              "summary": {k: len(plan[k]) for k in keys}, **{k: plan[k] for k in keys}}
+    return apply_intake(repository, pack, model, plan, args.dry_run, "pre-decision", result, gates=True)
+
+
+# ---------------------------------------------------------------- architecture-first routing rule (v1.5)
+
+ROUTING_START = "<!-- aea:architecture-first-routing:start -->"
+ROUTING_END = "<!-- aea:architecture-first-routing:end -->"
+ROUTING_FILES = {"claude": ("CLAUDE.md",), "agents": ("AGENTS.md",), "both": ("CLAUDE.md", "AGENTS.md")}
+
+
+def routing_rule(repository: str) -> str:
+    return "\n".join([
+        ROUTING_START,
+        "## Architecture-First Routing Rule (aea)",
+        "",
+        f"This workspace keeps a governed enterprise architecture model in `{repository}/`. Before any other BMad agent starts work, invoke "
+        "Vijay, the Chief Enterprise Architect (`aea-agent-chief-architect`), when either is true:",
+        "",
+        f"- `{repository}/manifest.yaml` exists, or",
+        "- a request starts an initiative that spans more than one system, application, team or value stream.",
+        "",
+        "Then route by role, always from what the model says:",
+        "",
+        f"- Mary (`bmad-agent-analyst`) and John (`bmad-agent-pm`) start from the EA guardrails pack: `aea_model.py handoff --repository {repository} "
+        "--target ba` (or `--target pm`) `--out _bmad-output/planning-artifacts/ea-guardrails.md`.",
+        f"- Winston (`bmad-agent-architect`) starts from the work package handoff with its Phase G must-pass conformance checklist: "
+        f"`aea_model.py handoff --repository {repository} --target sa --work-package <id>`.",
+        f"- Discovery findings come back through `aea_model.py ingest --repository {repository} --source <file.json|file.csv> --dry-run`; ADRs, "
+        "building block selections, waivers and work package status come back through `aea_model.py ingest-decision`. No agent edits "
+        f"`{repository}/model/*.yaml` by hand.",
+        ROUTING_END,
+        "",
+    ])
+
+
+def install_routing_rule(workspace: Path, repository: Path, which: str) -> dict:
+    """Appends the routing rule block to CLAUDE.md and AGENTS.md in `workspace` (auto: whichever exist, both when neither
+    does); a file already holding the block is left as it is. Never rewrites anything else in the file."""
+    try:
+        shown = repository.resolve().relative_to(workspace.resolve()).as_posix() or "."
+    except ValueError:
+        shown = repository.as_posix()
+    names = ROUTING_FILES.get(which) or (tuple(n for n in ("CLAUDE.md", "AGENTS.md") if (workspace / n).is_file()) or ("CLAUDE.md", "AGENTS.md"))
+    block = routing_rule(shown)
+    done = {"workspace": str(workspace), "created": [], "appended": [], "kept": []}
+    try:
+        workspace.mkdir(parents=True, exist_ok=True)
+        for n in names:
+            path = workspace / n
+            if not path.is_file():
+                path.write_text(f"# {n[:-3]}\n\n" + block, encoding="utf-8", newline="\n")
+                done["created"].append(str(path))
+                continue
+            text = path.read_text(encoding="utf-8")
+            if ROUTING_START in text:
+                done["kept"].append(str(path))
+                continue
+            with path.open("a", encoding="utf-8", newline="\n") as handle:
+                handle.write(("" if text.endswith("\n\n") else "\n" if text.endswith("\n") else "\n\n") + block)
+            done["appended"].append(str(path))
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InputError(f"cannot write the routing rule in {workspace}: {exc}") from exc
+    return done
+
+
 INITIATIVE_HELP = "scope to one initiative: the shared enterprise elements (tagged with no initiative) plus those tagged with this id; an id from the `initiatives` registry in manifest.yaml when there is one"
 
 
@@ -4382,6 +5327,10 @@ def main(argv=None) -> int:
     init.add_argument("--repository", required=True, help="architecture repository folder to create or complete")
     init.add_argument("--rule-pack")
     init.add_argument("--layers", help="comma-separated layers to scaffold (default: every layer in the rule pack)")
+    init.add_argument("--with-routing-rule", nargs="?", const="auto", choices=["auto", "claude", "agents", "both"],
+                      help="also append the Architecture-First Routing Rule block to the workspace's CLAUDE.md and AGENTS.md (auto, the default: "
+                           "whichever exist, both when neither does; claude, agents or both to choose); a file already holding the block is left as it is")
+    init.add_argument("--workspace", help="workspace folder for --with-routing-rule (default: the repository's parent folder)")
     check = sub.add_parser("check", help="check the model against the schema and rule pack")
     check.add_argument("--repository", required=True, help="architecture repository folder holding model/")
     check.add_argument("--rule-pack", help="rule pack YAML (default: the one beside this script)")
@@ -4428,11 +5377,25 @@ def main(argv=None) -> int:
                          help="which pack: executive (Architecture-Definition-and-Roadmap.docx), governance (Governance-and-Change-Log.docx), "
                               "brief (Executive-Decision-Brief.docx, a two-to-three page leadership brief with no model ids), or all of them (default all)")
     handoff = sub.add_parser("handoff", parents=[output_options], help="write a scoped context package for one Work Package (Markdown, Word, PDF)")
-    which = handoff.add_mutually_exclusive_group(required=True)
+    which = handoff.add_mutually_exclusive_group()
     which.add_argument("--work-package", help="the Work Package id")
     which.add_argument("--all", action="store_true", help="every Work Package, in roadmap order")
     which.add_argument("--list", action="store_true", help="list the Work Packages and the Plateau each completes towards; write nothing")
     handoff.add_argument("--markdown-only", action="store_true", help="write Handoff-<id>.md only, no Word or PDF")
+    handoff.add_argument("--target", choices=list(HANDOFF_TARGETS),
+                         help="who the package is for: ba (Mary) or pm (John) write the EA Guardrails & Capability Context Pack, ea-guardrails.md, with no "
+                              "work package (--out may name the .md file, such as _bmad-output/planning-artifacts/ea-guardrails.md); sa (Winston) adds the "
+                              "Phase G must-pass conformance checklist to the work package handoff. Default: the work package handoff as before")
+    ingest = sub.add_parser("ingest", help="import discovery findings (product briefs, PRDs, brownfield inventories) from JSON or CSV into model/*.yaml, checked against the rule pack")
+    ingest.add_argument("--repository", required=True)
+    ingest.add_argument("--rule-pack")
+    ingest.add_argument("--source", required=True, help="JSON (or YAML) {source?, elements, relationships, open_questions}, or CSV with one record a row")
+    ingest.add_argument("--dry-run", action="store_true", help="preview the additions, updates and duplicates with a YAML diff and the post-merge check; write nothing")
+    decision = sub.add_parser("ingest-decision", help="import a return receipt (ADRs, building block selections, waivers, work package status, closed questions) from Winston, Sofia or the review board")
+    decision.add_argument("--repository", required=True)
+    decision.add_argument("--rule-pack")
+    decision.add_argument("--source", required=True, help="JSON or YAML receipt: {from: sa | po | arb, by?, date?, work_package?, decisions, waivers, work_packages, questions_closed}")
+    decision.add_argument("--dry-run", action="store_true", help="preview the records and status changes with a YAML diff, the post-merge check and gate readiness; write nothing")
     trace = sub.add_parser("trace", help="line a Phase A Architecture Vision up with the model")
     trace.add_argument("--repository", required=True)
     trace.add_argument("--rule-pack")
@@ -4459,11 +5422,14 @@ def main(argv=None) -> int:
     promote.add_argument("--snapshot-dir", help="folder for the pre-promotion copy of model/ and manifest.yaml (default: <repository>/history/pre-promote-<UTC timestamp>/)")
     promote.add_argument("--report", help="also write the Markdown promotion summary to this file (works with --dry-run)")
     args = parser.parse_args(argv)
-    commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff, "promote": run_promote, "gate-check": run_gate_check, "impact": run_impact}
+    if args.command == "handoff" and args.target not in ("ba", "pm") and not (args.work_package or args.all or args.list):
+        handoff.error("one of the arguments --work-package --all --list is required (or --target ba or --target pm)")
+    commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff, "promote": run_promote, "gate-check": run_gate_check, "impact": run_impact,
+                "ingest": run_ingest, "ingest-decision": run_ingest_decision}
     try:
         return commands[args.command](args)
     except InputError as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
+        print(json.dumps({"ok": False, "error": str(exc), **({"problems": exc.problems} if isinstance(exc, IntakeError) else {})}, indent=2 if isinstance(exc, IntakeError) else None), file=sys.stderr)
         return 2
     except Exception as exc:  # a model shape the checks above did not foresee; still a reason, not a traceback
         print(json.dumps({"ok": False, "error": f"unexpected {type(exc).__name__}: {exc}"}), file=sys.stderr)
