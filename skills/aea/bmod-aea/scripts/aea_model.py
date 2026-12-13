@@ -78,8 +78,10 @@ as before. Every check also warns when two or more active initiatives change the
 technology node or baseline element (`initiative-collision`; info when one of them is completed or proposed), and when
 a Work Package that triggers, flows to or feeds a Deliverable to another lands on a later Plateau than it
 (`plateau-sequence`). render also writes operating-model.md, the baseline against the target operating model across
-capabilities and maturity, value streams and business services, organization and ownership, locations and trust zones,
-and the application, data and governance backbone, when any architecture element carries a `gap`; traceability.md, each
+capabilities and maturity, value streams and business services, processes and functions, channels (interfaces, and any
+element tagged with an optional `channel` or `channels`) and locations and trust zones, then the enablers: organization
+and people, technology and platforms, data, and governance, when any architecture element carries a `gap` (with the operating
+model transition diagram, views/diagrams/operating-model-transition.svg, at its top unless --no-diagrams); traceability.md, each
 Driver, Goal, Requirement and Constraint traced to the Gaps, Work Packages and Plateaus that address it, with the
 requirements nothing addresses, when the model holds one; and business-case.md, the strategic intent, outcomes,
 investment by Plateau and initiative, and readiness and risks, when manifest.yaml or an initiative carries a
@@ -1794,19 +1796,30 @@ def render_gaps(model: Model, pack: RulePack) -> str:
 
 # ---------------------------------------------------------------- operating model (baseline vs target)
 
-# The five dimensions of the operating-model comparison, each the ArchiMate® element types it covers. Read from the
-# model alone: an element's `gap` places it in the baseline (unchanged, enhanced, eliminated), the target (unchanged,
-# enhanced, new) or both; one with no `gap` is in both, marked not assessed.
+# The nine dimensions of the operating-model comparison: five of the operating model itself and four enablers, each
+# (key, title, short label, group, the ArchiMate® element types it covers). The types never overlap, so an element sits
+# in one dimension only. Read from the model alone: an element's `gap` places it in the baseline (unchanged, enhanced,
+# eliminated), the target (unchanged, enhanced, new) or both; one with no `gap` is in both, marked not assessed.
+# Channels also hold any other architecture element tagged with an optional `channel` or `channels` (top level or
+# under `attributes`) whose type no dimension covers; nothing new is required of a model.
 OPERATING_MODEL_DIMENSIONS = (
-    ("capabilities", "Capabilities and maturity uplift", ("Capability",)),
-    ("value-streams-and-services", "Value streams and business services", ("Value Stream", "Business Service")),
-    ("organization", "Organization, roles and ownership", ("Business Actor", "Business Role")),
-    ("locations", "Locations and trust zones", ("Location", "Node", "Device")),
-    ("backbone", "Application, data and governance backbone", ("Application Component", "Data Object", "Principle", "Constraint")),
+    ("capabilities", "Capabilities and maturity uplift", "Capabilities", "operating model", ("Capability",)),
+    ("value-streams-and-services", "Value streams and business services", "Value streams and services", "operating model", ("Value Stream", "Business Service")),
+    ("processes", "Processes and functions", "Processes and functions", "operating model", ("Business Process", "Business Function")),
+    ("channels", "Channels", "Channels", "operating model", ("Business Interface", "Application Interface")),
+    ("locations", "Locations and trust zones", "Locations and trust zones", "operating model", ("Location",)),
+    ("enabler-organization", "Enabler: organization and people", "Organization and people", "enablers", ("Business Actor", "Business Role")),
+    ("enabler-technology", "Enabler: technology, applications and platforms", "Technology and platforms", "enablers",
+     ("Application Component", "Application Service", "Node", "Device", "System Software", "Technology Service", "Communication Network", "Path")),
+    ("enabler-data", "Enabler: data", "Data", "enablers", ("Data Object", "Business Object")),
+    ("enabler-governance", "Enabler: governance", "Governance", "enablers", ("Principle", "Constraint")),
 )
+OPERATING_MODEL_GROUPS = (("operating model", "Operating model"), ("enablers", "Enablers"))
 OPERATING_MODEL_CHANGES = ("new", "enhanced", "eliminated", "unchanged", "not assessed")
 IN_BASELINE = (None, "unchanged", "enhanced", "eliminated")
 IN_TARGET = (None, "unchanged", "enhanced", "new")
+CHANNEL_KEYS = ("channel", "channels")
+ZONE_ATTRIBUTES = ("trust_zone", "zone")
 
 
 def has_assessed_gaps(model: Model, pack: RulePack) -> bool:
@@ -1819,19 +1832,55 @@ def maturity_text(value) -> str:
     return f"maturity {attribute_value(value)}"
 
 
+def channel_tags(el: dict) -> list[str]:
+    """The channels an element names, from an optional `channel` (text) or `channels` (a list of text), at the top
+    level or under `attributes`, in the order written; anything else is ignored."""
+    found = []
+    for source in (el, attributes_of(el)):
+        for key in CHANNEL_KEYS:
+            value = source.get(key)
+            for item in ([value] if isinstance(value, str) else value if isinstance(value, list) else []):
+                if isinstance(item, str) and item.strip() and item.strip() not in found:
+                    found.append(item.strip())
+    return found
+
+
+def trust_zone_of(el: dict):
+    values = attributes_of(el)
+    zone = next((values[k] for k in ZONE_ATTRIBUTES if k in values), None)
+    return attribute_value(zone) if zone is not None else None
+
+
 def operating_model(model: Model, pack: RulePack) -> list[dict]:
-    """The baseline and target operating models, dimension by dimension: for each, its rows (one per element: id, name,
-    type, baseline and target state, change, detail) and counts. Everything comes from the model: `gap`, `gap_note`,
-    `baseline_maturity` and `target_maturity`, `trust_zone` or `zone`, value stream composition and `owns` links."""
+    """The baseline and target operating models, dimension by dimension: for each, its key, title, short label and
+    group (operating model or enablers), its rows (one per element: id, name, type, baseline and target state, change,
+    detail) and counts; a dimension the model holds nothing for has no rows and zero counts. Everything comes from the
+    model: `gap`, `gap_note`, `baseline_maturity` and `target_maturity`, `trust_zone` or `zone`, optional `channel` or
+    `channels` tags, value stream composition, `owns` links and the relationships between elements."""
     owned, stream_parent = owners(model, pack), value_stream_parents(model, pack)
+    kind = {e: archimate_type(el, pack) for e, el in model.elements.items()}
     owns = defaultdict(list)
     for cap, units in owned.items():
         for unit in units:
             owns[unit].append(cap)
+    neighbours = defaultdict(set)  # element -> (relationship type, other end) either direction
+    for rel in model.relationships:
+        s, t = rel.get("source"), rel.get("target")
+        if s in model.elements and t in model.elements and s != t:
+            neighbours[s].add((rel.get("type"), t, "out"))
+            neighbours[t].add((rel.get("type"), s, "in"))
+    near = lambda eid, kinds, types=None, direction=None: sorted({o for typ, o, d in neighbours[eid] if kind[o] in kinds and (types is None or typ in types) and (direction is None or d == direction)},
+                                                               key=lambda o: (name(model, o), o))
+    names = lambda ids: ", ".join(name(model, i) for i in ids)
+    covered = {k for *_, kinds in OPERATING_MODEL_DIMENSIONS for k in kinds}
+    placed_kinds = covered | IMPLEMENTATION_TYPES
+    tagged_channels = [e for e, el in model.elements.items() if kind[e] not in placed_kinds and el.get("_layer") != "motivation" and channel_tags(el)]
+    actors = ("Business Actor", "Business Role")
     dimensions = []
-    for key, title, kinds in OPERATING_MODEL_DIMENSIONS:
-        ids = sorted((e for e, el in model.elements.items() if archimate_type(el, pack) in kinds),
-                     key=lambda e: (kinds.index(archimate_type(model.elements[e], pack)), name(model, e), e))
+    for key, title, short, group, kinds in OPERATING_MODEL_DIMENSIONS:
+        members = [e for e in model.elements if kind[e] in kinds] + (tagged_channels if key == "channels" else [])
+        rank = lambda e: kinds.index(kind[e]) if kind[e] in kinds else len(kinds)
+        ids = sorted(members, key=lambda e: (rank(e), name(model, e), e))
         rows, counts = [], {"baseline": 0, "target": 0, **{c: 0 for c in OPERATING_MODEL_CHANGES}}
         for eid in ids:
             el, gap = model.elements[eid], model.elements[eid].get("gap")
@@ -1856,10 +1905,25 @@ def operating_model(model: Model, pack: RulePack) -> list[dict]:
                     detail.append("no owner")
             elif key == "value-streams-and-services" and eid in stream_parent:
                 detail.append(f"stage of {name(model, stream_parent[eid])}" + (f" (order {el['order']})" if isinstance(el.get("order"), int) else ""))
-            elif key == "organization" and owns.get(eid):
+            elif key == "processes":
+                if near(eid, ("Capability",)):
+                    detail.append("capabilities: " + names(near(eid, ("Capability",))))
+                if near(eid, actors, ("assignment",), "in"):
+                    detail.append("performed by: " + names(near(eid, actors, ("assignment",), "in")))
+            elif key == "channels":
+                providers = near(eid, ("Application Component",) + actors, ("composition", "aggregation", "assignment"))
+                if providers and kind[eid] in kinds:
+                    detail.append("interface of: " + names(providers))
+            elif key == "locations":
+                located = [o for o in near(eid, covered) if kind[o] != "Location"]
+                if located:
+                    detail.append("located here: " + names(located))
+            elif key == "enabler-organization" and owns.get(eid):
                 detail.append("owns: " + ", ".join(sorted(name(model, c) for c in owns[eid])))
-            elif key == "locations" and (values.get("trust_zone") or values.get("zone")):
-                detail.append(f"trust zone: {attribute_value(values.get('trust_zone') or values.get('zone'))}")
+            if channel_tags(el):
+                detail.append("channels: " + ", ".join(channel_tags(el)))
+            if trust_zone_of(el):
+                detail.append(f"trust zone: {trust_zone_of(el)}")
             if isinstance(values.get("owner"), str):
                 detail.append(f"owner: {values['owner']}")
             if el.get("gap_note"):
@@ -1869,40 +1933,70 @@ def operating_model(model: Model, pack: RulePack) -> list[dict]:
             counts["baseline"] += gap in IN_BASELINE
             counts["target"] += gap in IN_TARGET
             rows.append({"id": eid, "name": name(model, eid), "type": el["type"], "baseline": baseline, "target": target, "change": change, "detail": "; ".join(detail)})
-        entry = {"key": key, "title": title, "types": list(kinds), "rows": rows, "counts": counts}
+        entry = {"key": key, "title": title, "short": short, "group": group, "types": list(kinds), "rows": rows, "counts": counts}
         if key == "capabilities":
             caps = {r["id"]: r for r in rows}
             entry["unowned"] = {"baseline": sorted(c for c in caps if model.elements[c].get("gap") in IN_BASELINE and not owned.get(c)),
                                 "target": sorted(c for c in caps if model.elements[c].get("gap") in IN_TARGET and not owned.get(c))}
-        if key == "locations":
-            zone = lambda e: attributes_of(model.elements[e]).get("trust_zone") or attributes_of(model.elements[e]).get("zone")
-            entry["trust_zones"] = {side: sorted({attribute_value(zone(e)) for e in ids if zone(e) and model.elements[e].get("gap") in states})
-                                    for side, states in (("baseline", IN_BASELINE), ("target", IN_TARGET))}
         dimensions.append(entry)
+    in_rows = [r["id"] for d in dimensions for r in d["rows"]]
+    by_key = {d["key"]: d for d in dimensions}
+    for key, field, read in (("locations", "trust_zones", lambda el: [trust_zone_of(el)] if trust_zone_of(el) else []), ("channels", "channels", channel_tags)):
+        by_key[key][field] = {side: sorted({v for e in in_rows if model.elements[e].get("gap") in states for v in read(model.elements[e])})
+                              for side, states in (("baseline", IN_BASELINE), ("target", IN_TARGET))}
     return dimensions
 
 
-def render_operating_model(model: Model, pack: RulePack) -> str:
+def dimension_types_text(d: dict) -> str:
+    types = d["types"]
+    return ", ".join(types[:-1]) + " or " + types[-1] if len(types) > 1 else types[0]
+
+
+OPERATING_MODEL_DIAGRAM = "operating-model-transition"  # aea_diagrams' picture of this view, embedded when render writes it
+
+
+def operating_model_notes(d: dict) -> list[str]:
+    """The sentences under a dimension's table: unowned capabilities, trust zones and named channels, baseline and target."""
+    notes = []
+    if "unowned" in d and d["rows"]:
+        notes.append(f"Capabilities with no owner: {len(d['unowned']['baseline'])} in the baseline, {len(d['unowned']['target'])} in the target.")
+    for field, label in (("trust_zones", "Trust zones"), ("channels", "Channels named")):
+        if field in d and (d[field]["baseline"] or d[field]["target"]):
+            notes.append(f"{label}: baseline {', '.join(d[field]['baseline']) or 'none'}; target {', '.join(d[field]['target']) or 'none'}.")
+    return notes
+
+
+def render_operating_model(model: Model, pack: RulePack, diagram: bool = False) -> str:
+    """operating-model.md; with `diagram`, the operating model transition picture (views/diagrams/, written by the
+    same render) goes at the top, before the Summary table."""
+    dimensions = operating_model(model, pack)
+    groups = dict(OPERATING_MODEL_GROUPS)
     lines = ["# Baseline and target operating model", "", GENERATED_NOTE.format(command="render"), "",
              "The baseline operating model (elements whose `gap` is unchanged, enhanced or eliminated) against the target (unchanged, enhanced or new), "
-             "across five dimensions. Elements with no `gap` are in both, marked not assessed. Maturity, trust zones and ownership come from the model's "
-             "`baseline_maturity` and `target_maturity`, `trust_zone` or `zone` attributes and `owns` links; nothing is inferred.", "",
-             "## Summary", "", "| Dimension | Baseline | Target | New | Enhanced | Retired | Unchanged | Not assessed |", "|---|---|---|---|---|---|---|---|"]
-    dimensions = operating_model(model, pack)
+             "across nine dimensions: capabilities, value streams and services, processes, channels and locations, then the enablers "
+             "(organization and people, technology and platforms, data, governance). Elements with no `gap` are in both, marked not assessed. "
+             "Maturity, trust zones, channels and ownership come from the model's `baseline_maturity` and `target_maturity`, `trust_zone` or `zone`, "
+             "optional `channel` or `channels` tags and `owns` links; nothing is inferred.", ""]
+    if diagram:
+        lines += [f"![Operating model transition](diagrams/{OPERATING_MODEL_DIAGRAM}.svg)", "",
+                  f"_What is retired, carried over, enhanced and new in each dimension. [Mermaid source](diagrams/{OPERATING_MODEL_DIAGRAM}.mmd); all diagrams in [diagrams.md](diagrams.md)._", ""]
+    lines += ["## Summary", "", "| Dimension | Group | Baseline | Target | New | Enhanced | Retired | Unchanged | Not assessed |", "|---|---|---|---|---|---|---|---|---|"]
     for d in dimensions:
         c = d["counts"]
-        lines.append(f"| {d['title']} | {c['baseline']} | {c['target']} | {c['new']} | {c['enhanced']} | {c['eliminated']} | {c['unchanged']} | {c['not assessed']} |")
+        lines.append(f"| {d['title']} | {groups[d['group']]} | {c['baseline']} | {c['target']} | {c['new']} | {c['enhanced']} | {c['eliminated']} | {c['unchanged']} | {c['not assessed']} |")
+    empty = [d["short"] for d in dimensions if not d["rows"]]
+    if empty:
+        lines += ["", f"Not modelled yet: {', '.join(empty)}."]
     for i, d in enumerate(dimensions, 1):
         lines += ["", f"## {i}. {d['title']}", ""]
         if not d["rows"]:
-            lines.append(f"No {', '.join(d['types'][:-1]) + ' or ' + d['types'][-1] if len(d['types']) > 1 else d['types'][0]} modelled yet.")
-            continue
-        lines += ["| Element | Type | Baseline | Target | Change | Detail |", "|---|---|---|---|---|---|"]
-        lines += [f"| {cell_text(r['name'])} `{r['id']}` | {r['type']} | {r['baseline']} | {r['target']} | {r['change']} | {cell_text(r['detail'])} |" for r in d["rows"]]
-        if "unowned" in d:
-            lines += ["", f"Capabilities with no owner: {len(d['unowned']['baseline'])} in the baseline, {len(d['unowned']['target'])} in the target."]
-        if "trust_zones" in d and (d["trust_zones"]["baseline"] or d["trust_zones"]["target"]):
-            lines += ["", f"Trust zones: baseline {', '.join(d['trust_zones']['baseline']) or 'none'}; target {', '.join(d['trust_zones']['target']) or 'none'}."]
+            lines.append(f"No {dimension_types_text(d)} modelled yet" + (", and no other element is tagged with a `channel` or `channels`." if d["key"] == "channels" else "."))
+        else:
+            lines += ["| Element | Type | Baseline | Target | Change | Detail |", "|---|---|---|---|---|---|"]
+            lines += [f"| {cell_text(r['name'])} `{r['id']}` | {r['type']} | {r['baseline']} | {r['target']} | {r['change']} | {cell_text(r['detail'])} |" for r in d["rows"]]
+        notes = operating_model_notes(d)
+        if notes:
+            lines += [""] + notes
     return "\n".join(lines) + "\n"
 
 
@@ -2666,6 +2760,13 @@ def run_render(args) -> int:
         (views / file).write_text(text.replace(note, stamped, 1), encoding="utf-8", newline="\n")
         written.append(str(views / file))
 
+    result, diagrams_module, diagrams = {"ok": True, "written": written}, None, []
+    if not getattr(args, "no_diagrams", False):
+        diagrams_module = load_diagrams_module()
+        if diagrams_module is None:
+            result["notice"] = f"{DIAGRAMS_SCRIPT.name} is not beside {Path(__file__).name}; diagrams were not written"
+        else:  # built before the views, so operating-model.md embeds its picture only when render writes it
+            diagrams = diagrams_module.build_diagrams(model, pack, diagram_core())
     try:
         views.mkdir(parents=True, exist_ok=True)
         for file, render in (("capability-map.md", render_capability_map), ("value-streams.md", render_value_streams), ("ownership.md", render_ownership), ("motivation-trace.md", render_motivation_trace), ("gap-analysis.md", render_gap_analysis)):
@@ -2676,7 +2777,7 @@ def run_render(args) -> int:
         if has_attributes(model):
             write("attributes.md", render_attributes(model, pack))
         if has_assessed_gaps(model, pack):
-            write("operating-model.md", render_operating_model(model, pack))
+            write("operating-model.md", render_operating_model(model, pack, any(d.slug == OPERATING_MODEL_DIAGRAM for d in diagrams)))
         if has_traceability(model, pack):
             write("traceability.md", render_traceability(model, pack))
         if has_business_case(model):
@@ -2684,18 +2785,12 @@ def run_render(args) -> int:
         for view in pack.views:
             if any(matches(el, view["rows"], pack) for el in model.elements.values()):
                 write(view["file"], render_pack_view(model, pack, view))
-        result = {"ok": True, "written": written}
         if model.initiative:
             result["initiative"] = model.initiative
-        if not getattr(args, "no_diagrams", False):
-            diagrams_module = load_diagrams_module()
-            if diagrams_module is None:
-                result["notice"] = f"{DIAGRAMS_SCRIPT.name} is not beside {Path(__file__).name}; diagrams were not written"
-            else:
-                diagrams = diagrams_module.build_diagrams(model, pack, diagram_core())
-                plain = initiative_stamp(model.initiative).strip("_").replace("`", "") if model.initiative else None
-                written += diagrams_module.write_diagrams(views, diagrams, stamped, plain)
-                result["diagrams"] = [d.slug for d in diagrams]
+        if diagrams_module is not None:
+            plain = initiative_stamp(model.initiative).strip("_").replace("`", "") if model.initiative else None
+            written += diagrams_module.write_diagrams(views, diagrams, stamped, plain)
+            result["diagrams"] = [d.slug for d in diagrams]
     except OSError as exc:
         raise InputError(f"cannot write views in {views}: {exc}") from exc
     print(json.dumps(result, indent=2))

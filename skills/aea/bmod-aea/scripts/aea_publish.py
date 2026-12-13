@@ -65,6 +65,7 @@ SECTION_DIAGRAMS = {
     "motivation": ("motivation-line-of-sight", "scope-and-context"), "capabilities": ("capability-heat-map",), "value-streams": ("value-stream-flow",),
     "applications": ("application-integration-flow",), "technology": ("deployment-and-trust-zones",),
     "migration": ("transition-plateaus", "migration-roadmap"), "governance": ("governance-and-drift",),
+    "operating-model": ("operating-model-transition",),
 }
 
 
@@ -763,29 +764,42 @@ PHASE_NAMES = {"preliminary": "the Preliminary Phase", "a": "Phase A (Architectu
                "c": "Phase C (Information Systems Architectures)", "d": "Phase D (Technology Architecture)", "ef": "Phases E and F (Opportunities, Solutions and Migration Planning)"}
 
 
-def operating_model_section(doc: Doc, r: Reader):
-    """Baseline against target operating model across the five dimensions, when any architecture element is assessed:
-    a summary table, then each dimension's changed elements (new, enhanced, retired). Read from the model alone."""
+def operating_model_section(doc: Doc, r: Reader, by_slug: dict | None = None):
+    """Baseline against target operating model across its nine dimensions (capabilities, value streams and services,
+    processes, channels, locations, and the organization, technology, data and governance enablers), when any
+    architecture element is assessed: the operating model transition diagram (when built), a summary table, the
+    dimensions not modelled yet, then each dimension's changed elements (new, enhanced, retired). Read from the model alone."""
     core = r.core
     if not hasattr(core, "operating_model") or not core.has_assessed_gaps(r.model, r.pack):
         return
     dimensions = core.operating_model(r.model, r.pack)
+    groups = dict(getattr(core, "OPERATING_MODEL_GROUPS", ()))
+    notes_of = getattr(core, "operating_model_notes", lambda d: [])
     doc.pagebreak()
     doc.h(1, "Baseline and target operating model")
     doc.p("How the operating model changes from baseline to target, read from each element's `gap`: the baseline holds unchanged, enhanced and "
-          "eliminated elements, the target unchanged, enhanced and new ones; elements with no `gap` are in both, not assessed. "
-          "Maturity, trust zones and ownership come from the model's attributes and `owns` links; nothing is inferred.")
-    doc.table(["Dimension", "Baseline", "Target", "New", "Enhanced", "Retired", "Unchanged", "Not assessed"],
-              [[d["title"], *(str(d["counts"][k]) for k in ("baseline", "target", "new", "enhanced", "eliminated", "unchanged", "not assessed"))] for d in dimensions])
+          "eliminated elements, the target unchanged, enhanced and new ones; elements with no `gap` are in both, not assessed. The dimensions cover "
+          "capabilities, value streams and services, processes, channels and locations, then the enablers: organization and people, technology and "
+          "platforms, data, and governance. Maturity, trust zones, channels and ownership come from the model's attributes, optional `channel` or "
+          "`channels` tags and `owns` links; nothing is inferred.")
+    add_diagrams(doc, by_slug or {}, SECTION_DIAGRAMS["operating-model"])
+    doc.table(["Dimension", "Group", "Baseline", "Target", "New", "Enhanced", "Retired", "Unchanged", "Not assessed"],
+              [[d["title"], groups.get(d.get("group"), ""), *(str(d["counts"][k]) for k in ("baseline", "target", "new", "enhanced", "eliminated", "unchanged", "not assessed"))] for d in dimensions])
+    empty = [d.get("short", d["title"]) for d in dimensions if not d["rows"]]
+    if empty:
+        doc.p(f"Not modelled yet: {', '.join(empty)}.")
     for i, d in enumerate(dimensions, 1):
         changed = [row for row in d["rows"] if row["change"] in ("new", "enhanced", "eliminated")]
-        if not changed:
+        notes = notes_of(d) if d["rows"] or d["key"] in ("locations", "channels") else []
+        if not changed and not notes:
             continue
         doc.h(2, f"{i}. {d['title']}")
-        doc.table(["Element", "Type", "Baseline", "Target", "Change", "Detail"],
-                  [[r.ref(row["id"]), row["type"], row["baseline"], row["target"], "retired" if row["change"] == "eliminated" else row["change"], row["detail"]] for row in changed])
-        if "trust_zones" in d and (d["trust_zones"]["baseline"] or d["trust_zones"]["target"]):
-            doc.p(f"Trust zones: baseline {', '.join(d['trust_zones']['baseline']) or 'none'}; target {', '.join(d['trust_zones']['target']) or 'none'}.")
+        if changed:
+            doc.table(["Element", "Type", "Baseline", "Target", "Change", "Detail"],
+                      [[r.ref(row["id"]), row["type"], row["baseline"], row["target"], "retired" if row["change"] == "eliminated" else row["change"], row["detail"]] for row in changed])
+        for note in notes:
+            if not note.startswith("Capabilities with no owner"):
+                doc.p(note)
 
 
 GATE_STATUS_TEXT = {"pass": "ready", "warn": "ready with warnings", "fail": "**not ready**", "not-started": "not started"}
@@ -886,7 +900,7 @@ def executive_pack(r: Reader, by_slug: dict, check: dict, meta: list[tuple[str, 
     decisions_section(doc, r, questions)
     gate_readiness_section(doc, check.get("gates"))
     business_case_section(doc, r)
-    operating_model_section(doc, r)
+    operating_model_section(doc, r, by_slug)
 
     # Preliminary and Phase A
     motivation = r.in_layer("motivation")

@@ -10,6 +10,7 @@ Each diagram is a self-contained SVG picture, which any Markdown viewer or brows
 | [Scope and context](#scope-and-context) | Phase A | [SVG](diagrams/scope-and-context.svg), [Mermaid](diagrams/scope-and-context.mmd) |
 | [Capability heat map](#capability-heat-map) | Phase B | [SVG](diagrams/capability-heat-map.svg), [Mermaid](diagrams/capability-heat-map.mmd) |
 | [Value stream flow](#value-stream-flow) | Phase B | [SVG](diagrams/value-stream-flow.svg), [Mermaid](diagrams/value-stream-flow.mmd) |
+| [Operating model transition](#operating-model-transition) | Phases B to D | [SVG](diagrams/operating-model-transition.svg), [Mermaid](diagrams/operating-model-transition.mmd) |
 | [Transition plateaus](#transition-plateaus) | Phases E and F | [SVG](diagrams/transition-plateaus.svg), [Mermaid](diagrams/transition-plateaus.mmd) |
 | [Migration roadmap](#migration-roadmap) | Phases E and F | [SVG](diagrams/migration-roadmap.svg), [Mermaid](diagrams/migration-roadmap.mmd) |
 | [Governance and drift](#governance-and-drift) | Phases G and H | [SVG](diagrams/governance-and-drift.svg), [Mermaid](diagrams/governance-and-drift.mmd) |
@@ -245,6 +246,170 @@ flowchart LR
     class n_vs_onboard_customer_discover_choose,n_vs_onboard_customer_apply,n_vs_onboard_customer_verify,n_vs_onboard_customer_approve,n_vs_onboard_customer_activate c0
     classDef c1 fill:#eef0f3,stroke:#9aa5b1,color:#1f2933
     class n_cap_lead_management,n_cap_product_selection_offer,n_cap_application_capture,n_cap_compliance_management,n_cap_customer_due_diligence,n_cap_identity_verification,n_cap_account_provisioning,n_cap_customer_information_management c1
+```
+
+</details>
+
+## Operating model transition
+
+_Phases B to D._ How the operating model moves from baseline to target: capabilities, value streams and services, processes, channels and locations, then the enablers (organization and people, technology and platforms, data, governance). Per dimension, what is retired, carried over, enhanced and new, read from each element's `gap`; the tiles count elements in the baseline and in the target.
+
+![Operating model transition](diagrams/operating-model-transition.svg)
+
+<details><summary>Mermaid source</summary>
+
+```mermaid
+flowchart LR
+    subgraph b0["1. Capabilities and maturity uplift: baseline 10, target 10"]
+        direction LR
+        subgraph g1["Retired (0)"]
+            direction TB
+            empty1["none"]
+        end
+        subgraph g2["Carried over (4)"]
+            direction TB
+            n_cap_customer_acquisition["Customer Acquisition (not assessed)<br/>Business Capability<br/>no owner"]
+            n_cap_customer_information_management["Customer Information Management (not assessed)<br/>Business Capability<br/>no owner"]
+            n_cap_lead_management["Lead Management (not assessed)<br/>Business Capability<br/>no owner"]
+            n_cap_product_selection_offer["Product Selection & Offer (not assessed)<br/>Business Capability<br/>owner: Retail Banking"]
+        end
+        subgraph g3["Enhanced (6)"]
+            direction TB
+            n_cap_account_provisioning["Account Provisioning<br/>Business Capability<br/>owner: Group Operations; Inferred: Group Operations provisions accounts today (§8); the target's #lt;10-minute e…"]
+            n_cap_application_capture["Application Capture<br/>Business Capability<br/>no owner; Today a web form feeding a back-office queue with emailed hand-offs, plus branch-assisted capture (…"]
+            n_cap_compliance_management["Compliance Management<br/>Business Capability<br/>owner: Financial Crime Compliance; Today the regulator found inconsistent KYC evidence across business lines…"]
+            n_cap_customer_due_diligence["Customer Due Diligence<br/>Business Capability<br/>owner: Financial Crime Compliance; Today a manual sanctions screen with inconsistent KYC evidence across busi…"]
+            n_cap_customer_onboarding["Customer Onboarding<br/>Business Capability<br/>no owner; Today 38% of applicants abandon, 70% of applications need manual review and branch-assisted onboard…"]
+            n_cap_identity_verification["Identity Verification<br/>Business Capability<br/>no owner; Today a manual identity check by Group Operations, repeated per business line (§7 process note, §8,…"]
+        end
+        subgraph g4["New (0)"]
+            direction TB
+            empty4["none"]
+        end
+    end
+    subgraph b1["2. Value streams and business services: baseline 6, target 6"]
+        direction LR
+        subgraph g5["Retired (0)"]
+            direction TB
+            empty5["none"]
+        end
+        subgraph g6["Carried over (1)"]
+            direction TB
+            n_vs_onboard_customer_discover_choose["Discover & Choose (not assessed)<br/>Value Stream<br/>stage of Onboard Customer (order 1)"]
+        end
+        subgraph g7["Enhanced (5)"]
+            direction TB
+            n_vs_onboard_customer_activate["Activate<br/>Value Stream<br/>stage of Onboard Customer (order 5); Inferred: account opening by Group Operations exists today (§8); target:…"]
+            n_vs_onboard_customer_apply["Apply<br/>Value Stream<br/>stage of Onboard Customer (order 2); Today the web form hands applications to a back-office queue by email (§…"]
+            n_vs_onboard_customer_approve["Approve<br/>Value Stream<br/>stage of Onboard Customer (order 4); Today a supervisor signs off applications after emailed hand-off, with 7…"]
+            n_vs_onboard_customer["Onboard Customer<br/>Value Stream<br/>The onboarding journey exists today with 62% completion (§1, §2 O1.1); target: 85% completion and #lt;10 minutes…"]
+            n_vs_onboard_customer_verify["Verify<br/>Value Stream<br/>stage of Onboard Customer (order 3); Today a manual identity check then a sanctions screen, each handed over…"]
+        end
+        subgraph g8["New (0)"]
+            direction TB
+            empty8["none"]
+        end
+    end
+    subgraph b2["3. Processes and functions: baseline 8, target 8"]
+        direction LR
+        subgraph g9["Retired (0)"]
+            direction TB
+            empty9["none"]
+        end
+        subgraph g10["Carried over (3)"]
+            direction TB
+            n_fn_retail_acquisition["Retail Customer Acquisition (not assessed)<br/>Function<br/>capabilities: Customer Acquisition; performed by: Retail Banking"]
+            n_fn_sme_relationship_management["SME Relationship Management (not assessed)<br/>Function<br/>capabilities: Customer Acquisition; performed by: SME Banking"]
+            n_fn_wealth_client_acquisition["Wealth Client Acquisition (not assessed)<br/>Function<br/>capabilities: Customer Acquisition; performed by: Wealth Management"]
+        end
+        subgraph g11["Enhanced (5)"]
+            direction TB
+            n_proc_onboard_sme_customer["Onboard SME Customer<br/>Process<br/>capabilities: Customer Onboarding; performed by: Group Operations, SME Banking; Today split between SME Banki…"]
+            n_proc_provision_account["Provision Account<br/>Process<br/>capabilities: Account Provisioning; performed by: Group Operations; Inferred: Group Operations provisions acc…"]
+            n_proc_screen_customer["Screen Customer for KYC/AML<br/>Process<br/>capabilities: Customer Due Diligence; performed by: Financial Crime Compliance; Today a manual sanctions scre…"]
+            n_proc_verify_customer_identity["Verify Customer Identity<br/>Process<br/>capabilities: Identity Verification; performed by: Group Operations; Today a manual identity check by Group O…"]
+            n_fn_digital_channel_operation["Digital Channel Operation<br/>Function<br/>capabilities: Application Capture; performed by: Digital Channels; Every onboarding journey, retail, SME and…"]
+        end
+        subgraph g12["New (0)"]
+            direction TB
+            empty12["none"]
+        end
+    end
+    subgraph b3["6. Enabler: organization and people: baseline 6, target 6"]
+        direction LR
+        subgraph g13["Retired (0)"]
+            direction TB
+            empty13["none"]
+        end
+        subgraph g14["Carried over (6)"]
+            direction TB
+            n_ou_digital_channels["Digital Channels<br/>Organization Unit"]
+            n_ou_retail_banking["Retail Banking<br/>Organization Unit<br/>owns: Product Selection & Offer"]
+            n_ou_sme_banking["SME Banking<br/>Organization Unit"]
+            n_ou_wealth_management["Wealth Management<br/>Organization Unit"]
+            n_ou_financial_crime_compliance["Financial Crime Compliance (not assessed)<br/>Organization Unit<br/>owns: Compliance Management, Customer Due Diligence"]
+            n_ou_group_operations["Group Operations (not assessed)<br/>Organization Unit<br/>owns: Account Provisioning"]
+        end
+        subgraph g15["Enhanced (0)"]
+            direction TB
+            empty15["none"]
+        end
+        subgraph g16["New (0)"]
+            direction TB
+            empty16["none"]
+        end
+    end
+    subgraph b4["8. Enabler: data: baseline 1, target 1"]
+        direction LR
+        subgraph g17["Retired (0)"]
+            direction TB
+            empty17["none"]
+        end
+        subgraph g18["Carried over (1)"]
+            direction TB
+            n_bi_verified_customer_record["Verified Customer Record (not assessed)<br/>Business Information"]
+        end
+        subgraph g19["Enhanced (0)"]
+            direction TB
+            empty19["none"]
+        end
+        subgraph g20["New (0)"]
+            direction TB
+            empty20["none"]
+        end
+    end
+    subgraph b5["9. Enabler: governance: baseline 5, target 5"]
+        direction LR
+        subgraph g21["Retired (0)"]
+            direction TB
+            empty21["none"]
+        end
+        subgraph g22["Carried over (5)"]
+            direction TB
+            n_prn_digital_first["Digital first, assisted where needed (not assessed)<br/>Principle"]
+            n_prn_one_customer_one_identity["One customer, one identity (not assessed)<br/>Principle"]
+            n_con_identity_data_in_country["Customer identity data stays in-country (not assessed)<br/>Constraint"]
+            n_con_aml_ctf_act["KYC and AML checks meet the national AML/CTF Act (not assessed)<br/>Constraint"]
+            n_con_no_core_banking_change["No change to the core banking platform (not assessed)<br/>Constraint"]
+        end
+        subgraph g23["Enhanced (0)"]
+            direction TB
+            empty23["none"]
+        end
+        subgraph g24["New (0)"]
+            direction TB
+            empty24["none"]
+        end
+    end
+    classDef c0 fill:#ffffff,stroke:#9aa5b1,color:#1f2933
+    class n_cap_customer_acquisition,n_cap_customer_information_management,n_cap_lead_management,n_cap_product_selection_offer,n_vs_onboard_customer_discover_choose,n_fn_retail_acquisition,n_fn_sme_relationship_management,n_fn_wealth_client_acquisition,n_ou_financial_crime_compliance,n_ou_group_operations,n_bi_verified_customer_record,n_prn_digital_first,n_prn_one_customer_one_identity,n_con_identity_data_in_country,n_con_aml_ctf_act,n_con_no_core_banking_change c0
+    classDef c1 fill:#dbeefc,stroke:#2f80c2,color:#1f2933
+    class n_cap_account_provisioning,n_cap_application_capture,n_cap_compliance_management,n_cap_customer_due_diligence,n_cap_customer_onboarding,n_cap_identity_verification,n_vs_onboard_customer_activate,n_vs_onboard_customer_apply,n_vs_onboard_customer_approve,n_vs_onboard_customer,n_vs_onboard_customer_verify,n_proc_onboard_sme_customer,n_proc_provision_account,n_proc_screen_customer,n_proc_verify_customer_identity,n_fn_digital_channel_operation c1
+    classDef c2 fill:#eef0f3,stroke:#9aa5b1,color:#1f2933
+    class n_ou_digital_channels,n_ou_retail_banking,n_ou_sme_banking,n_ou_wealth_management c2
+    %% not modelled yet: 4. Channels
+    %% not modelled yet: 5. Locations and trust zones
+    %% not modelled yet: 7. Enabler: technology, applications and platforms
 ```
 
 </details>

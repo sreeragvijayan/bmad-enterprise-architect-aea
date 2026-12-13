@@ -153,7 +153,7 @@ class PublishPackTest(PublishTestCase):
                                     "Organization, services and processes", "Applications and integration", "Deployment and trust zones",
                                     "Migration roadmap and plateaus", "Governance, waivers and change register", "Appendix: assumptions", "Appendix: rule-check findings"])
         text = docx_text(self.repo / "publish" / "Architecture-Definition-and-Roadmap.docx")
-        for expected in ("Architecture Definition and Roadmap", "Executive and architecture review board pack", "Phases E and F", "Figure 1: Motivation line of sight",
+        for expected in ("Architecture Definition and Roadmap", "Executive and architecture review board pack", "Phases E and F", "Figure 1: Operating model transition", "Figure 2: Motivation line of sight",
                          "KYC Engine", "Towards plateau", "registered trademarks of The Open Group"):
             self.assertIn(expected, text)
 

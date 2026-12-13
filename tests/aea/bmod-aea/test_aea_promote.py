@@ -300,18 +300,19 @@ class OperatingModelViewTest(PromoteTestCase):
         self.assertEqual(code, 0, result)
         return result
 
-    def test_render_writes_operating_model_with_five_dimensions(self):
+    def test_render_writes_operating_model_with_nine_dimensions(self):
         self.write(operating_model_fixture())
         result = self.render()
         path = self.repo / "views" / "operating-model.md"
         self.assertIn(str(path), result["written"])
         text = path.read_text(encoding="utf-8")
-        for i, title in enumerate(("Capabilities and maturity uplift", "Value streams and business services", "Organization, roles and ownership",
-                                   "Locations and trust zones", "Application, data and governance backbone"), 1):
+        for i, title in enumerate(("Capabilities and maturity uplift", "Value streams and business services", "Processes and functions", "Channels",
+                                   "Locations and trust zones", "Enabler: organization and people", "Enabler: technology, applications and platforms",
+                                   "Enabler: data", "Enabler: governance"), 1):
             self.assertIn(f"## {i}. {title}", text)
         self.assertIn("| Identity Verification `cap-kyc` | Business Capability | maturity 2 | maturity 4 | enhanced | uplift +2; owner: Group Operations |", text)
         self.assertIn("| KYC Engine `app-kyc` | Logical Application Component | — | present | new |", text)
-        self.assertNotIn("proc-check-id", text)  # processes are outside the five dimensions
+        self.assertIn("| Check Identity `proc-check-id` | Process | present | retired | eliminated |", text)
         self.assertIn("trust zone: internal", text)
         self.assertIn("Trust zones: baseline internal; target internal.", text)
         self.assertIn("owns: Identity Verification", text)
@@ -329,8 +330,8 @@ class OperatingModelViewTest(PromoteTestCase):
         self.write(operating_model_fixture())
         pack, model, _ = aea_model.load(str(self.repo), None)
         dims = aea_model.operating_model(model, pack)
-        backbone = next(d for d in dims if d["key"] == "backbone")
-        self.assertEqual(backbone["counts"]["new"], 1)
+        backbone = next(d for d in dims if d["key"] == "enabler-technology")
+        self.assertEqual(backbone["counts"]["new"], 2)  # app-kyc and tsvc-hosting
         self.assertEqual(backbone["counts"]["unchanged"], 1)
         self.assertEqual(backbone["counts"]["baseline"] + backbone["counts"]["new"], backbone["counts"]["target"] + backbone["counts"]["eliminated"])
 
@@ -370,7 +371,8 @@ class OperatingModelPackTest(PromoteTestCase):
         text = docx_text(self.repo / "publish" / "Architecture-Definition-and-Roadmap.docx")
         self.assertIn("Baseline and target operating model", text)
         self.assertIn("Capabilities and maturity uplift", text)
-        self.assertIn("Application, data and governance backbone", text)
+        self.assertIn("Enabler: technology, applications and platforms", text)
+        self.assertIn("Not modelled yet: Channels, Locations and trust zones.", text)
         self.assertIn("maturity 4", text)
 
     def test_executive_pack_scoped_to_initiative(self):
