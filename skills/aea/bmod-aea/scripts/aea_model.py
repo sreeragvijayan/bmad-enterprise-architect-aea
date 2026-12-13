@@ -93,7 +93,8 @@ a Work Package that triggers, flows to or feeds a Deliverable to another lands o
 capabilities and maturity, value streams and business services, processes and functions, channels (interfaces, and any
 element tagged with an optional `channel` or `channels`) and locations and trust zones, then the enablers: organization
 and people, technology and platforms, data, and governance, when any architecture element carries a `gap` (with the operating
-model transition diagram, views/diagrams/operating-model-transition.svg, at its top unless --no-diagrams); traceability.md, each
+model transition diagram, views/diagrams/operating-model-transition.svg, a four-tier interaction model of channels, processes,
+capabilities and enablers, at its top unless --no-diagrams, and an End-to-end interaction matrix from the same graph); traceability.md, each
 Driver, Goal, Requirement and Constraint traced to the Gaps, Work Packages and Plateaus that address it, with the
 requirements nothing addresses, when the model holds one; and business-case.md, the strategic intent, outcomes,
 investment by Plateau and initiative, and readiness and risks, when manifest.yaml or an initiative carries a
@@ -122,7 +123,7 @@ import importlib.util
 import json
 import re
 import sys
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
@@ -1967,6 +1968,259 @@ def operating_model(model: Model, pack: RulePack) -> list[dict]:
     return dimensions
 
 
+# ---------------------------------------------------------------- operating model: four-tier interaction graph
+
+# The four tiers of the operational interaction model, read top to bottom: (key, title, short label, the ArchiMate®
+# element types it holds). Tier 1 also holds external-facing touchpoints (a Stakeholder, Business Actor or Business
+# Role, not an Organization Unit, with an interaction relationship to a channel or a Tier 2 element) and any element
+# tagged with an optional `channel` or `channels` whose type no tier covers. A value stream with stages is shown by
+# its stages. Nothing new is required of a model: every tier and edge is read from elements and relationships.
+INTERACTION_TIERS = (
+    ("channels", "Tier 1 — Channels and touchpoints", "Channels", ("Business Interface", "Application Interface")),
+    ("processes", "Tier 2 — Value streams and core processes", "Value streams and processes", ("Value Stream", "Business Process", "Business Function", "Business Service")),
+    ("capabilities", "Tier 3 — Business capabilities", "Capabilities", ("Capability",)),
+    ("enablers", "Tier 4 — Enablers: platforms, core applications and shared data", "Enablers",
+     ("Application Component", "Application Service", "Data Object", "Business Object", "Technology Service", "Node", "System Software")),
+)
+TOUCHPOINT_KINDS = ("Stakeholder", "Business Actor", "Business Role")
+INTERACTION_TYPES = ("flow", "triggering", "serving", "realization", "access", "association")  # drawn as edges, in this order of precedence
+STRUCTURE_TYPES = ("assignment", "composition", "aggregation")  # an interface's provider or the service it offers; a hop of a collapsed path
+# Elements no tier draws that a two-step path may pass through, collapsed into one edge "via" them: behaviour and
+# deployment detail behind an enabler. People, motivation, locations and implementation elements never bridge.
+BRIDGE_KINDS = {"Application Function", "Application Process", "Application Interaction", "Application Event", "Technology Function",
+                "Technology Process", "Technology Interaction", "Technology Event", "Technology Interface", "Artifact", "Device",
+                "Business Event", "Business Interaction", "Contract", "Representation", "Product"}
+# Cross-tier edges point towards the work being done: channels into processes, capabilities into the processes and
+# stages they enable, enablers into capabilities, processes and channels. An edge runs from the higher rank to the lower.
+TIER_FLOW_RANK = {"enablers": 3, "channels": 2, "capabilities": 1, "processes": 0}
+CHANGE_WORD = {"new": "new", "enhanced": "enhanced", "eliminated": "retiring"}
+
+
+def operating_interactions(model: Model, pack: RulePack, cap: int | None = None) -> dict:
+    """The operating model as four tiers of interacting elements, and the directed edges between them, read from the
+    model's serving, triggering, flow, realization, access and association relationships (and an interface's
+    assignment, composition or aggregation). A two-step path through an element no tier draws collapses into one
+    edge, `via` that element. With `cap`, a tier holding more than `cap` elements first rolls sub-capabilities up into
+    their top-level capability (value stream stages into their value stream), then keeps the `cap - 1` elements with a
+    roadmap delta or cross-tier edges first; the rest are omitted, and paths through them collapse as above."""
+    kind = {e: archimate_type(el, pack) for e, el in model.elements.items()}
+    stream_parent, cap_parent = value_stream_parents(model, pack), capability_parents(model, pack)
+    tier_kinds = {k: key for key, _, _, kinds in INTERACTION_TIERS for k in kinds}
+    rels = [r for r in model.relationships if r.get("source") in model.elements and r.get("target") in model.elements and r.get("source") != r.get("target")
+            and kind[r["source"]] not in IMPLEMENTATION_TYPES and kind[r["target"]] not in IMPLEMENTATION_TYPES]
+    staged = set(stream_parent.values())
+    tier = {e: tier_kinds[kind[e]] for e in model.elements if kind[e] in tier_kinds and e not in staged}
+    for e, el in model.elements.items():
+        if kind[e] not in tier_kinds and kind[e] not in IMPLEMENTATION_TYPES and kind[e] not in TOUCHPOINT_KINDS and el.get("_layer") != "motivation" and channel_tags(el):
+            tier[e] = "channels"
+    for rel in rels:
+        if rel.get("type") not in INTERACTION_TYPES:
+            continue
+        for near, far in ((rel["source"], rel["target"]), (rel["target"], rel["source"])):
+            if kind[near] in TOUCHPOINT_KINDS and model.elements[near].get("type") != "Organization Unit" and tier.get(far) in ("channels", "processes") and kind[far] not in TOUCHPOINT_KINDS:
+                tier[near] = "channels"
+
+    def top(e, parents):
+        trail = {e}
+        while e in parents and parents[e] not in trail:
+            e = parents[e]
+            trail.add(e)
+        return e
+
+    alias, rolled = {}, set()  # rolled-up element -> the element drawn for it
+    if cap:
+        for key, parents, kinds in (("capabilities", cap_parent, ("Capability",)), ("processes", stream_parent, ("Value Stream",))):
+            members = [e for e, t in tier.items() if t == key]
+            if len(members) > cap and any(e in parents for e in members):
+                rolled.add(key)
+                for e in members:
+                    if e in parents:
+                        alias[e] = top(e, parents)
+                for e in set(alias.values()):
+                    if kind[e] in kinds:
+                        tier[e] = key
+                for e in alias:
+                    tier.pop(e, None)
+    end = lambda e: alias.get(e, e)
+
+    def edges_for(drawn: set) -> list[dict]:
+        found, out = {}, defaultdict(list)
+
+        def orient(s, t):
+            if tier[s] != tier[t] and TIER_FLOW_RANK[tier[s]] < TIER_FLOW_RANK[tier[t]]:
+                return t, s
+            return s, t
+
+        for rel in rels:
+            typ = rel.get("type")
+            if typ in INTERACTION_TYPES + STRUCTURE_TYPES:
+                out[rel["source"]].append((typ, rel["target"]))
+            s, t = end(rel["source"]), end(rel["target"])
+            if s == t or s not in drawn or t not in drawn:
+                continue
+            if typ in INTERACTION_TYPES or (typ in STRUCTURE_TYPES and "channels" in (tier[s], tier[t]) and tier[s] != tier[t]):
+                s, t = orient(s, t)
+                edge = found.setdefault((s, t), {"source": s, "target": t, "types": [], "via": [], "derived": False})
+                if typ not in edge["types"]:
+                    edge["types"].append(typ)
+                edge["via"] += [v for v in (rel["source"], rel["target"]) if v in alias and v not in edge["via"]]
+        linked = {frozenset((e["source"], e["target"])) for e in found.values()}
+        # an omitted tier element (capped out) or a bridge kind; a rolled-up element is drawn as its parent instead
+        bridges = {e for e in model.elements if e not in drawn and e not in alias and (kind[e] in BRIDGE_KINDS or e in tier)}
+        for a in sorted(model.elements):
+            for r1, m in out[a]:
+                if m not in bridges:
+                    continue
+                for r2, b in out[m]:
+                    s, t = end(a), end(b)
+                    if s == t or s not in drawn or t not in drawn or frozenset((s, t)) in linked or not ({r1, r2} & set(INTERACTION_TYPES)):
+                        continue
+                    s, t = orient(s, t)
+                    edge = found.setdefault((s, t), {"source": s, "target": t, "types": [], "via": [], "derived": True})
+                    typ = r2 if r2 in INTERACTION_TYPES else r1
+                    if typ not in edge["types"]:
+                        edge["types"].append(typ)
+                    if m not in edge["via"]:
+                        edge["via"].append(m)
+        # Channel reach: a channel offering a service that serves a Tier 2 element reaches that element, even when the
+        # service is drawn, so the diagram shows channels feeding processes and not only the services between them.
+        for c in sorted(e for e in drawn if tier[e] == "channels"):
+            for r1, m in out[c]:
+                if kind[m] in TOUCHPOINT_KINDS or end(m) == c:
+                    continue
+                for r2, b in out[m]:
+                    p = end(b)
+                    if p in drawn and tier[p] == "processes" and r2 in INTERACTION_TYPES and frozenset((c, p)) not in linked:
+                        edge = found.setdefault((c, p), {"source": c, "target": p, "types": [], "via": [], "derived": True})
+                        if r2 not in edge["types"]:
+                            edge["types"].append(r2)
+                        if m not in edge["via"]:
+                            edge["via"].append(m)
+        # a channel's assignment to the service it offers is shown by the reach edge through that service instead
+        reach_via = {(e["source"], v) for e in found.values() if e["derived"] and tier[e["source"]] == "channels" for v in e["via"]}
+        for k in [k for k, e in found.items() if not e["derived"] and set(e["types"]) <= set(STRUCTURE_TYPES)
+                  and ((k[0], k[1]) in reach_via or (k[1], k[0]) in reach_via)]:
+            del found[k]
+        edges = []
+        for edge in found.values():
+            edge["types"].sort(key=(INTERACTION_TYPES + STRUCTURE_TYPES).index)
+            edge["type"] = edge["types"][0]
+            edge["cross"] = tier[edge["source"]] != tier[edge["target"]]
+            edges.append(edge)
+        return sorted(edges, key=lambda e: ([k for k, *_ in INTERACTION_TIERS].index(tier[e["source"]]), name(model, e["source"]), name(model, e["target"]), e["source"], e["target"]))
+
+    candidates = set(tier)
+    first = edges_for(candidates)
+    cross, degree = Counter(), Counter()
+    for e in first:
+        for n in (e["source"], e["target"]):
+            degree[n] += 1
+            cross[n] += e["cross"]
+    stage_rank = lambda e: (0, name(model, stream_parent[e]), model.elements[e]["order"] if isinstance(model.elements[e].get("order"), int) else 10**6) if e in stream_parent else (1, "", 0)
+    tiers, drawn = [], set()
+    for key, title, short, kinds in INTERACTION_TIERS:
+        members = [e for e, t in tier.items() if t == key]
+        type_rank = lambda e: kinds.index(kind[e]) if kind[e] in kinds else len(kinds)
+        members.sort(key=lambda e: (stage_rank(e), type_rank(e), name(model, e), e))
+        shown, omitted = members, []
+        if cap and len(members) > cap:
+            delta = lambda e: model.elements[e].get("gap") in CHANGE_WORD
+            ranked = sorted(members, key=lambda e: (-(2 * delta(e) + bool(cross[e])), -cross[e], -degree[e], name(model, e), e))
+            keep = set(ranked[:cap - 1])
+            shown, omitted = [e for e in members if e in keep], [e for e in members if e not in keep]
+        drawn |= set(shown)
+        elements = len(members) + sum(p in members for p in alias.values())  # before any roll-up
+        tiers.append({"key": key, "title": title, "short": short, "types": list(kinds), "ids": shown, "omitted": omitted, "elements": elements, "rolled_up": key in rolled})
+    edges = edges_for(drawn) if drawn != candidates else first
+    rolled_into = defaultdict(list)
+    for child, parent in alias.items():
+        rolled_into[parent].append(child)
+    for t in tiers:
+        nodes = []
+        for e in t["ids"]:
+            el, gap = model.elements[e], model.elements[e].get("gap")
+            detail = []
+            if e in stream_parent:
+                detail.append(f"stage of {name(model, stream_parent[e])}")
+            children = sorted(rolled_into.get(e, []), key=lambda c: (name(model, c), c))
+            if children:
+                moved = Counter(model.elements[c].get("gap") for c in children if model.elements[c].get("gap") in CHANGE_WORD)
+                detail.append(f"rolls up {len(children)}" + (": " + ", ".join(f"{moved[g]} {CHANGE_WORD[g]}" for g in CHANGE_WORD if moved[g]) if moved else ""))
+            if t["key"] == "channels" and kind[e] not in ("Business Interface", "Application Interface") and channel_tags(el):
+                detail.append("channels: " + ", ".join(channel_tags(el)))
+            nodes.append({"id": e, "name": name(model, e), "type": el.get("type", kind[e]), "kind": kind[e], "tier": t["key"], "change": gap or "not assessed",
+                          "detail": "; ".join(detail), "members": children})
+        t["nodes"] = nodes
+        del t["ids"]
+    return {"tiers": tiers, "edges": edges, "capped": bool(cap), "tier_of": {e: tier[e] for e in drawn}, "alias": alias}
+
+
+def change_suffix(model: Model, eid: str) -> str:
+    word = CHANGE_WORD.get(model.elements[eid].get("gap"))
+    return f" ({word})" if word else ""
+
+
+def interaction_matrix(model: Model, graph: dict) -> list[dict]:
+    """One row per Tier 2 element: the channels that reach it, the capabilities it is linked to, and the enablers
+    linked to it or to those capabilities, all read from the edges of `graph` (`operating_interactions`)."""
+    tier_of = graph["tier_of"]
+    near = defaultdict(set)
+    for e in graph["edges"]:
+        near[e["source"]].add(e["target"])
+        near[e["target"]].add(e["source"])
+    by_name = lambda ids: sorted(ids, key=lambda i: (name(model, i), i))
+    rows = []
+    processes = next(t for t in graph["tiers"] if t["key"] == "processes")["nodes"]
+    for node in processes:
+        p = node["id"]
+        caps = {n for n in near[p] if tier_of.get(n) == "capabilities"}
+        rows.append({"id": p, "channels": by_name(n for n in near[p] if tier_of.get(n) == "channels"), "capabilities": by_name(caps),
+                     "enablers": by_name({n for x in caps | {p} for n in near[x] if tier_of.get(n) == "enablers"})})
+    return rows
+
+
+def render_interactions(model: Model, pack: RulePack) -> list[str]:
+    """The End-to-end interaction matrix section of operating-model.md: the whole four-tier graph, never capped."""
+    graph = operating_interactions(model, pack)
+    if not any(t["nodes"] for t in graph["tiers"]):
+        return []
+    label = lambda e: f"{cell_text(name(model, e))}{change_suffix(model, e)}"
+    labels = lambda ids: "; ".join(label(e) for e in ids) or "—"
+    lines = ["", "## End-to-end interaction matrix", "",
+             "How the operating model interacts, channel to process to capability to enabler: the four tiers of the operating model transition diagram, "
+             "read from the model's serving, triggering, flow, realization, access and association relationships. A two-step path through an element "
+             "no tier shows (an application function, an artifact, a device) counts as one link, named under Via. "
+             "Changes from baseline to target are marked (new), (enhanced) or (retiring).", "",
+             "| Tier | Elements | New | Enhanced | Retiring |", "|---|---|---|---|---|"]
+    for t in graph["tiers"]:
+        moved = Counter(n["change"] for n in t["nodes"])
+        lines.append(f"| {t['title']} | {len(t['nodes'])} | {moved['new']} | {moved['enhanced']} | {moved['eliminated']} |")
+    rows = interaction_matrix(model, graph)
+    if rows:
+        lines += ["", "| Channel (Tier 1) | Value stream or process (Tier 2) | Capability (Tier 3) | Enabler (Tier 4) |", "|---|---|---|---|"]
+        lines += [f"| {labels(r['channels'])} | {label(r['id'])} `{r['id']}` | {labels(r['capabilities'])} | {labels(r['enablers'])} |" for r in rows]
+    near = defaultdict(set)
+    for e in graph["edges"]:
+        near[e["source"]].add(e["target"])
+        near[e["target"]].add(e["source"])
+    reached, queue = {r["id"] for r in rows}, deque(r["id"] for r in rows)  # anything connected, however indirectly, to Tier 2
+    while queue:
+        for n in near[queue.popleft()] - reached:
+            reached.add(n)
+            queue.append(n)
+    loose = [n["id"] for t in graph["tiers"] if t["key"] != "processes" for n in t["nodes"] if n["id"] not in reached]
+    if loose:
+        lines += ["", "Not connected to any value stream or process yet: " + ", ".join(label(e) for e in loose) + "."]
+    tier_title = {t["key"]: t["title"].split(" — ")[0] for t in graph["tiers"]}
+    if graph["edges"]:
+        lines += ["", "### Interactions", "", "| From | To | Relationship | Via |", "|---|---|---|---|"]
+        for e in graph["edges"]:
+            s, t = e["source"], e["target"]
+            lines.append(f"| {label(s)} ({tier_title[graph['tier_of'][s]]}) | {label(t)} ({tier_title[graph['tier_of'][t]]}) | "
+                         f"{', '.join(e['types'])}{' (collapsed path)' if e['derived'] else ''} | {', '.join(cell_text(name(model, v)) for v in e['via']) or '—'} |")
+    return lines
+
+
 def dimension_types_text(d: dict) -> str:
     types = d["types"]
     return ", ".join(types[:-1]) + " or " + types[-1] if len(types) > 1 else types[0]
@@ -1999,7 +2253,8 @@ def render_operating_model(model: Model, pack: RulePack, diagram: bool = False) 
              "optional `channel` or `channels` tags and `owns` links; nothing is inferred.", ""]
     if diagram:
         lines += [f"![Operating model transition](diagrams/{OPERATING_MODEL_DIAGRAM}.svg)", "",
-                  f"_What is retired, carried over, enhanced and new in each dimension. [Mermaid source](diagrams/{OPERATING_MODEL_DIAGRAM}.mmd); all diagrams in [diagrams.md](diagrams.md)._", ""]
+                  f"_The four tiers of the operating model (channels, value streams and processes, capabilities, enablers), how they interact, "
+                  f"and what is new, enhanced or retiring. [Mermaid source](diagrams/{OPERATING_MODEL_DIAGRAM}.mmd); all diagrams in [diagrams.md](diagrams.md)._", ""]
     lines += ["## Summary", "", "| Dimension | Group | Baseline | Target | New | Enhanced | Retired | Unchanged | Not assessed |", "|---|---|---|---|---|---|---|---|---|"]
     for d in dimensions:
         c = d["counts"]
@@ -2007,6 +2262,7 @@ def render_operating_model(model: Model, pack: RulePack, diagram: bool = False) 
     empty = [d["short"] for d in dimensions if not d["rows"]]
     if empty:
         lines += ["", f"Not modelled yet: {', '.join(empty)}."]
+    lines += render_interactions(model, pack)
     for i, d in enumerate(dimensions, 1):
         lines += ["", f"## {i}. {d['title']}", ""]
         if not d["rows"]:

@@ -1184,8 +1184,8 @@ def brief_operating_model(doc: Doc, r: Reader, by_slug: dict):
           f"{total('eliminated')}. Most change falls in: {some([d.get('short', d['title']).lower() for d in moving], 4) or 'no dimension yet'}.")
     picture = by_slug.get(SECTION_DIAGRAMS["operating-model"][0])
     if picture is not None:
-        doc.diagram(dataclasses.replace(picture, phase="baseline to target", summary="What is retired, carried over, enhanced and new in each "
-                                        "operating model dimension; the tiles count elements in the baseline and in the target."))
+        doc.diagram(dataclasses.replace(picture, phase="baseline to target", summary="How channels, value streams and processes, capabilities "
+                                        "and enablers interact end to end, with what is new, enhanced or retiring highlighted on each."))
 
 
 def brief_scorecard(doc: Doc, r: Reader):

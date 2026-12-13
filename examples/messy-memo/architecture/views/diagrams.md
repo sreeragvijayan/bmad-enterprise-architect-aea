@@ -12,7 +12,7 @@ Each diagram is a self-contained SVG picture, which any Markdown viewer or brows
 | [Value stream flow](#value-stream-flow) | Phase B | [SVG](diagrams/value-stream-flow.svg), [Mermaid](diagrams/value-stream-flow.mmd) |
 | [Application integration flow](#application-integration-flow) | Phase C | [SVG](diagrams/application-integration-flow.svg), [Mermaid](diagrams/application-integration-flow.mmd) |
 | [Deployment and trust zones](#deployment-and-trust-zones) | Phase D | [SVG](diagrams/deployment-and-trust-zones.svg), [Mermaid](diagrams/deployment-and-trust-zones.mmd) |
-| [Operating model transition](#operating-model-transition) | Phases B to D | [SVG](diagrams/operating-model-transition.svg), [Mermaid](diagrams/operating-model-transition.mmd) |
+| [Operating model transition: four-tier interaction model](#operating-model-transition-four-tier-interaction-model) | Phases B to D | [SVG](diagrams/operating-model-transition.svg), [Mermaid](diagrams/operating-model-transition.mmd) |
 | [Transition plateaus](#transition-plateaus) | Phases E and F | [SVG](diagrams/transition-plateaus.svg), [Mermaid](diagrams/transition-plateaus.mmd) |
 | [Migration roadmap](#migration-roadmap) | Phases E and F | [SVG](diagrams/migration-roadmap.svg), [Mermaid](diagrams/migration-roadmap.mmd) |
 | [Governance and drift](#governance-and-drift) | Phases G and H | [SVG](diagrams/governance-and-drift.svg), [Mermaid](diagrams/governance-and-drift.mmd) |
@@ -325,216 +325,80 @@ flowchart LR
 
 </details>
 
-## Operating model transition
+## Operating model transition: four-tier interaction model
 
-_Phases B to D._ How the operating model moves from baseline to target: capabilities, value streams and services, processes, channels and locations, then the enablers (organization and people, technology and platforms, data, governance). Per dimension, what is retired, carried over, enhanced and new, read from each element's `gap`; the tiles count elements in the baseline and in the target.
+_Phases B to D._ How the operating model works end to end, and what changes: channels and touchpoints, value streams and core processes, business capabilities, and the enablers beneath them (platforms, core applications and shared data), with the interactions between them read from the model's relationships. NEW and ENHANCED elements are highlighted, RETIRING ones dashed; the rest carry over unchanged.
 
-![Operating model transition](diagrams/operating-model-transition.svg)
+![Operating model transition: four-tier interaction model](diagrams/operating-model-transition.svg)
 
 <details><summary>Mermaid source</summary>
 
 ```mermaid
-flowchart LR
-    subgraph b0["1. Capabilities and maturity uplift: baseline 3, target 3"]
+flowchart TB
+    subgraph tier1["Tier 1 — Channels and touchpoints"]
         direction LR
-        subgraph g1["Retired (0)"]
-            direction TB
-            empty1["none"]
-        end
-        subgraph g2["Carried over (0)"]
-            direction TB
-            empty2["none"]
-        end
-        subgraph g3["Enhanced (3)"]
-            direction TB
-            n_cap_customer_identity_management["Customer Identity Management<br/>Business Capability<br/>no owner; From KYC evidence held inconsistently across retail, business banking and wealth to one verified id…"]
-            n_cap_customer_onboarding["Customer Onboarding<br/>Business Capability<br/>no owner; From mostly manual handling that takes days to end-to-end digital onboarding on the phone, with bra…"]
-            n_cap_identity_verification["Identity Verification<br/>Business Capability<br/>no owner; From checks run separately and inconsistently by each line to one verification to a consistent KYC…"]
-        end
-        subgraph g4["New (0)"]
-            direction TB
-            empty4["none"]
-        end
+        n_aif_branch_workstation["Branch Workstation<br/>Application Interface"]
+        n_aif_mobile_channel["Mobile Channel<br/>Application Interface"]
+        n_role_applicant["Applicant<br/>Role"]
     end
-    subgraph b1["2. Value streams and business services: baseline 5, target 6"]
+    subgraph tier2["Tier 2 — Value streams and core processes"]
         direction LR
-        subgraph g5["Retired (0)"]
-            direction TB
-            empty5["none"]
-        end
-        subgraph g6["Carried over (1)"]
-            direction TB
-            n_vs_onboard_customer["Onboard a Customer (not assessed)<br/>Value Stream"]
-        end
-        subgraph g7["Enhanced (4)"]
-            direction TB
-            n_vs_onboard_customer_open_account["Open Account<br/>Value Stream<br/>stage of Onboard a Customer (order 3); Faster than today's wait of days; target time not yet set (O1.2)."]
-            n_vs_onboard_customer_start_application["Start Application<br/>Value Stream<br/>stage of Onboard a Customer (order 1); Applicants can start and continue end to end on their phone; branches…"]
-            n_vs_onboard_customer_verify_identity["Verify Identity<br/>Value Stream<br/>stage of Onboard a Customer (order 2); Verified once and reused across retail, business banking and wealth, w…"]
-            n_bsvc_account_opening["Account Opening<br/>Business Service<br/>End to end on the phone and faster than today's wait of days."]
-        end
-        subgraph g8["New (1)"]
-            direction TB
-            n_bsvc_identity_verification["Identity Verification<br/>Business Service<br/>No shared verification exists today; each line's evidence is inconsistent."]
-        end
+        n_proc_digital_self_service_onboarding["Digital Self-Service Onboarding (NEW)<br/>Process"]
+        n_proc_manual_application_handling["Manual Application Handling (ENHANCED)<br/>Process"]
+        n_fn_identity_checking["Identity Checking (ENHANCED)<br/>Function"]
+        n_fn_kyc_evidence_keeping["KYC Evidence Keeping (ENHANCED)<br/>Function"]
+        n_bsvc_account_opening["Account Opening (ENHANCED)<br/>Business Service"]
+        n_processes__more["+3 more<br/>see operating-model.md"]
     end
-    subgraph b2["3. Processes and functions: baseline 4, target 5"]
+    subgraph tier3["Tier 3 — Business capabilities"]
         direction LR
-        subgraph g9["Retired (0)"]
-            direction TB
-            empty9["none"]
-        end
-        subgraph g10["Carried over (1)"]
-            direction TB
-            n_proc_assisted_onboarding["Assisted Onboarding (not assessed)<br/>Process<br/>capabilities: Customer Onboarding; performed by: Branches, Broker"]
-        end
-        subgraph g11["Enhanced (3)"]
-            direction TB
-            n_proc_manual_application_handling["Manual Application Handling<br/>Process<br/>capabilities: Customer Onboarding; performed by: Operations; Fewer applications need a person; Finance's cost…"]
-            n_fn_identity_checking["Identity Checking<br/>Function<br/>capabilities: Identity Verification; performed by: Operations; One consistent standard across the three lines…"]
-            n_fn_kyc_evidence_keeping["KYC Evidence Keeping<br/>Function<br/>capabilities: Customer Identity Management; From inconsistent evidence across retail, business banking and we…"]
-        end
-        subgraph g12["New (1)"]
-            direction TB
-            n_proc_digital_self_service_onboarding["Digital Self-Service Onboarding<br/>Process<br/>capabilities: Customer Onboarding; performed by: Applicant; Customers cannot do the whole thing on their phon…"]
-        end
+        n_cap_customer_onboarding["Customer Onboarding (ENHANCED)<br/>Business Capability"]
+        n_cap_identity_verification["Identity Verification (ENHANCED)<br/>Business Capability"]
+        n_cap_customer_identity_management["Customer Identity Management (ENHANCED)<br/>Business Capability"]
     end
-    subgraph b3["4. Channels: baseline 2, target 2"]
+    subgraph tier4["Tier 4 — Enablers: platforms, core applications and shared data"]
         direction LR
-        subgraph g13["Retired (0)"]
-            direction TB
-            empty13["none"]
-        end
-        subgraph g14["Carried over (2)"]
-            direction TB
-            n_aif_branch_workstation["Branch Workstation (not assessed)<br/>Application Interface<br/>interface of: Digital Onboarding"]
-            n_aif_mobile_channel["Mobile Channel (not assessed)<br/>Application Interface<br/>interface of: Online Banking"]
-        end
-        subgraph g15["Enhanced (0)"]
-            direction TB
-            empty15["none"]
-        end
-        subgraph g16["New (0)"]
-            direction TB
-            empty16["none"]
-        end
+        n_app_digital_onboarding["Digital Onboarding (NEW)<br/>Logical Application Component"]
+        n_asvc_identity_check["Identity Check (ENHANCED)<br/>Information System Service"]
+        n_asvc_application_capture["Application Capture (NEW)<br/>Information System Service"]
+        n_app_online_banking["Online Banking (ENHANCED)<br/>Physical Application Component"]
+        n_app_identity_verification["Identity Verification (ENHANCED)<br/>Logical Application Component"]
+        n_enablers__more["+20 more<br/>see operating-model.md"]
     end
-    subgraph b4["6. Enabler: organization and people: baseline 8, target 8"]
-        direction LR
-        subgraph g17["Retired (0)"]
-            direction TB
-            empty17["none"]
-        end
-        subgraph g18["Carried over (7)"]
-            direction TB
-            n_ou_branches["Branches (not assessed)<br/>Organization Unit"]
-            n_act_broker["Broker (not assessed)<br/>Actor"]
-            n_ou_business_banking["Business Banking (not assessed)<br/>Organization Unit"]
-            n_ou_retail_banking["Retail Banking (not assessed)<br/>Organization Unit"]
-            n_ou_risk["Risk (not assessed)<br/>Organization Unit"]
-            n_ou_wealth["Wealth (not assessed)<br/>Organization Unit"]
-            n_role_applicant["Applicant (not assessed)<br/>Role"]
-        end
-        subgraph g19["Enhanced (1)"]
-            direction TB
-            n_ou_operations["Operations<br/>Organization Unit<br/>Handles fewer applications by hand; whether it keeps identity checks is open."]
-        end
-        subgraph g20["New (0)"]
-            direction TB
-            empty20["none"]
-        end
-    end
-    subgraph b5["7. Enabler: technology, applications and platforms: baseline 14, target 21"]
-        direction LR
-        subgraph g21["Retired (1)"]
-            direction TB
-            n_app_wealth_onboarding_tool["Wealth Onboarding Tool<br/>Physical Application Component"]
-        end
-        subgraph g22["Carried over (9)"]
-            direction TB
-            n_app_core_banking["Core Banking<br/>Logical Application Component"]
-            n_asvc_account_setup["Account Setup<br/>Information System Service"]
-            n_node_core_banking_host["Core Banking Host<br/>Physical Technology Component"]
-            n_sys_core_banking_platform["Core Banking Platform Software<br/>Logical Technology Component"]
-            n_tsvc_core_banking_hosting["Core Banking Hosting<br/>Technology Service"]
-            n_net_data_centre_lan["Data Centre LAN<br/>Communication Network"]
-            n_app_crm["Customer Relationship Management (not assessed)<br/>Logical Application Component"]
-            n_sys_relational_database["Relational Database Engine (not assessed)<br/>Logical Technology Component"]
-            n_path_core_banking_link["Core Banking Link (not assessed)<br/>Path"]
-        end
-        subgraph g23["Enhanced (4)"]
-            direction TB
-            n_app_idv_product["IDV Product<br/>Physical Application Component<br/>Keeps all KYC evidence, not some of it."]
-            n_app_identity_verification["Identity Verification<br/>Logical Application Component<br/>Keeps all evidence in one store and serves it to every line."]
-            n_app_online_banking["Online Banking<br/>Physical Application Component<br/>A full mobile onboarding journey instead of a form that drops into a queue."]
-            n_asvc_identity_check["Identity Check<br/>Information System Service<br/>Done once per customer and reused by every line."]
-        end
-        subgraph g24["New (8)"]
-            direction TB
-            n_app_digital_onboarding["Digital Onboarding<br/>Logical Application Component"]
-            n_asvc_application_capture["Application Capture<br/>Information System Service"]
-            n_asvc_kyc_evidence_retrieval["KYC Evidence Retrieval<br/>Information System Service"]
-            n_node_onboarding_platform["Onboarding Platform<br/>Physical Technology Component"]
-            n_dev_rack_server["Rack Server<br/>Device"]
-            n_sys_container_runtime["Container Runtime<br/>Logical Technology Component"]
-            n_tsvc_application_hosting["Application Hosting<br/>Technology Service"]
-            n_tsvc_relational_data["Relational Data Service<br/>Technology Service"]
-        end
-    end
-    subgraph b6["8. Enabler: data: baseline 5, target 5"]
-        direction LR
-        subgraph g25["Retired (1)"]
-            direction TB
-            n_dcmp_kyc_spreadsheet["Operations KYC Spreadsheet<br/>Physical Data Component"]
-        end
-        subgraph g26["Carried over (3)"]
-            direction TB
-            n_data_account_application["Account Application (not assessed)<br/>Data Entity"]
-            n_data_customer["Customer (not assessed)<br/>Data Entity"]
-            n_info_kyc_evidence["KYC Evidence (not assessed)<br/>Business Information"]
-        end
-        subgraph g27["Enhanced (1)"]
-            direction TB
-            n_data_kyc_evidence_record["KYC Evidence Record<br/>Data Entity<br/>From copies scattered across the IDV product, a spreadsheet and each line to one record."]
-        end
-        subgraph g28["New (1)"]
-            direction TB
-            n_dcmp_kyc_store["KYC Evidence Store<br/>Logical Data Component"]
-        end
-    end
-    subgraph b7["9. Enabler: governance: baseline 4, target 4"]
-        direction LR
-        subgraph g29["Retired (0)"]
-            direction TB
-            empty29["none"]
-        end
-        subgraph g30["Carried over (4)"]
-            direction TB
-            n_con_credit_decisions_excluded["Credit decisions are excluded (not assessed)<br/>Constraint"]
-            n_con_tc_kyc_evidence_bank_hosted["KYC evidence stays on bank-controlled hosting (not assessed)<br/>Constraint"]
-            n_con_mc_kyc_remediation_deadline["KYC remediation complete by the end of next financial year (not assessed)<br/>Constraint"]
-            n_con_no_core_banking_replacement["No core banking replacement (not assessed)<br/>Constraint"]
-        end
-        subgraph g31["Enhanced (0)"]
-            direction TB
-            empty31["none"]
-        end
-        subgraph g32["New (0)"]
-            direction TB
-            empty32["none"]
-        end
-    end
-    classDef c0 fill:#dbeefc,stroke:#2f80c2,color:#1f2933
-    class n_cap_customer_identity_management,n_cap_customer_onboarding,n_cap_identity_verification,n_vs_onboard_customer_open_account,n_vs_onboard_customer_start_application,n_vs_onboard_customer_verify_identity,n_bsvc_account_opening,n_proc_manual_application_handling,n_fn_identity_checking,n_fn_kyc_evidence_keeping,n_ou_operations,n_app_idv_product,n_app_identity_verification,n_app_online_banking,n_asvc_identity_check,n_data_kyc_evidence_record c0
-    classDef c1 fill:#ffffff,stroke:#9aa5b1,color:#1f2933
-    class n_vs_onboard_customer,n_proc_assisted_onboarding,n_aif_branch_workstation,n_aif_mobile_channel,n_ou_branches,n_act_broker,n_ou_business_banking,n_ou_retail_banking,n_ou_risk,n_ou_wealth,n_role_applicant,n_app_crm,n_sys_relational_database,n_path_core_banking_link,n_data_account_application,n_data_customer,n_info_kyc_evidence,n_con_credit_decisions_excluded,n_con_tc_kyc_evidence_bank_hosted,n_con_mc_kyc_remediation_deadline,n_con_no_core_banking_replacement c1
-    classDef c2 fill:#d3f0dc,stroke:#2f9e5b,color:#1f2933
-    class n_bsvc_identity_verification,n_proc_digital_self_service_onboarding,n_app_digital_onboarding,n_asvc_application_capture,n_asvc_kyc_evidence_retrieval,n_node_onboarding_platform,n_dev_rack_server,n_sys_container_runtime,n_tsvc_application_hosting,n_tsvc_relational_data,n_dcmp_kyc_store c2
-    classDef c3 fill:#f9d6d6,stroke:#c43c3c,color:#1f2933,stroke-dasharray:5 3
-    class n_app_wealth_onboarding_tool,n_dcmp_kyc_spreadsheet c3
-    classDef c4 fill:#eef0f3,stroke:#9aa5b1,color:#1f2933
-    class n_app_core_banking,n_asvc_account_setup,n_node_core_banking_host,n_sys_core_banking_platform,n_tsvc_core_banking_hosting,n_net_data_centre_lan c4
-    %% not modelled yet: 5. Locations and trust zones
+    n_role_applicant -->|serving| n_bsvc_account_opening
+    n_role_applicant -->|assignment| n_proc_digital_self_service_onboarding
+    n_aif_branch_workstation -.->|via Application Capture| n_proc_digital_self_service_onboarding
+    n_aif_mobile_channel -.->|via Application Capture| n_proc_digital_self_service_onboarding
+    n_proc_digital_self_service_onboarding -.->|realization| n_bsvc_account_opening
+    n_fn_identity_checking -.->|via Identity Verification| n_proc_digital_self_service_onboarding
+    n_cap_customer_identity_management -.->|realization| n_fn_kyc_evidence_keeping
+    n_cap_customer_onboarding -.->|realization| n_proc_digital_self_service_onboarding
+    n_cap_customer_onboarding -.->|realization| n_proc_manual_application_handling
+    n_cap_identity_verification -.->|realization| n_fn_identity_checking
+    n_asvc_application_capture -.->|via Assisted Onboarding| n_bsvc_account_opening
+    n_asvc_application_capture -.->|via Assisted Onboarding| n_cap_customer_onboarding
+    n_asvc_application_capture -->|serving| n_proc_digital_self_service_onboarding
+    n_app_digital_onboarding -.->|via Application Capture| n_asvc_application_capture
+    n_app_digital_onboarding -->|composition| n_aif_branch_workstation
+    n_app_digital_onboarding -.->|realization| n_cap_customer_onboarding
+    n_app_digital_onboarding -.->|flow| n_app_identity_verification
+    n_asvc_identity_check -->|serving| n_app_digital_onboarding
+    n_asvc_identity_check -->|serving| n_proc_digital_self_service_onboarding
+    n_asvc_identity_check -->|serving| n_fn_identity_checking
+    n_app_identity_verification -.->|realization| n_cap_customer_identity_management
+    n_app_identity_verification -.->|realization| n_asvc_identity_check
+    n_app_identity_verification -.->|realization| n_cap_identity_verification
+    n_app_online_banking -.->|realization| n_app_digital_onboarding
+    n_app_online_banking -->|composition| n_aif_mobile_channel
+    classDef tierNew fill:#d3f0dc,stroke:#2f9e5b,stroke-width:2.6px,color:#1f2933
+    classDef tierEnhanced fill:#dbeefc,stroke:#2f80c2,stroke-width:2.6px,color:#1f2933
+    classDef tierCarried fill:#ffffff,stroke:#9aa5b1,stroke-width:1.2px,color:#1f2933
+    classDef tierRetiring fill:#f5f7fa,stroke:#9aa5b1,stroke-width:1.4px,color:#1f2933,stroke-dasharray:5 3
+    classDef tierMore fill:#ffffff,stroke:#cbd2d9,color:#52606d,stroke-dasharray:5 3
+    class n_proc_digital_self_service_onboarding,n_app_digital_onboarding,n_asvc_application_capture tierNew
+    class n_proc_manual_application_handling,n_fn_identity_checking,n_fn_kyc_evidence_keeping,n_bsvc_account_opening,n_cap_customer_onboarding,n_cap_identity_verification,n_cap_customer_identity_management,n_asvc_identity_check,n_app_online_banking,n_app_identity_verification tierEnhanced
+    class n_aif_branch_workstation,n_aif_mobile_channel,n_role_applicant tierCarried
+    class n_processes__more,n_enablers__more tierMore
 ```
 
 </details>

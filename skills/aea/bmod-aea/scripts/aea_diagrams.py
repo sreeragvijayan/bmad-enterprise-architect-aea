@@ -10,7 +10,8 @@ elements for, Mermaid source (`views/diagrams/<slug>.mmd`) and a self-contained 
     Phase B                   capability heat map (maturity gap, owner); value stream flow
     Phase C                   application integration flow
     Phase D                   deployment and trust zones
-    Phases B to D             operating model transition (baseline against target across the nine dimensions of operating-model.md)
+    Phases B to D             operating model transition: a four-tier interaction model (channels, value streams and processes,
+                              capabilities, enablers) with baseline-to-target change on every element
     Phases E and F            transition plateaus; migration roadmap (a Gantt chart when Work Packages carry dates)
     Phases G and H            governance and drift
 
@@ -829,103 +830,249 @@ def build_deployment(ctx: Context) -> Diagram | None:
 
 # ---------------------------------------------------------------- baseline and target operating model
 
-# The transition columns of each operating-model dimension, read left (baseline) to right (target): (heading, note,
-# the `change` values of aea_model.operating_model rows it holds).
-TRANSITION_COLUMNS = (
-    ("Retired", "in the baseline only", ("eliminated",)),
-    ("Carried over", "unchanged, or not assessed", ("unchanged", "not assessed")),
-    ("Enhanced", "changed for the target", ("enhanced",)),
-    ("New", "in the target only", ("new",)),
-)
-NOT_ASSESSED_STYLE = ("#ffffff", "#9aa5b1")
+# The operating model as four interacting tiers (aea_model.operating_interactions): channels and touchpoints, value
+# streams and core processes, business capabilities, and enablers, top to bottom, with directed edges between and
+# within them and each element styled by how it changes from baseline to target.
+TIER_CAP = 6  # cards per tier when the whole repository is drawn: the picture stays legible at 4 inches tall
+ROW_MAX = 8  # cards per row of a tier when nothing is capped (an initiative's scope), before the tier wraps
+CARD_W, CARD_GAP, TIER_PAD, TIER_HEAD, BAND_GAP = 172, 22, 14, 30, 54
+# change -> (badge, fill, stroke, stroke width, dashed)
+TRANSITION = {
+    "new": ("NEW", "#d3f0dc", "#2f9e5b", 2.6, False),
+    "enhanced": ("ENHANCED", "#dbeefc", "#2f80c2", 2.6, False),
+    "carried": (None, "#ffffff", "#9aa5b1", 1.2, False),
+    "eliminated": ("RETIRING", "#f5f7fa", "#9aa5b1", 1.4, True),
+}
+TRANSITION_LEGEND = {"new": "NEW: in the target only", "enhanced": "ENHANCED: changed for the target",
+                     "carried": "Carried over: unchanged or not assessed", "eliminated": "RETIRING: in the baseline only"}
+MERMAID_CLASS = {"new": "tierNew", "enhanced": "tierEnhanced", "carried": "tierCarried", "eliminated": "tierRetiring"}
+DERIVED_DASH = "3 3"
+HALO = ' style="paint-order:stroke;stroke:#f5f7fa;stroke-width:5px"'  # band headings stay readable over the edges
 
 
-def transition_node(row: dict) -> Node:
-    """One element of an operating-model dimension: its type, how its state moves (maturity, say) and its detail."""
-    change = row["change"]
-    style = GAP_STYLE[change][1:] if change in GAP_STYLE else NOT_ASSESSED_STYLE
-    lines = [row["type"]]
-    if row["baseline"] != row["target"] and "—" not in (row["baseline"], row["target"]) and row["target"] != "retired":
-        lines.append(f"{row['baseline']} → {row['target']}")
-    if row["detail"]:
-        lines.append(clip(row["detail"], 110))
-    return Node(row["id"], row["name"], lines, style, change == "eliminated", "not assessed" if change == "not assessed" else None,
-                tooltip=f"{row['name']} ({row['type']}, id {row['id']}): {row['change']}")
+def transition_of(change: str) -> str:
+    return change if change in ("new", "enhanced", "eliminated") else "carried"
 
 
-def text_part(lines: list[tuple[str, str]], width: int = 900) -> Part:
-    """Lines of text, each (class, text), wrapped to `width`: a heading or note between the parts of a diagram."""
-    out, y = [], 0
-    for cls, text in lines:
-        for line in wrap(text, int(width / (7.4 if cls == "h" else 6.3))):
-            y += 17 if cls == "h" else 14
-            out.append(f'<text class="{cls}" x="0" y="{y}">{x(line)}</text>')
-    return Part(width, y + 4, "".join(out))
+def tier_card(node: dict) -> Node:
+    """One element of a tier: its name, type and detail, styled and badged by its change."""
+    state = transition_of(node["change"])
+    badge, fill, stroke, _, dashed = TRANSITION[state]
+    lines = [node["type"]] + ([node["detail"]] if node["detail"] else [])
+    return Node(node["id"], node["name"], lines, (fill, stroke), dashed, badge, tooltip=f"{node['name']} ({node['type']}, id {node['id']}): {node['change']}")
+
+
+def more_card(tier: dict, hidden: int) -> Node:
+    return Node(f"{tier['key']}--more", f"+{hidden} more", ["see operating-model.md"], ("#ffffff", "#cbd2d9"), True, tooltip=", ".join(tier["omitted"]))
+
+
+def tier_note(tier: dict) -> str:
+    shown = len(tier["nodes"])
+    parts = []
+    if tier["rolled_up"]:
+        parts.append("rolled up to the top level")
+    if tier["omitted"]:
+        parts.append(f"{shown} of {shown + len(tier['omitted'])} shown, those with a roadmap delta or cross-tier links first")
+    return "; ".join(parts)
+
+
+def tier_card_svg(node: Node, x0: int, y0: int, h: int, title_lines: list[str], sub_lines: list[str], width: float) -> str:
+    fill, stroke = node.style
+    dash = ' stroke-dasharray="5 3"' if node.dashed else ""
+    muted = node.badge == "RETIRING"
+    muted_ink = ' style="fill:#7b8794"' if muted else ""
+    out = [f'<g><title>{x(node.tooltip or node.title)}</title>',
+           f'<rect x="{x0}" y="{y0}" width="{CARD_W}" height="{h}" rx="7" fill="{fill}" stroke="{stroke}" stroke-width="{width}"{dash}/>']
+    y = y0 + 18
+    for line in title_lines:
+        out.append(f'<text class="t" x="{x0 + 9}" y="{y}"{muted_ink}>{x(line)}</text>')
+        y += 15
+    for line in sub_lines:
+        out.append(f'<text class="s" x="{x0 + 9}" y="{y}">{x(line)}</text>')
+        y += 13
+    if node.badge:
+        bw = 14 + int(len(node.badge) * 6.4)
+        out.append(f'<rect x="{x0 + CARD_W - bw - 6}" y="{y0 - 8}" width="{bw}" height="16" rx="8" fill="{stroke if not muted else "#7b8794"}"/>'
+                   f'<text class="b" x="{x0 + CARD_W - 6 - bw // 2}" y="{y0 + 4}" text-anchor="middle" fill="#ffffff" style="fill:#ffffff">{x(node.badge)}</text>')
+    out.append("</g>")
+    return "".join(out)
+
+
+def order_tiers(tiers: list[list[Node]], edges: list[dict]) -> list[list[Node]]:
+    """Tier 2 keeps its order (value stream stages in sequence); the other tiers follow the barycentre of their links,
+    first to Tier 2, then Tier 3 to Tier 2, Tier 1 to Tier 2 and 3, Tier 4 to Tiers 2 and 3."""
+    where = {n.key: i for i, t in enumerate(tiers) for n in t}
+    near = defaultdict(set)
+    for e in edges:
+        if e["source"] in where and e["target"] in where:
+            near[e["source"]].add(e["target"])
+            near[e["target"]].add(e["source"])
+    pos = {n.key: j for j, n in enumerate(tiers[1])}
+    ordered = list(tiers)
+    for i in (2, 0, 3):
+        def centre(pair, i=i):
+            j, node = pair
+            if node.key.endswith("--more"):
+                return (10 ** 6, j)
+            ref = [pos[m] for m in near[node.key] if m in pos and where[m] != i]
+            return (sum(ref) / len(ref) if ref else 10 ** 5 + j, j)
+        ordered[i] = [n for _, n in sorted(enumerate(tiers[i]), key=centre)]
+        count = len(ordered[i]) or 1
+        for j, n in enumerate(ordered[i]):  # positions on the scale of Tier 2, so barycentres stay comparable
+            pos[n.key] = j * max(len(tiers[1]), 1) / count
+    return ordered
+
+
+def tiers_part(tiers: list[dict], rows: list[list[Node]], edges: list[dict], uid: str) -> Part:
+    """The four tiers as horizontal bands, top to bottom, with the edges between and within them."""
+    per_row = max([min(len(r), ROW_MAX) for r in rows] + [3])
+    width = per_row * (CARD_W + CARD_GAP) - CARD_GAP + 2 * TIER_PAD
+    title_chars, sub_chars = int((CARD_W - 18) / 7.0), int((CARD_W - 18) / 6.0)
+    placed, out, cards, heads, y = {}, [], [], [], 0
+    for t, nodes in zip(tiers, rows):
+        chunks = [nodes[i:i + ROW_MAX] for i in range(0, len(nodes), ROW_MAX)] or [[]]
+        texts = {n.key: (wrap(n.title, title_chars, 2), [clip(line, sub_chars) for line in n.lines[:2]]) for n in nodes}
+        card_h = max([12 + 15 * len(a) + 13 * len(b) + 6 for a, b in texts.values()] + [44 if nodes else 24])
+        band_h = TIER_HEAD + len(chunks) * (card_h + 16) + TIER_PAD - 16 + 6
+        out.append(f'<rect x="0" y="{y}" width="{width}" height="{band_h}" rx="10" fill="{PANEL}" stroke="{PANEL_EDGE}"/>')
+        heads.append(f'<text class="h" x="{TIER_PAD}" y="{y + 20}"{HALO}>{x(t["title"])}</text>')
+        note = tier_note(t)
+        if note:
+            heads.append(f'<text class="s i" x="{width - TIER_PAD}" y="{y + 20}" text-anchor="end"{HALO}>{x(note)}</text>')
+        if not nodes:
+            kinds = " or ".join(t["types"]) if t["key"] != "channels" else "channel interface, touchpoint or `channel` tag"
+            out.append(f'<text class="s i" x="{width // 2}" y="{y + TIER_HEAD + card_h // 2}" text-anchor="middle">Not modelled yet: no {x(kinds)} in the model.</text>')
+        for r, chunk in enumerate(chunks):
+            row_w = len(chunk) * (CARD_W + CARD_GAP) - CARD_GAP
+            x0 = (width - row_w) // 2
+            cy = y + TIER_HEAD + r * (card_h + 16)
+            for j, n in enumerate(chunk):
+                cx = x0 + j * (CARD_W + CARD_GAP)
+                state = {"NEW": "new", "ENHANCED": "enhanced", "RETIRING": "eliminated"}.get(n.badge, "carried")
+                stroke_w = TRANSITION[state][3] if not n.key.endswith("--more") else 1.2
+                cards.append(tier_card_svg(n, cx, cy, card_h, *texts[n.key], stroke_w))
+                placed[n.key] = (None, cx, cy, card_h, (t["key"], r, j))
+        y += band_h + BAND_GAP
+    height = y - BAND_GAP
+    band_of = {k: v[4] for k, v in placed.items()}
+    order = [t["key"] for t in tiers]
+    # ports: edges leave and enter a card spread along its top or bottom, sorted by where the other end sits
+    ports = defaultdict(list)
+    plan = []
+    for e in edges:
+        s, t = e["source"], e["target"]
+        if s not in placed or t not in placed:
+            continue
+        (ts, rs, js), (tt, rt, jt) = band_of[s], band_of[t]
+        ks, kt = (order.index(ts), rs), (order.index(tt), rt)
+        if ks == kt:
+            plan.append((e, "row"))
+            if abs(js - jt) > 1:
+                ports[(s, "bottom")].append((placed[t][1], e))
+                ports[(t, "bottom")].append((placed[s][1], e))
+            continue
+        down = ks < kt
+        ports[(s, "bottom" if down else "top")].append((placed[t][1], e))
+        ports[(t, "top" if down else "bottom")].append((placed[s][1], e))
+        plan.append((e, "down" if down else "up"))
+    at = {}
+    for (key, side), items in ports.items():
+        items.sort(key=lambda p: p[0])
+        _, cx, cy, h, _ = placed[key]
+        for k, (_, e) in enumerate(items):
+            px = cx + CARD_W * (0.15 + 0.7 * (k + 1) / (len(items) + 1))
+            at[(key, side, id(e))] = (px, cy + h if side == "bottom" else cy)
+    lines = []
+    for e, how in plan:
+        s, t = e["source"], e["target"]
+        _, sx, sy, sh, (_, _, js) = placed[s]
+        _, tx, ty, th, (_, _, jt) = placed[t]
+        if how in ("down", "up"):
+            (x1, y1), (x2, y2) = at[(s, "bottom" if how == "down" else "top", id(e))], at[(t, "top" if how == "down" else "bottom", id(e))]
+            bend = max(24, abs(y2 - y1) * 0.45)
+            sign = 1 if how == "down" else -1
+            d = f"M{x1:.0f},{y1} C{x1:.0f},{y1 + sign * bend:.0f} {x2:.0f},{y2 - sign * bend:.0f} {x2:.0f},{y2}"
+        elif abs(js - jt) == 1:  # neighbours in a row: straight across the gap between them
+            lift = -6 if js > jt else 6
+            x1, x2 = (sx + CARD_W, tx) if js < jt else (sx, tx + CARD_W)
+            d = f"M{x1},{sy + sh // 2 + lift} L{x2},{ty + th // 2 + lift}"
+        else:  # further along the row: an arc under the cards
+            (x1, y1), (x2, y2) = at[(s, "bottom", id(e))], at[(t, "bottom", id(e))]
+            dip = 16 + min(abs(js - jt) * 4, 18)
+            d = f"M{x1:.0f},{y1} C{x1:.0f},{y1 + dip} {x2:.0f},{y2 + dip} {x2:.0f},{y2}"
+        colour, dash = EDGE_STYLE.get(e["type"], EDGE_STYLE["association"])
+        dash = DERIVED_DASH if e["derived"] else dash
+        dash_attr = f' stroke-dasharray="{dash}"' if dash else ""
+        fade = ' opacity="0.5"' if any(placed_badge == "RETIRING" for placed_badge in (e.get("_sb"), e.get("_tb"))) else ""
+        via = f" via {e['_via']}" if e.get("_via") else ""
+        tip = f"{e['_sn']} → {e['_tn']}: {', '.join(e['types'])}{via}"
+        lines.append(f'<path d="{d}" fill="none" stroke="{colour}" stroke-width="1.4"{dash_attr}{fade} marker-end="url(#{uid}-arr-{colour[1:]})"><title>{x(tip)}</title></path>')
+    return Part(width, height, "".join(out + lines + heads + cards))
 
 
 def build_operating_model(ctx: Context) -> Diagram | None:
-    """The baseline and target operating models of operating-model.md drawn as a transition: tiles counting each
-    dimension's elements in the baseline and the target, grouped as the operating model and its enablers; then, per
-    dimension with elements, what is retired, carried over, enhanced and new. A dimension with no elements keeps its
-    tile and is named as not modelled yet. The same rows (`core.operating_model`), so the same `--initiative` scope."""
+    """The operating model as a four-tier operational interaction model: channels and touchpoints, value streams and
+    core processes, business capabilities, and enablers (platforms, core applications and shared data), with the
+    directed interactions between and within the tiers read from the model's relationships (two-step paths through an
+    element no tier shows collapsed into one edge), and every element styled by its `gap`: NEW and ENHANCED stand out,
+    RETIRING is dashed and muted, the rest carry over. The whole repository is capped at TIER_CAP cards a tier; an
+    `--initiative` scope is drawn in full. The same graph as the End-to-end interaction matrix of operating-model.md."""
     core = ctx.core
-    if not hasattr(core, "operating_model") or not core.has_assessed_gaps(ctx.model, ctx.pack):
+    if not hasattr(core, "operating_interactions") or not core.has_assessed_gaps(ctx.model, ctx.pack):
         return None
-    dimensions = core.operating_model(ctx.model, ctx.pack)
-    if not any(d["rows"] for d in dimensions):
+    graph = core.operating_interactions(ctx.model, ctx.pack, None if getattr(ctx.model, "initiative", None) else TIER_CAP)
+    if not any(t["nodes"] for t in graph["tiers"]):
         return None
-    groups = getattr(core, "OPERATING_MODEL_GROUPS", ())
-    notes_of = getattr(core, "operating_model_notes", lambda d: [])
-    numbered = list(enumerate(dimensions, 1))
-    parts, boards, mermaid_notes, used = [], [], [], set()
-    for group, label in groups or ((None, ""),):
-        members = [(i, d) for i, d in numbered if group is None or d.get("group") == group]
-        if not members:
-            continue
-        tiles = []
-        for _, d in members:
-            c = d["counts"]
-            changed = c["new"] + c["enhanced"] + c["eliminated"]
-            accent = LAYER_STYLE["strategy"][1] if changed else MUTED if d["rows"] else PANEL_EDGE
-            tiles.append((f"{c['baseline']} → {c['target']}", d.get("short", d["title"]) + ("" if d["rows"] else ": not modelled yet"), accent))
-        if label:
-            parts.append(text_part([("h", label)]))
-        parts.append(tiles_part(tiles))
-    for i, d in numbered:
-        c, notes = d["counts"], notes_of(d)
-        if not d["rows"]:
-            continue
-        columns = []
-        for heading, note, changes in TRANSITION_COLUMNS:
-            rows = [r for r in d["rows"] if r["change"] in changes]
-            rows.sort(key=lambda r: changes.index(r["change"]))  # stable: unchanged before not assessed, model order otherwise
-            used |= {r["change"] for r in rows}
-            nodes = [transition_node(r) for r in rows[:MAX_HELD]]
-            if len(rows) > MAX_HELD:
-                nodes.append(Node(f"{d['key']}-{slugify(heading)}--more", f"+{len(rows) - MAX_HELD} more", ["see operating-model.md"], ("#ffffff", "#cbd2d9")))
-            columns.append(Column(f"{heading} ({len(rows)})", nodes, note))
-        heading = f"{i}. {d['title']}: baseline {c['baseline']}, target {c['target']}"
-        board = Board(columns, heading=heading, chevrons=True, reorder=False)
-        boards.append(board)
-        parts.append(board_part(board, "operating-model-transition"))
-        if notes:
-            parts.append(text_part([("s", n) for n in notes]))
-    empty = [(i, d) for i, d in numbered if not d["rows"]]
-    if empty:
-        lines = [("h", "Not modelled yet")]
-        for i, d in empty:
-            lines.append(("s", " ".join([f"{i}. {d['title']}: no {' or '.join(d['types'])} in the model."] + notes_of(d))))
-            mermaid_notes.append(f"    %% not modelled yet: {i}. {d['title']}")
-        parts.append(text_part(lines))
-    legend = [(GAP_STYLE[g][0], GAP_STYLE[g][1], GAP_STYLE[g][2], g == "eliminated") for g in GAP_STYLE if g in used]
-    if "not assessed" in used:
-        legend.append(("Not assessed", *NOT_ASSESSED_STYLE, False))
-    summary = ("How the operating model moves from baseline to target: capabilities, value streams and services, processes, channels and locations, "
-               "then the enablers (organization and people, technology and platforms, data, governance). Per dimension, what is retired, carried over, "
-               "enhanced and new, read from each element's `gap`; the tiles count elements in the baseline and in the target.")
-    mermaid = mermaid_boards(boards) + ("\n" + "\n".join(mermaid_notes) if mermaid_notes else "")
-    return Diagram("operating-model-transition", "Operating model transition", "Phases B to D", summary, mermaid,
-                   svg_document("operating-model-transition", "Operating model transition", summary, parts, legend))
+    rows = []
+    for t in graph["tiers"]:
+        cards = [tier_card(n) for n in t["nodes"]]
+        if t["omitted"]:
+            cards.append(more_card(t, len(t["omitted"])))
+        rows.append(cards)
+    rows = order_tiers(rows, graph["edges"])
+    badge = {n.key: n.badge for r in rows for n in r}
+    edges = []
+    for e in graph["edges"]:
+        edges.append(dict(e, _sn=ctx.name(e["source"]), _tn=ctx.name(e["target"]), _sb=badge.get(e["source"]), _tb=badge.get(e["target"]),
+                          _via=", ".join(ctx.name(v) for v in e["via"])))
+    uid = "operating-model-transition"
+    part = tiers_part(graph["tiers"], rows, edges, uid)
+    # Mermaid: one subgraph a tier, stacked top to bottom
+    mermaid, ids, members = ["flowchart TB"], MermaidIds(), defaultdict(list)
+    for i, (t, nodes) in enumerate(zip(graph["tiers"], rows), 1):
+        mermaid += [f'    subgraph tier{i}["{mtext(t["title"])}"]', "        direction LR"]
+        for n in nodes:
+            mid = ids.place(n.key)
+            mermaid.append(f'        {mid}["{node_label(n)}"]')
+            state = {"NEW": "new", "ENHANCED": "enhanced", "RETIRING": "eliminated"}.get(n.badge, "carried")
+            members["tierMore" if n.key.endswith("--more") else MERMAID_CLASS[state]].append(mid)
+        if not nodes:
+            mermaid.append(f'        tier{i}_empty["Not modelled yet"]')
+        mermaid.append("    end")
+    for e in edges:
+        s, t = ids.first.get(e["source"]), ids.first.get(e["target"])
+        if s and t:
+            label = f"via {e['_via']}" if e["derived"] else e["type"]
+            arrow = "-.->" if e["derived"] or e["type"] in DASHED else "-->"
+            mermaid.append(f"    {s} {arrow}|{mtext(clip(label, 40))}| {t}")
+    styles = {"tierNew": TRANSITION["new"], "tierEnhanced": TRANSITION["enhanced"], "tierCarried": TRANSITION["carried"], "tierRetiring": TRANSITION["eliminated"]}
+    for cls, (_, fill, stroke, w, dashed) in styles.items():
+        mermaid.append(f"    classDef {cls} fill:{fill},stroke:{stroke},stroke-width:{w:g}px,color:{INK}" + (",stroke-dasharray:5 3" if dashed else ""))
+    mermaid.append(f"    classDef tierMore fill:#ffffff,stroke:#cbd2d9,color:{MUTED},stroke-dasharray:5 3")
+    for cls in list(styles) + ["tierMore"]:
+        if members[cls]:
+            mermaid.append(f"    class {','.join(members[cls])} {cls}")
+    used = {transition_of(n["change"]) for t in graph["tiers"] for n in t["nodes"]}
+    legend = [(TRANSITION_LEGEND[s], TRANSITION[s][1], TRANSITION[s][2], TRANSITION[s][4]) for s in TRANSITION if s in used]
+    legend += legend_for_edges([Edge(e["source"], e["target"], e["type"]) for e in edges if not e["derived"]])
+    if any(e["derived"] for e in edges):
+        legend.append(("collapsed two-step path (via)", "line", "#52606d", DERIVED_DASH))
+    summary = ("How the operating model works end to end, and what changes: channels and touchpoints, value streams and core processes, "
+               "business capabilities, and the enablers beneath them (platforms, core applications and shared data), with the interactions "
+               "between them read from the model's relationships. NEW and ENHANCED elements are highlighted, RETIRING ones dashed; "
+               "the rest carry over unchanged.")
+    title = "Operating model transition: four-tier interaction model"
+    return Diagram(uid, title, "Phases B to D", summary, "\n".join(mermaid), svg_document(uid, title, summary, [part], legend))
 
 
 # ---------------------------------------------------------------- Phases E to H

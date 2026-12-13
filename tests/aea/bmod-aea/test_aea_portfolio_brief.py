@@ -343,7 +343,7 @@ class BriefPackTest(PublishTestCase):
         height_in = document.inline_shapes[0].height / 914400
         self.assertLessEqual(height_in, 4.01)
         text = docx_text(path)
-        self.assertIn("Figure 1: Operating model transition (baseline to target)", text)
+        self.assertIn("Figure 1: Operating model transition: four-tier interaction model (baseline to target)", text)
         self.assertIn("registered trademarks of The Open Group", text)
 
     def test_brief_content_reads_for_leadership(self):

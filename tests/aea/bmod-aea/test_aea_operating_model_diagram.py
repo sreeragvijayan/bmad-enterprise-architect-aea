@@ -66,6 +66,19 @@ class OperatingModelDiagramCase(PromoteTestCase):
 # ---------------------------------------------------------------- unit: the diagram itself
 
 
+TIERS = ["Tier 1 — Channels and touchpoints", "Tier 2 — Value streams and core processes", "Tier 3 — Business capabilities",
+         "Tier 4 — Enablers: platforms, core applications and shared data"]
+
+
+def tier_of(mermaid: str, eid: str) -> str:
+    return next(label for label, ids in subgraphs(mermaid).items() if mid(eid) in ids)
+
+
+def arrows(mermaid: str) -> set[tuple[str, str]]:
+    """(source, target) Mermaid node ids of every edge."""
+    return {(m.group(1), m.group(2)) for m in re.finditer(r"^\s+(n_\w+) -\.?->(?:\|[^|]*\|)? (n_\w+)$", mermaid, re.M)}
+
+
 class BuildTest(OperatingModelDiagramCase):
     def test_built_when_gaps_are_assessed_in_phase_order(self):
         _, _, built = self.built(operating_model_fixture())
@@ -73,91 +86,103 @@ class BuildTest(OperatingModelDiagramCase):
         order = list(diagrams.SLUGS)
         self.assertEqual(order.index(SLUG), order.index("deployment-and-trust-zones") + 1)
         self.assertEqual(order.index(SLUG) + 1, order.index("transition-plateaus"))
-        self.assertEqual(built[SLUG].title, "Operating model transition")
+        self.assertEqual(built[SLUG].title, "Operating model transition: four-tier interaction model")
 
     def test_not_built_when_nothing_is_assessed(self):
         _, _, built = self.built(base.valid_model(), manifest=False)
         self.assertNotIn(SLUG, built)
 
-    def test_elements_sit_in_the_column_of_their_change(self):
-        model = operating_model_fixture()
-        element(model, "app-portal")["gap"] = "eliminated"
-        _, _, built = self.built(model)
-        groups = subgraphs(built[SLUG].mermaid)
-        column = lambda eid: next(label for label, ids in groups.items() if mid(eid) in ids)
-        self.assertTrue(column("app-kyc").startswith("New ("))
-        self.assertTrue(column("cap-kyc").startswith("Enhanced ("))
-        self.assertTrue(column("app-portal").startswith("Retired ("))
-        self.assertTrue(column("node-platform").startswith("Enhanced ("))
-        self.assertTrue(column("data-customer").startswith("Carried over ("))
-
-    def test_same_rows_and_counts_as_the_operating_model_view(self):
-        loaded, pack, built = self.built(operating_model_fixture())
+    def test_four_tiers_top_to_bottom(self):
+        _, _, built = self.built(expanded_fixture())
         d = built[SLUG]
-        dimensions = aea_model.operating_model(loaded, pack)
-        drawn = {n for ids in subgraphs(d.mermaid).values() for n in ids}
-        self.assertEqual(drawn, {mid(r["id"]) for dim in dimensions for r in dim["rows"]})
+        self.assertEqual(d.mermaid.splitlines()[0], "flowchart TB")
+        self.assertEqual(list(subgraphs(d.mermaid)), TIERS)
         texts = svg_texts(d.svg)
-        for i, dim in enumerate(dimensions, 1):
-            c = dim["counts"]
-            self.assertIn(f"{c['baseline']} → {c['target']}", texts)
-            if dim["rows"]:
-                self.assertIn(f"{i}. {dim['title']}: baseline {c['baseline']}, target {c['target']}", texts)
-        self.assertIn(mid("proc-check-id"), d.mermaid)  # processes are a dimension of their own
-        self.assertNotIn(mid("wp-kyc"), d.mermaid)  # implementation and migration elements are not the operating model
+        positions = [texts.index(t) for t in TIERS]
+        self.assertEqual(positions, sorted(positions))
 
-    def test_maturity_uplift_and_detail_on_the_card(self):
+    def test_elements_sit_in_their_tier(self):
+        _, _, built = self.built(expanded_fixture())
+        m = built[SLUG].mermaid
+        self.assertEqual(tier_of(m, "aif-mobile"), TIERS[0])
+        self.assertEqual(tier_of(m, "art-portal-image"), TIERS[0])  # tagged with a channel, of no tier's type
+        self.assertEqual(tier_of(m, "proc-open-account"), TIERS[1])
+        self.assertEqual(tier_of(m, "cap-kyc"), TIERS[2])
+        self.assertEqual(tier_of(m, "app-kyc"), TIERS[3])
+        self.assertEqual(tier_of(m, "tsvc-hosting"), TIERS[3])
+        for absent in ("wp-kyc", "ou-retail", "con-tc-residency", "goal-growth", "loc-dc"):  # no tier: implementation, people, motivation, locations
+            self.assertNotIn(mid(absent), m)
+
+    def test_drawn_elements_are_the_capped_interaction_graph(self):
+        loaded, pack, built = self.built(expanded_fixture())
+        graph = aea_model.operating_interactions(loaded, pack, diagrams.TIER_CAP)
+        drawn = {n for ids in subgraphs(built[SLUG].mermaid).values() for n in ids if not n.endswith("__more")}
+        self.assertEqual(drawn, {mid(n["id"]) for t in graph["tiers"] for n in t["nodes"]})
+        drawn_edges = arrows(built[SLUG].mermaid)
+        self.assertEqual(drawn_edges, {(mid(e["source"]), mid(e["target"])) for e in graph["edges"]})
+
+    def test_cross_tier_and_intra_tier_arrows(self):
+        _, _, built = self.built(operating_model_fixture())
+        edges = arrows(built[SLUG].mermaid)
+        self.assertIn((mid("cap-onboarding"), mid("proc-open-account")), edges)  # Process realizes Capability: drawn Capability -> Process
+        self.assertIn((mid("app-kyc"), mid("cap-kyc")), edges)  # Enabler -> Capability
+        self.assertIn((mid("tsvc-hosting"), mid("app-kyc")), edges)  # lateral, within the enablers
+        self.assertRegex(built[SLUG].mermaid, r"n_node_platform -\.->\|via Workload Scheduling\| n_tsvc_hosting")  # two-step path, collapsed
+
+    def test_transition_badges_and_styles(self):
         _, _, built = self.built(operating_model_fixture())
         d = built[SLUG]
-        self.assertIn("maturity 2 → maturity 4", d.mermaid)
-        self.assertIn("uplift +2; owner: Group Operations", d.mermaid)
-        self.assertIn("trust zone: internal", d.mermaid)
-
-    def test_retired_is_dashed_and_not_assessed_is_badged(self):
-        model = operating_model_fixture()
-        element(model, "app-portal")["gap"] = "eliminated"
-        _, _, built = self.built(model)
-        d = built[SLUG]
+        self.assertIn("KYC Engine (NEW)", d.mermaid)
+        self.assertIn("Identity Verification (ENHANCED)", d.mermaid)
+        self.assertIn("Check Identity (RETIRING)", d.mermaid)
+        self.assertRegex(d.mermaid, r"class [^\n]*n_app_kyc[^\n]* tierNew")
+        self.assertRegex(d.mermaid, r"class [^\n]*n_proc_check_id[^\n]* tierRetiring")
+        self.assertRegex(d.mermaid, r"classDef tierRetiring [^\n]*stroke-dasharray")
         root = ET.fromstring(d.svg)
-        dashed = [g for g in root.iter(f"{SVG_NS}g") if (g.findtext(f"{SVG_NS}title") or "").startswith("Onboarding Portal (")]
-        self.assertTrue(dashed and dashed[0].find(f"{SVG_NS}rect").get("stroke-dasharray"))
-        self.assertIn("not assessed", svg_texts(d.svg))
-        legend = svg_texts(d.svg)
-        for label in ("New", "Enhanced", "Eliminated", "Not assessed"):
-            self.assertIn(label, legend)
-
-    def test_dimensions_without_elements_keep_their_tile_but_no_board(self):
-        loaded, pack, built = self.built(operating_model_fixture())  # no interface, channel tag or Location
-        empty = [d["key"] for d in aea_model.operating_model(loaded, pack) if not d["rows"]]
-        self.assertEqual(empty, ["channels", "locations"])
-        d = built[SLUG]
+        card = lambda name: next(g for g in root.iter(f"{SVG_NS}g") if (g.findtext(f"{SVG_NS}title") or "").startswith(f"{name} ("))
+        self.assertTrue(card("Check Identity").find(f"{SVG_NS}rect").get("stroke-dasharray"))  # retiring: dashed
+        self.assertIsNone(card("KYC Engine").find(f"{SVG_NS}rect").get("stroke-dasharray"))
+        self.assertEqual(card("KYC Engine").find(f"{SVG_NS}rect").get("stroke-width"), "2.6")  # new and enhanced stand out
+        self.assertEqual(card("Customer Onboarding").find(f"{SVG_NS}rect").get("stroke-width"), "1.2")  # carried over: neutral
         texts = svg_texts(d.svg)
-        self.assertIn("0 → 0", texts)
-        self.assertIn("Not modelled yet", texts)
-        self.assertIn("4. Channels: no Business Interface or Application Interface in the model.", texts)
-        self.assertIn("5. Locations and trust zones: no Location in the model. Trust zones: baseline internal; target internal.", texts)
-        self.assertFalse(any(t.startswith(("4. Channels: baseline", "5. Locations and trust zones: baseline")) for t in texts))
-        self.assertIn("%% not modelled yet: 4. Channels", d.mermaid)
-        for group in ("Operating model", "Enablers"):
-            self.assertIn(group, texts)
+        for badge in ("NEW", "ENHANCED", "RETIRING"):
+            self.assertIn(badge, texts)
+        for label in ("NEW: in the target only", "ENHANCED: changed for the target", "Carried over: unchanged or not assessed", "RETIRING: in the baseline only"):
+            self.assertIn(label, texts)
 
-    def test_long_columns_are_capped(self):
-        with mock.patch.object(aea_model.load_diagrams_module(), "MAX_HELD", 1):  # the live module: other tests reload it
+    def test_empty_tier_is_named_not_modelled(self):
+        _, _, built = self.built(operating_model_fixture())  # no interface, touchpoint or channel tag
+        d = built[SLUG]
+        self.assertIn("Not modelled yet: no channel interface, touchpoint or `channel` tag in the model.", svg_texts(d.svg))
+        self.assertIn('tier1_empty["Not modelled yet"]', d.mermaid)
+
+    def test_long_tiers_are_capped(self):
+        with mock.patch.object(aea_model.load_diagrams_module(), "TIER_CAP", 3):  # the live module: other tests reload it
             loaded, pack, built = self.built(operating_model_fixture())
-        backbone = next(d for d in aea_model.operating_model(loaded, pack) if d["key"] == "enabler-technology")
-        carried = [r for r in backbone["rows"] if r["change"] in ("unchanged", "not assessed")]
-        self.assertGreater(len(carried), 1)
-        self.assertIn(f"+{len(carried) - 1} more", svg_texts(built[SLUG].svg))
+        texts = svg_texts(built[SLUG].svg)
+        self.assertIn("+6 more", texts)  # eight enablers: two shown, the rest behind one card
+        self.assertIn("2 of 8 shown, those with a roadmap delta or cross-tier links first", texts)
+        self.assertIn("rolled up to the top level", texts)  # the value stream's stages roll up into it
+        self.assertIn(mid("vs-acquire"), built[SLUG].mermaid)
+        self.assertNotIn(mid("vs-acquire-apply"), built[SLUG].mermaid)
 
     def test_svg_is_well_formed_and_mermaid_balanced(self):
-        _, _, built = self.built(operating_model_fixture())
+        _, _, built = self.built(expanded_fixture())
         d = built[SLUG]
         root = ET.fromstring(d.svg)
         self.assertEqual(root.get("role"), "img")
         self.assertNotRegex(d.svg, r"<(?:script|image|foreignObject)\b|href=")
         lines = [line.strip() for line in d.mermaid.splitlines()]
-        self.assertEqual(lines[0], "flowchart LR")
         self.assertEqual(sum(line.startswith("subgraph ") for line in lines), lines.count("end"))
+
+    def test_stays_legible_at_four_inches_tall(self):
+        _, _, built = self.built(expanded_fixture())
+        width, height = (float(v) for v in re.search(r'width="(\d+)" height="(\d+)"', built[SLUG].svg).groups())
+        cards = diagrams.TIER_CAP * (diagrams.CARD_W + diagrams.CARD_GAP) + 2 * diagrams.TIER_PAD + 2 * diagrams.MARGIN
+        self.assertLessEqual(width, cards)  # never wider than TIER_CAP cards a tier
+        self.assertGreater(width / height, 1.2)  # wider than tall: 4 inches tall leaves it most of the 6.9 inch text width
+        rows = subgraphs(built[SLUG].mermaid)
+        self.assertTrue(all(len(ids) <= diagrams.TIER_CAP for ids in rows.values()))
 
 
 def expanded_fixture() -> dict:
@@ -230,16 +255,15 @@ class DimensionTest(OperatingModelDiagramCase):
         aea_model.check_elements(loaded, pack, None, findings)
         self.assertFalse([f for f in findings if f["rule"] == "schema"])
 
-    def test_expanded_model_draws_every_dimension(self):
+    def test_expanded_model_draws_its_channels(self):
         _, built = self.dims(expanded_fixture())
         d = built[SLUG]
         texts = svg_texts(d.svg)
-        self.assertIn("4. Channels: baseline 1, target 2", texts)
-        self.assertIn("5. Locations and trust zones: baseline 1, target 1", texts)
-        self.assertNotIn("Not modelled yet", texts)
-        self.assertIn("Channels named: baseline app store, branch; target app store, branch, mobile, web.", texts)
-        self.assertIn(mid("aif-mobile"), d.mermaid)
-        self.assertNotIn("%% not modelled yet", d.mermaid)
+        self.assertNotIn("Not modelled yet", " ".join(texts))
+        self.assertIn("Mobile App", texts)
+        self.assertEqual(tier_of(d.mermaid, "aif-mobile"), TIERS[0])
+        self.assertIn("channels: app store", d.mermaid)  # a tagged channel says which channel it is
+        self.assertNotIn("tier1_empty", d.mermaid)
 
     def test_view_lists_every_dimension_even_when_empty(self):
         model = {"strategy": {"layer": "strategy", "elements": [{"id": "cap-only", "type": "Business Capability", "name": "Only", "gap": "new"}]}}
@@ -273,13 +297,25 @@ class InitiativeScopeTest(OperatingModelDiagramCase):
         _, _, kyc = self.built(initiative="kyc-uplift")
         self.assertIn(mid("app-kyc"), kyc[SLUG].mermaid)
 
-    def test_scoped_diagram_matches_the_scoped_view_rows(self):
+    def test_scoped_diagram_is_drawn_in_full_from_the_scoped_graph(self):
         self.write(operating_model_fixture())
         for initiative in ("cloud-move", "kyc-uplift"):
             loaded, pack, built = self.built(initiative=initiative)
-            rows = {mid(r["id"]) for d in aea_model.operating_model(loaded, pack) for r in d["rows"]}
+            graph = aea_model.operating_interactions(loaded, pack)  # no cap: an initiative's scope is drawn whole
             drawn = {n for ids in subgraphs(built[SLUG].mermaid).values() for n in ids}
-            self.assertEqual(drawn, rows, initiative)
+            self.assertEqual(drawn, {mid(n["id"]) for t in graph["tiers"] for n in t["nodes"]}, initiative)
+            self.assertFalse(any(n.endswith("__more") for n in drawn), initiative)
+            rows = {mid(r["id"]) for d in aea_model.operating_model(loaded, pack) for r in d["rows"]}
+            self.assertLessEqual(drawn, rows, initiative)  # every tier element is an operating-model row of the same scope
+
+    def test_capped_without_initiative_but_whole_with_one(self):
+        self.write(operating_model_fixture())
+        with mock.patch.object(aea_model.load_diagrams_module(), "TIER_CAP", 3):
+            _, _, whole = self.built()
+            _, _, scoped = self.built(initiative="kyc-uplift")
+        self.assertIn("__more", whole[SLUG].mermaid)
+        self.assertNotIn("__more", scoped[SLUG].mermaid)
+        self.assertIn(mid("vs-acquire-apply"), scoped[SLUG].mermaid)  # stages stay: nothing rolls up in a scope
 
 
 # ---------------------------------------------------------------- integration: render and publish
@@ -374,7 +410,7 @@ class ExecutivePackTest(OperatingModelDiagramCase):
         self.assertIn(SLUG, result["diagrams"])
         text = docx_text(self.repo / "publish" / "Architecture-Definition-and-Roadmap.docx")
         section = self.section(text)
-        self.assertRegex(section, r"Figure 1: Operating model transition \(Phases B to D\)")
+        self.assertRegex(section, r"Figure 1: Operating model transition: four-tier interaction model \(Phases B to D\)")
         self.assertLess(section.index("Operating model transition"), section.index("1. Capabilities and maturity uplift"))
         self.assertTrue((self.repo / "publish" / "diagrams" / f"{SLUG}.svg").is_file())
         self.assertIn("Not modelled yet: Channels, Locations and trust zones.", section)
