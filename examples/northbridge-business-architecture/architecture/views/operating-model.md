@@ -6,7 +6,7 @@ The baseline operating model (elements whose `gap` is unchanged, enhanced or eli
 
 ![Operating model transition](diagrams/operating-model-transition.svg)
 
-_What is retired, carried over, enhanced and new in each dimension. [Mermaid source](diagrams/operating-model-transition.mmd); all diagrams in [diagrams.md](diagrams.md)._
+_The four tiers of the operating model (channels, value streams and processes, capabilities, enablers), how they interact, and what is new, enhanced or retiring. [Mermaid source](diagrams/operating-model-transition.mmd); all diagrams in [diagrams.md](diagrams.md)._
 
 ## Summary
 
@@ -23,6 +23,60 @@ _What is retired, carried over, enhanced and new in each dimension. [Mermaid sou
 | Enabler: governance | Enablers | 5 | 5 | 0 | 0 | 0 | 0 | 5 |
 
 Not modelled yet: Channels, Locations and trust zones, Technology and platforms.
+
+## End-to-end interaction matrix
+
+How the operating model interacts, channel to process to capability to enabler: the four tiers of the operating model transition diagram, read from the model's serving, triggering, flow, realization, access and association relationships. A two-step path through an element no tier shows (an application function, an artifact, a device) counts as one link, named under Via. Changes from baseline to target are marked (new), (enhanced) or (retiring).
+
+| Tier | Elements | New | Enhanced | Retiring |
+|---|---|---|---|---|
+| Tier 1 — Channels and touchpoints | 0 | 0 | 0 | 0 |
+| Tier 2 — Value streams and core processes | 13 | 0 | 9 | 0 |
+| Tier 3 — Business capabilities | 10 | 0 | 6 | 0 |
+| Tier 4 — Enablers: platforms, core applications and shared data | 1 | 0 | 0 | 0 |
+
+| Channel (Tier 1) | Value stream or process (Tier 2) | Capability (Tier 3) | Enabler (Tier 4) |
+|---|---|---|---|
+| — | Discover & Choose `vs-onboard-customer-discover-choose` | Lead Management; Product Selection & Offer | — |
+| — | Apply (enhanced) `vs-onboard-customer-apply` | Application Capture (enhanced) | — |
+| — | Verify (enhanced) `vs-onboard-customer-verify` | Compliance Management (enhanced); Customer Due Diligence (enhanced); Identity Verification (enhanced) | — |
+| — | Approve (enhanced) `vs-onboard-customer-approve` | Customer Due Diligence (enhanced) | — |
+| — | Activate (enhanced) `vs-onboard-customer-activate` | Account Provisioning (enhanced); Customer Information Management | — |
+| — | Onboard SME Customer (enhanced) `proc-onboard-sme-customer` | Customer Onboarding (enhanced) | — |
+| — | Provision Account (enhanced) `proc-provision-account` | Account Provisioning (enhanced) | — |
+| — | Screen Customer for KYC/AML (enhanced) `proc-screen-customer` | Customer Due Diligence (enhanced) | — |
+| — | Verify Customer Identity (enhanced) `proc-verify-customer-identity` | Identity Verification (enhanced) | Verified Customer Record |
+| — | Digital Channel Operation (enhanced) `fn-digital-channel-operation` | Application Capture (enhanced) | — |
+| — | Retail Customer Acquisition `fn-retail-acquisition` | Customer Acquisition | — |
+| — | SME Relationship Management `fn-sme-relationship-management` | Customer Acquisition | — |
+| — | Wealth Client Acquisition `fn-wealth-client-acquisition` | Customer Acquisition | — |
+
+### Interactions
+
+| From | To | Relationship | Via |
+|---|---|---|---|
+| Apply (enhanced) (Tier 2) | Verify (enhanced) (Tier 2) | flow | — |
+| Approve (enhanced) (Tier 2) | Activate (enhanced) (Tier 2) | flow | — |
+| Discover & Choose (Tier 2) | Apply (enhanced) (Tier 2) | flow | — |
+| Verify (enhanced) (Tier 2) | Approve (enhanced) (Tier 2) | flow | — |
+| Account Provisioning (enhanced) (Tier 3) | Activate (enhanced) (Tier 2) | serving | — |
+| Account Provisioning (enhanced) (Tier 3) | Provision Account (enhanced) (Tier 2) | realization | — |
+| Application Capture (enhanced) (Tier 3) | Apply (enhanced) (Tier 2) | serving | — |
+| Application Capture (enhanced) (Tier 3) | Digital Channel Operation (enhanced) (Tier 2) | realization | — |
+| Compliance Management (enhanced) (Tier 3) | Verify (enhanced) (Tier 2) | serving | — |
+| Customer Acquisition (Tier 3) | Retail Customer Acquisition (Tier 2) | realization | — |
+| Customer Acquisition (Tier 3) | SME Relationship Management (Tier 2) | realization | — |
+| Customer Acquisition (Tier 3) | Wealth Client Acquisition (Tier 2) | realization | — |
+| Customer Due Diligence (enhanced) (Tier 3) | Approve (enhanced) (Tier 2) | serving | — |
+| Customer Due Diligence (enhanced) (Tier 3) | Screen Customer for KYC/AML (enhanced) (Tier 2) | realization | — |
+| Customer Due Diligence (enhanced) (Tier 3) | Verify (enhanced) (Tier 2) | serving | — |
+| Customer Information Management (Tier 3) | Activate (enhanced) (Tier 2) | serving | — |
+| Customer Onboarding (enhanced) (Tier 3) | Onboard SME Customer (enhanced) (Tier 2) | realization | — |
+| Identity Verification (enhanced) (Tier 3) | Verify (enhanced) (Tier 2) | serving | — |
+| Identity Verification (enhanced) (Tier 3) | Verify Customer Identity (enhanced) (Tier 2) | realization | — |
+| Lead Management (Tier 3) | Discover & Choose (Tier 2) | serving | — |
+| Product Selection & Offer (Tier 3) | Discover & Choose (Tier 2) | serving | — |
+| Verified Customer Record (Tier 4) | Verify Customer Identity (enhanced) (Tier 2) | access | — |
 
 ## 1. Capabilities and maturity uplift
 

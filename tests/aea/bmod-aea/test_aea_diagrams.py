@@ -198,7 +198,7 @@ class FormatTest(DiagramTest):
     def test_mermaid_is_structurally_valid(self):
         for slug, d in self.built(phase_h_model()).items():
             lines = d.mermaid.splitlines()
-            self.assertIn(lines[0], ("flowchart LR", "gantt"), slug)
+            self.assertIn(lines[0], ("flowchart LR", "flowchart TB", "gantt"), slug)
             if lines[0] == "gantt":
                 continue
             self.assertEqual(sum(1 for l in lines if l.strip().startswith("subgraph ")), sum(1 for l in lines if l.strip() == "end"), slug)
@@ -206,7 +206,7 @@ class FormatTest(DiagramTest):
             for a, b in re.findall(r"^\s*([A-Za-z0-9_]+) (?:-->|-\.->|==>)(?:\|[^|]*\|)? ([A-Za-z0-9_]+)\s*$", d.mermaid, re.M):
                 self.assertIn(a, defined, f"{slug}: {a}")
                 self.assertIn(b, defined, f"{slug}: {b}")
-            for members in re.findall(r"^\s*class ([A-Za-z0-9_,]+) c\d+$", d.mermaid, re.M):
+            for members in re.findall(r"^\s*class ([A-Za-z0-9_,]+) (?:c\d+|tier[A-Z][a-z]+)$", d.mermaid, re.M):
                 for member in members.split(","):
                     self.assertIn(member, defined, f"{slug}: {member}")
             for label in mermaid_labels(d.mermaid):

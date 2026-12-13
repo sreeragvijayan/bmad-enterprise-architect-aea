@@ -6,7 +6,7 @@ The baseline operating model (elements whose `gap` is unchanged, enhanced or eli
 
 ![Operating model transition](diagrams/operating-model-transition.svg)
 
-_What is retired, carried over, enhanced and new in each dimension. [Mermaid source](diagrams/operating-model-transition.mmd); all diagrams in [diagrams.md](diagrams.md)._
+_The four tiers of the operating model (channels, value streams and processes, capabilities, enablers), how they interact, and what is new, enhanced or retiring. [Mermaid source](diagrams/operating-model-transition.mmd); all diagrams in [diagrams.md](diagrams.md)._
 
 ## Summary
 
@@ -23,6 +23,100 @@ _What is retired, carried over, enhanced and new in each dimension. [Mermaid sou
 | Enabler: governance | Enablers | 4 | 4 | 0 | 0 | 0 | 0 | 4 |
 
 Not modelled yet: Locations and trust zones.
+
+## End-to-end interaction matrix
+
+How the operating model interacts, channel to process to capability to enabler: the four tiers of the operating model transition diagram, read from the model's serving, triggering, flow, realization, access and association relationships. A two-step path through an element no tier shows (an application function, an artifact, a device) counts as one link, named under Via. Changes from baseline to target are marked (new), (enhanced) or (retiring).
+
+| Tier | Elements | New | Enhanced | Retiring |
+|---|---|---|---|---|
+| Tier 1 — Channels and touchpoints | 3 | 0 | 0 | 0 |
+| Tier 2 — Value streams and core processes | 10 | 2 | 7 | 0 |
+| Tier 3 — Business capabilities | 3 | 0 | 3 | 0 |
+| Tier 4 — Enablers: platforms, core applications and shared data | 25 | 8 | 5 | 2 |
+
+| Channel (Tier 1) | Value stream or process (Tier 2) | Capability (Tier 3) | Enabler (Tier 4) |
+|---|---|---|---|
+| — | Start Application (enhanced) `vs-onboard-customer-start-application` | Customer Onboarding (enhanced) | Digital Onboarding (new) |
+| — | Verify Identity (enhanced) `vs-onboard-customer-verify-identity` | Customer Identity Management (enhanced); Identity Verification (enhanced) | Identity Verification (enhanced) |
+| — | Open Account (enhanced) `vs-onboard-customer-open-account` | Customer Onboarding (enhanced) | Digital Onboarding (new) |
+| Branch Workstation; Mobile Channel | Assisted Onboarding `proc-assisted-onboarding` | Customer Onboarding (enhanced) | Account Setup; Application Capture (new); Digital Onboarding (new) |
+| Applicant; Branch Workstation; Mobile Channel | Digital Self-Service Onboarding (new) `proc-digital-self-service-onboarding` | Customer Onboarding (enhanced) | Account Setup; Application Capture (new); Digital Onboarding (new); Identity Check (enhanced) |
+| — | Manual Application Handling (enhanced) `proc-manual-application-handling` | Customer Onboarding (enhanced) | Account Setup; Digital Onboarding (new) |
+| — | Identity Checking (enhanced) `fn-identity-checking` | Identity Verification (enhanced) | Identity Check (enhanced); Identity Verification (enhanced); KYC Evidence |
+| — | KYC Evidence Keeping (enhanced) `fn-kyc-evidence-keeping` | Customer Identity Management (enhanced) | Identity Verification (enhanced); KYC Evidence; KYC Evidence Retrieval (new) |
+| Applicant | Account Opening (enhanced) `bsvc-account-opening` | — | — |
+| — | Identity Verification (new) `bsvc-identity-verification` | — | — |
+
+Not connected to any value stream or process yet: Wealth Onboarding Tool (retiring), KYC Evidence Store (new), Operations KYC Spreadsheet (retiring), Container Runtime (new), Core Banking Platform Software.
+
+### Interactions
+
+| From | To | Relationship | Via |
+|---|---|---|---|
+| Applicant (Tier 1) | Account Opening (enhanced) (Tier 2) | serving | — |
+| Applicant (Tier 1) | Digital Self-Service Onboarding (new) (Tier 2) | assignment | — |
+| Branch Workstation (Tier 1) | Assisted Onboarding (Tier 2) | serving (collapsed path) | Application Capture |
+| Branch Workstation (Tier 1) | Digital Self-Service Onboarding (new) (Tier 2) | serving (collapsed path) | Application Capture |
+| Mobile Channel (Tier 1) | Assisted Onboarding (Tier 2) | serving (collapsed path) | Application Capture |
+| Mobile Channel (Tier 1) | Digital Self-Service Onboarding (new) (Tier 2) | serving (collapsed path) | Application Capture |
+| Assisted Onboarding (Tier 2) | Account Opening (enhanced) (Tier 2) | realization | — |
+| Digital Self-Service Onboarding (new) (Tier 2) | Account Opening (enhanced) (Tier 2) | realization | — |
+| Identity Checking (enhanced) (Tier 2) | Identity Verification (new) (Tier 2) | realization | — |
+| Identity Verification (new) (Tier 2) | Assisted Onboarding (Tier 2) | serving | — |
+| Identity Verification (new) (Tier 2) | Digital Self-Service Onboarding (new) (Tier 2) | serving | — |
+| Start Application (enhanced) (Tier 2) | Verify Identity (enhanced) (Tier 2) | flow | — |
+| Verify Identity (enhanced) (Tier 2) | Open Account (enhanced) (Tier 2) | flow | — |
+| Customer Identity Management (enhanced) (Tier 3) | KYC Evidence Keeping (enhanced) (Tier 2) | realization | — |
+| Customer Identity Management (enhanced) (Tier 3) | Verify Identity (enhanced) (Tier 2) | serving | — |
+| Customer Onboarding (enhanced) (Tier 3) | Assisted Onboarding (Tier 2) | realization | — |
+| Customer Onboarding (enhanced) (Tier 3) | Digital Self-Service Onboarding (new) (Tier 2) | realization | — |
+| Customer Onboarding (enhanced) (Tier 3) | Manual Application Handling (enhanced) (Tier 2) | realization | — |
+| Customer Onboarding (enhanced) (Tier 3) | Open Account (enhanced) (Tier 2) | serving | — |
+| Customer Onboarding (enhanced) (Tier 3) | Start Application (enhanced) (Tier 2) | serving | — |
+| Identity Verification (enhanced) (Tier 3) | Identity Checking (enhanced) (Tier 2) | realization | — |
+| Identity Verification (enhanced) (Tier 3) | Verify Identity (enhanced) (Tier 2) | serving | — |
+| Account Setup (Tier 4) | Assisted Onboarding (Tier 2) | serving | — |
+| Account Setup (Tier 4) | Digital Self-Service Onboarding (new) (Tier 2) | serving | — |
+| Account Setup (Tier 4) | Manual Application Handling (enhanced) (Tier 2) | serving | — |
+| Application Capture (new) (Tier 4) | Assisted Onboarding (Tier 2) | serving | — |
+| Application Capture (new) (Tier 4) | Digital Self-Service Onboarding (new) (Tier 2) | serving | — |
+| Application Hosting (new) (Tier 4) | Digital Onboarding (new) (Tier 4) | serving | — |
+| Application Hosting (new) (Tier 4) | Identity Verification (enhanced) (Tier 4) | serving | — |
+| Application Hosting (new) (Tier 4) | Online Banking (enhanced) (Tier 4) | serving | — |
+| Core Banking (Tier 4) | Account Application (Tier 4) | access | — |
+| Core Banking (Tier 4) | Account Setup (Tier 4) | realization | — |
+| Core Banking (Tier 4) | Customer (Tier 4) | access | — |
+| Core Banking Host (Tier 4) | Core Banking Hosting (Tier 4) | realization | — |
+| Core Banking Hosting (Tier 4) | Core Banking (Tier 4) | serving | — |
+| Customer Relationship Management (Tier 4) | Customer (Tier 4) | access | — |
+| Digital Onboarding (new) (Tier 4) | Account Application (Tier 4) | access (collapsed path) | Application Capture |
+| Digital Onboarding (new) (Tier 4) | Application Capture (new) (Tier 4) | realization (collapsed path) | Application Capture |
+| Digital Onboarding (new) (Tier 4) | Branch Workstation (Tier 1) | composition | — |
+| Digital Onboarding (new) (Tier 4) | Core Banking (Tier 4) | flow | — |
+| Digital Onboarding (new) (Tier 4) | Customer Onboarding (enhanced) (Tier 3) | realization | — |
+| Digital Onboarding (new) (Tier 4) | Identity Verification (enhanced) (Tier 4) | flow | — |
+| IDV Product (enhanced) (Tier 4) | Identity Verification (enhanced) (Tier 4) | realization | — |
+| Identity Check (enhanced) (Tier 4) | Digital Onboarding (new) (Tier 4) | serving | — |
+| Identity Check (enhanced) (Tier 4) | Digital Self-Service Onboarding (new) (Tier 2) | serving | — |
+| Identity Check (enhanced) (Tier 4) | Identity Checking (enhanced) (Tier 2) | serving | — |
+| Identity Verification (enhanced) (Tier 4) | Customer Identity Management (enhanced) (Tier 3) | realization | — |
+| Identity Verification (enhanced) (Tier 4) | Identity Check (enhanced) (Tier 4) | realization | — |
+| Identity Verification (enhanced) (Tier 4) | Identity Verification (enhanced) (Tier 3) | realization | — |
+| Identity Verification (enhanced) (Tier 4) | KYC Evidence Record (enhanced) (Tier 4) | access | — |
+| Identity Verification (enhanced) (Tier 4) | KYC Evidence Retrieval (new) (Tier 4) | realization (collapsed path) | Evidence Management |
+| KYC Evidence (Tier 4) | Identity Checking (enhanced) (Tier 2) | access | — |
+| KYC Evidence (Tier 4) | KYC Evidence Keeping (enhanced) (Tier 2) | access | — |
+| KYC Evidence Record (enhanced) (Tier 4) | KYC Evidence (Tier 4) | realization | — |
+| KYC Evidence Retrieval (new) (Tier 4) | KYC Evidence Keeping (enhanced) (Tier 2) | serving | — |
+| Onboarding Platform (new) (Tier 4) | Application Hosting (new) (Tier 4) | realization (collapsed path) | Workload Scheduling |
+| Onboarding Platform (new) (Tier 4) | Digital Onboarding (new) (Tier 4) | realization (collapsed path) | Digital Onboarding Image |
+| Online Banking (enhanced) (Tier 4) | Digital Onboarding (new) (Tier 4) | realization | — |
+| Online Banking (enhanced) (Tier 4) | Mobile Channel (Tier 1) | composition | — |
+| Relational Data Service (new) (Tier 4) | Digital Onboarding (new) (Tier 4) | serving | — |
+| Relational Data Service (new) (Tier 4) | Identity Verification (enhanced) (Tier 4) | serving | — |
+| Relational Database Engine (Tier 4) | KYC Evidence Record (enhanced) (Tier 4) | realization (collapsed path) | KYC Evidence Schema |
+| Relational Database Engine (Tier 4) | Relational Data Service (new) (Tier 4) | realization | — |
 
 ## 1. Capabilities and maturity uplift
 
