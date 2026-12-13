@@ -133,7 +133,7 @@ class PublishPackTest(PublishTestCase):
     def test_publish_writes_both_packs_with_every_diagram_embedded(self):
         result = self.publish(model=governed_model())
         out = self.repo / "publish"
-        self.assertEqual(sorted(Path(p).name for p in result["written"]), ["Architecture-Definition-and-Roadmap.docx", "Governance-and-Change-Log.docx"])
+        self.assertEqual(sorted(Path(p).name for p in result["written"]), ["Architecture-Definition-and-Roadmap.docx", "Executive-Decision-Brief.docx", "Governance-and-Change-Log.docx"])
         self.assertEqual(result["diagrams"], list(aea_model.load_diagrams_module().SLUGS))
         self.assertEqual(result["embedded"], len(result["diagrams"]))
         self.assertEqual(result["rasterizer"], ["cairosvg"])
@@ -159,7 +159,7 @@ class PublishPackTest(PublishTestCase):
 
     def test_phase_d_model_has_no_migration_or_governance_and_skips_the_governance_pack(self):
         result = self.publish(model=phase_d_model())
-        self.assertEqual(list(result["packs"]), ["executive"])
+        self.assertEqual(list(result["packs"]), ["executive", "brief"])
         self.assertIn("governance pack was not written", " ".join(result["notices"]))
         sections = result["packs"]["executive"]["sections"]
         self.assertIn("Deployment and trust zones", sections)
@@ -294,13 +294,13 @@ class PictureAndPdfFallbackTest(PublishTestCase):
         self.assertIsNone(result["pdf"])
         self.assertIn("no PDF converter found", " ".join(result["notices"]))
         self.assertFalse(list((self.repo / "publish").glob("*.pdf")))
-        self.assertEqual(len(list((self.repo / "publish").glob("*.docx"))), 2)
+        self.assertEqual(len(list((self.repo / "publish").glob("*.docx"))), 3)
 
     def test_word_converter_writes_pdfs(self):
         self.patch(self.raster, {"word": True, "libreoffice": True})
         result = self.publish(model=governed_model())
         self.assertEqual(result["pdf"], "word")
-        self.assertEqual(sorted(Path(p).name for p in result["written"] if p.endswith(".pdf")), ["Architecture-Definition-and-Roadmap.pdf", "Governance-and-Change-Log.pdf"])
+        self.assertEqual(sorted(Path(p).name for p in result["written"] if p.endswith(".pdf")), ["Architecture-Definition-and-Roadmap.pdf", "Executive-Decision-Brief.pdf", "Governance-and-Change-Log.pdf"])
         self.assertNotIn("notices", result)
 
     def test_failing_converter_falls_back_to_the_next(self):

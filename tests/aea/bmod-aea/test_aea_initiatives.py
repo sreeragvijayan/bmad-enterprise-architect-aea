@@ -471,7 +471,7 @@ class PublishScopeTest(InitiativeTestCase):
         result = self.publish("--initiative", "kyc-uplift")
         folder = self.repo / "publish" / "initiatives" / "kyc-uplift"
         self.assertEqual(result["initiative"]["id"], "kyc-uplift")
-        self.assertEqual(sorted(Path(p).name for p in result["written"]), ["Architecture-Definition-and-Roadmap.docx", "Governance-and-Change-Log.docx"])
+        self.assertEqual(sorted(Path(p).name for p in result["written"]), ["Architecture-Definition-and-Roadmap.docx", "Executive-Decision-Brief.docx", "Governance-and-Change-Log.docx"])
         self.assertTrue(all(Path(p).parent == folder for p in result["written"]))
         for name in ("Architecture-Definition-and-Roadmap.docx", "Governance-and-Change-Log.docx"):
             text = docx_text(folder / name)

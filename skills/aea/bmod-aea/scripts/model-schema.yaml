@@ -24,6 +24,10 @@ elements:
                            # capability heat map), trust_zone or zone on a node (deployment and trust zones),
                            # start and end (YYYY-MM-DD) on a Work Package and date on an Implementation Event
                            # (a dated Gantt roadmap). None is required.
+                           # portfolio-time.md reads, on an application, an optional `lifecycle` or `status` (retiring,
+                           # sunset, decommissioned, end of life...) and `time_disposition` (tolerate | invest | migrate |
+                           # eliminate, overriding the derived TIME disposition), top level or here; and `trust_zone` or
+                           # `zone` on any element. Also optional and never required.
     # initiative: kyc-uplift   # optional, on any element, relationship or open question: the initiative it belongs to;
     # initiatives: [kyc-uplift, cloud-move]  # or several. Untagged items are shared enterprise content, in every
                            # initiative's scope. `--initiative <id>` on check, render, publish and handoff keeps the
@@ -44,7 +48,10 @@ relationships:
     # access: read         # only on an `access` relationship: read | write | readwrite | access;
                            # absent means the mode is not stated (exported without accessType)
     # attributes: {}       # optional free map, as on an element: on a `flow`, say,
-                           # {key: node_id, contract: inventory-events-v1, latency_budget_ms: 500}
+                           # {key: node_id, contract: inventory-events-v1, latency_budget_ms: 500}.
+                           # On a link that crosses trust zones, `encrypted` and `security_review` (true or false, or
+                           # text) rate its risk in portfolio-time.md; a `replaces` label between two applications
+                           # names the successor for the TIME disposition.
 
 open_questions:
   # Gaps the input did not settle, kept visible instead of guessed.
