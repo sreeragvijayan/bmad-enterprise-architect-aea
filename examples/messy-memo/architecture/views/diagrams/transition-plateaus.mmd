@@ -1,0 +1,50 @@
+flowchart LR
+    subgraph P1["1. Baseline"]
+        direction TB
+        n_app_idv_product["IDV Product (enhanced)<br/>Physical Application Component"]
+        n_proc_manual_application_handling["Manual Application Handling (enhanced)<br/>Process"]
+        n_app_online_banking["Online Banking (enhanced)<br/>Physical Application Component"]
+        n_app_core_banking["Core Banking<br/>Logical Application Component"]
+        n_dcmp_kyc_spreadsheet["Operations KYC Spreadsheet (eliminated)<br/>Physical Data Component"]
+        n_app_wealth_onboarding_tool["Wealth Onboarding Tool (eliminated)<br/>Physical Application Component"]
+    end
+    subgraph P2["2. One KYC record"]
+        direction TB
+        n_tsvc_application_hosting["Application Hosting (new)<br/>Technology Service"]
+        n_asvc_kyc_evidence_retrieval["KYC Evidence Retrieval (new)<br/>Information System Service"]
+        n_dcmp_kyc_store["KYC Evidence Store (new)<br/>Logical Data Component"]
+        n_node_onboarding_platform["Onboarding Platform (new)<br/>Physical Technology Component"]
+        n_tsvc_relational_data["Relational Data Service (new)<br/>Technology Service"]
+        n_cap_customer_identity_management["Customer Identity Management (enhanced)<br/>Business Capability"]
+        n_app_idv_product_2["IDV Product (enhanced)<br/>Physical Application Component"]
+        n_asvc_identity_check["Identity Check (enhanced)<br/>Information System Service"]
+        n_app_identity_verification["Identity Verification (enhanced)<br/>Logical Application Component"]
+        n_cap_identity_verification["Identity Verification (enhanced)<br/>Business Capability"]
+        n_data_kyc_evidence_record["KYC Evidence Record (enhanced)<br/>Data Entity"]
+        n_app_online_banking_2["Online Banking (enhanced)<br/>Physical Application Component"]
+        n_app_core_banking_2["Core Banking<br/>Logical Application Component"]
+        n_app_wealth_onboarding_tool_2["Wealth Onboarding Tool (eliminated)<br/>Physical Application Component"]
+    end
+    subgraph P3["3. Digital onboarding"]
+        direction TB
+        n_asvc_application_capture["Application Capture (new)<br/>Information System Service"]
+        n_tsvc_application_hosting_2["Application Hosting (new)<br/>Technology Service"]
+        n_app_digital_onboarding["Digital Onboarding (new)<br/>Logical Application Component"]
+        n_proc_digital_self_service_onboarding["Digital Self-Service Onboarding (new)<br/>Process"]
+        n_dcmp_kyc_store_2["KYC Evidence Store (new)<br/>Logical Data Component"]
+        n_bsvc_account_opening["Account Opening (enhanced)<br/>Business Service"]
+        n_cap_customer_onboarding["Customer Onboarding (enhanced)<br/>Business Capability"]
+        n_app_identity_verification_2["Identity Verification (enhanced)<br/>Logical Application Component"]
+        n_app_online_banking_3["Online Banking (enhanced)<br/>Physical Application Component"]
+        n_app_core_banking_3["Core Banking<br/>Logical Application Component"]
+    end
+    P1 ==>|Checks per line to one verification, No in-house application platform to the onboarding platform, Scattered KYC evidence to one record| P2
+    P2 ==>|Manual onboarding to digital onboarding| P3
+    classDef c0 fill:#dbeefc,stroke:#2f80c2,color:#1f2933
+    class n_app_idv_product,n_proc_manual_application_handling,n_app_online_banking,n_cap_customer_identity_management,n_app_idv_product_2,n_asvc_identity_check,n_app_identity_verification,n_cap_identity_verification,n_data_kyc_evidence_record,n_app_online_banking_2,n_bsvc_account_opening,n_cap_customer_onboarding,n_app_identity_verification_2,n_app_online_banking_3 c0
+    classDef c1 fill:#eef0f3,stroke:#9aa5b1,color:#1f2933
+    class n_app_core_banking,n_app_core_banking_2,n_app_core_banking_3 c1
+    classDef c2 fill:#f9d6d6,stroke:#c43c3c,color:#1f2933,stroke-dasharray:5 3
+    class n_dcmp_kyc_spreadsheet,n_app_wealth_onboarding_tool,n_app_wealth_onboarding_tool_2 c2
+    classDef c3 fill:#d3f0dc,stroke:#2f9e5b,color:#1f2933
+    class n_tsvc_application_hosting,n_asvc_kyc_evidence_retrieval,n_dcmp_kyc_store,n_node_onboarding_platform,n_tsvc_relational_data,n_asvc_application_capture,n_tsvc_application_hosting_2,n_app_digital_onboarding,n_proc_digital_self_service_onboarding,n_dcmp_kyc_store_2 c3

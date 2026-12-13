@@ -5,10 +5,10 @@
 # ///
 """aea_model: check, render, export and compare the aea enterprise architecture model.
 
-The model is one YAML file per ArchiMate layer in <repository>/model/ (shape in model-schema.yaml
+The model is one YAML file per ArchiMate® layer in <repository>/model/ (shape in model-schema.yaml
 beside this script, printed by `schema`). The rule pack (aea-rules.yaml beside this script, or
---rule-pack) maps TOGAF entity names to ArchiMate 3.2 element types and lists the allowed
-relationships, each with a rationale and a sign-off. TOGAF and ArchiMate are registered trademarks
+--rule-pack) maps TOGAF® entity names to ArchiMate® 3.2 element types and lists the allowed
+relationships, each with a rationale and a sign-off. TOGAF® and ArchiMate® are registered trademarks
 of The Open Group; this project is not affiliated with it.
 
 Commands, each printing one JSON object on stdout:
@@ -21,14 +21,16 @@ Commands, each printing one JSON object on stdout:
   render    writes Markdown views, gap analysis included, to <repository>/views/, plus roadmap.md and
             gaps.md when the model holds Phase E/F implementation elements, plus each view in the
             rule pack's `views` whose row types the model holds, plus attributes.md when any element
-            or relationship carries `attributes`; refuses a model with schema errors
-  export    --format archimate-xml: an ArchiMate 3.2 Model Exchange File Format file (elements and
+            or relationship carries `attributes`; refuses a model with schema errors. Also writes the
+            phase-appropriate diagrams (aea_diagrams.py beside this script) as Mermaid and SVG to
+            views/diagrams/, with views/diagrams.md and views/diagrams.html; --no-diagrams skips them
+  export    --format archimate-xml: an ArchiMate® 3.2 Model Exchange File Format file (elements and
             relationships, no diagrams) to <repository>/exports/archimate-model.xml or --out;
             refuses a model that fails `check`. An `access` relationship's `access` mode becomes
             its `accessType`; with none, the attribute is left out (the schema default, Access).
             Element and relationship `attributes` become <properties>, one property definition per key
   rules    lists rule pack entries with their ids; --status filters by status (--unverified is
-            --status unverified), --entities lists the TOGAF types a model may use
+            --status unverified), --entities lists the TOGAF® entity types a model may use
   snapshot  saves the model's elements and open questions to --out, for a later diff
   diff      elements added, removed, renamed and changed, and open questions resolved, since --since;
             with --phase, what was added or changed outside that phase's layers and types
@@ -48,11 +50,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import re
 import sys
 from collections import defaultdict, deque
+from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
 import yaml
@@ -60,6 +65,7 @@ import yaml
 DEFAULT_RULE_PACK = Path(__file__).resolve().parent / "aea-rules.yaml"
 LEGACY_RULE_PACK_NAME = "togaf-archimate-rules.yaml"  # the pack's name before v0.2.0; old installs still point at it
 MODEL_SCHEMA = Path(__file__).resolve().parent / "model-schema.yaml"
+DIAGRAMS_SCRIPT = Path(__file__).resolve().parent / "aea_diagrams.py"  # optional: render skips diagrams, with a notice, without it
 RELATIONSHIP_TYPES = {
     "composition", "aggregation", "assignment", "realization", "serving", "access",
     "influence", "triggering", "flow", "specialization", "association",
@@ -70,7 +76,7 @@ ACCESS_TYPES = {"access": "Access", "read": "Read", "write": "Write", "readwrite
 CHECK_KINDS = ("related", "reaches")  # generic completeness checks, configured entirely in the rule pack
 VIEW_KINDS = ("catalog", "matrix")
 VIEW_FIELDS = ("name", "id", "type", "description", "source", "gap", "gap_note", "attributes")
-BUILT_IN_VIEWS = ("capability-map.md", "value-streams.md", "ownership.md", "motivation-trace.md", "gap-analysis.md", "roadmap.md", "gaps.md", "attributes.md", "check-report.md")
+BUILT_IN_VIEWS = ("capability-map.md", "value-streams.md", "ownership.md", "motivation-trace.md", "gap-analysis.md", "roadmap.md", "gaps.md", "attributes.md", "check-report.md", "diagrams.md")
 IMPLEMENTATION_VIEW_TYPES = ("Work Package", "Plateau", "Gap")  # roadmap.md and gaps.md are written only when the model holds one
 # ArchiMate implementation and migration elements plan change; they are not part of the architecture they plan, so
 # capability realization, motivation traces, roadmap grouping and gap consistency never pass through them.
@@ -1136,7 +1142,7 @@ def gap_matrix(model: Model, ids: list[str]) -> list[str]:
 
 
 def render_gap_analysis(model: Model, pack: RulePack) -> str:
-    lines = ["# Gap analysis", "", GENERATED_NOTE.format(command="render"), "", "Baseline to target, in the TOGAF gap matrix layout: baseline elements are rows, target elements columns. Elements with no `gap` are not assessed and stay out of the matrix.", ""]
+    lines = ["# Gap analysis", "", GENERATED_NOTE.format(command="render"), "", "Baseline to target, in the TOGAF® gap matrix layout: baseline elements are rows, target elements columns. Elements with no `gap` are not assessed and stay out of the matrix.", ""]
     for togaf in pack.gap_types():
         ids = [e for e, el in model.elements.items() if el.get("type") == togaf]
         if not ids:
@@ -1240,7 +1246,7 @@ def has_attributes(model: Model) -> bool:
 def render_attributes(model: Model, pack: RulePack) -> str:
     """Every element and relationship `attributes` value, so none is lost between the YAML and the review board."""
     lines = ["# Attributes", "", GENERATED_NOTE.format(command="render"), "",
-             "Every `attributes` value in the model: elements by type, then relationships. The ArchiMate export carries the same values as properties.", ""]
+             "Every `attributes` value in the model: elements by type, then relationships. The ArchiMate® export carries the same values as properties.", ""]
     described = sorted((e for e, el in model.elements.items() if attributes_of(el)), key=lambda e: (model.elements[e]["type"], name(model, e), e))
     if described:
         lines += ["## Elements", ""]
@@ -1480,7 +1486,7 @@ def archimate_xml(model: Model, pack: RulePack, model_name: str) -> bytes:
 
     root = ET.Element(q("model"), {"identifier": "id-aea-model"})
     text_child(root, "name", model_name)
-    text_child(root, "documentation", "Generated by aea_model.py from the aea YAML model (TOGAF 10 Content Metamodel mapped to ArchiMate 3.2).")
+    text_child(root, "documentation", "Generated by aea_model.py from the aea YAML model (TOGAF® Standard, 10th Edition content metamodel entities mapped to ArchiMate® 3.2 element types).")
     elements = ET.SubElement(root, q("elements"))
     for eid in sorted(model.elements):
         el = model.elements[eid]
@@ -1556,10 +1562,43 @@ def run_render(args) -> int:
             if any(matches(el, view["rows"], pack) for el in model.elements.values()):
                 (views / view["file"]).write_text(render_pack_view(model, pack, view), encoding="utf-8", newline="\n")
                 written.append(str(views / view["file"]))
+        result = {"ok": True, "written": written}
+        if not getattr(args, "no_diagrams", False):
+            diagrams_module = load_diagrams_module()
+            if diagrams_module is None:
+                result["notice"] = f"{DIAGRAMS_SCRIPT.name} is not beside {Path(__file__).name}; diagrams were not written"
+            else:
+                diagrams = diagrams_module.build_diagrams(model, pack, diagram_core())
+                written += diagrams_module.write_diagrams(views, diagrams, GENERATED_NOTE.format(command="render"))
+                result["diagrams"] = [d.slug for d in diagrams]
     except OSError as exc:
         raise InputError(f"cannot write views in {views}: {exc}") from exc
-    print(json.dumps({"ok": True, "written": written}, indent=2))
+    print(json.dumps(result, indent=2))
     return 0
+
+
+@lru_cache(maxsize=1)
+def load_diagrams_module():
+    """aea_diagrams.py beside this script, or None when an older install lacks it."""
+    if not DIAGRAMS_SCRIPT.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("aea_diagrams", DIAGRAMS_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve their annotations through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+def diagram_core() -> SimpleNamespace:
+    """This module's helpers and constants, handed to aea_diagrams so it never imports this script."""
+    return SimpleNamespace(**globals())
+
+
+def build_diagrams(model: Model, pack: RulePack) -> list:
+    """Every phase-appropriate diagram for the model (aea_diagrams.Diagram: slug, title, phase, summary, mermaid,
+    svg); the entry point for publishers. Empty when aea_diagrams.py is missing."""
+    module = load_diagrams_module()
+    return module.build_diagrams(model, pack, diagram_core()) if module else []
 
 
 # ---------------------------------------------------------------- rules
@@ -1864,20 +1903,21 @@ def main(argv=None) -> int:
     check.add_argument("--rule-pack", help="rule pack YAML (default: the one beside this script)")
     check.add_argument("--phase", help="also apply this ADM phase's forbidden relationships and completeness (any phase in the rule pack, such as preliminary, a, b, c, d or ef), and roll up the warnings earlier phases' checks still raise")
     check.add_argument("--report", help="write the findings as Markdown to this file")
-    render = sub.add_parser("render", help="write Markdown views to <repository>/views/")
+    render = sub.add_parser("render", help="write Markdown views, and Mermaid and SVG diagrams, to <repository>/views/")
     render.add_argument("--repository", required=True)
     render.add_argument("--rule-pack")
+    render.add_argument("--no-diagrams", action="store_true", help="write the Markdown views only, not views/diagrams/, diagrams.md or diagrams.html")
     export = sub.add_parser("export", help="write the model in an exchange format")
     export.add_argument("--repository", required=True)
     export.add_argument("--rule-pack")
-    export.add_argument("--format", required=True, choices=["archimate-xml"], help="archimate-xml: ArchiMate Model Exchange File Format XML")
+    export.add_argument("--format", required=True, choices=["archimate-xml"], help="archimate-xml: ArchiMate® Model Exchange File Format XML")
     export.add_argument("--out", help="file to write (default: <repository>/exports/archimate-model.xml)")
     export.add_argument("--name", default="Enterprise architecture model", help="model name in the export")
     rules = sub.add_parser("rules", help="list rule pack entries")
     rules.add_argument("--rule-pack")
     rules.add_argument("--status", choices=list(RULE_STATUSES), help="only entries with this status")
     rules.add_argument("--unverified", action="store_true", help="same as --status unverified")
-    rules.add_argument("--entities", action="store_true", help="only the TOGAF entity names a model may use, and the unmapped ones")
+    rules.add_argument("--entities", action="store_true", help="only the TOGAF® entity names a model may use, and the unmapped ones")
     snapshot = sub.add_parser("snapshot", help="save the model's elements and open questions for a later diff")
     snapshot.add_argument("--repository", required=True)
     snapshot.add_argument("--rule-pack")

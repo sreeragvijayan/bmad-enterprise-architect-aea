@@ -1,0 +1,79 @@
+flowchart LR
+    subgraph g1["Stakeholders"]
+        direction TB
+        n_stk_chief_executive["Chief Executive (sponsor)<br/>Stakeholder"]
+        n_stk_chief_information_officer["Chief Information Officer<br/>Stakeholder"]
+        n_stk_chief_risk_officer["Chief Risk Officer<br/>Stakeholder"]
+        n_stk_head_group_operations["Head of Group Operations<br/>Stakeholder"]
+        n_stk_head_retail_banking["Head of Retail Banking<br/>Stakeholder"]
+        n_stk_head_sme_banking["Head of SME Banking<br/>Stakeholder"]
+        n_stk_head_wealth["Head of Wealth<br/>Stakeholder"]
+        n_stk_regulator["The regulator<br/>Stakeholder"]
+    end
+    subgraph g2["Drivers and assessments"]
+        direction TB
+        n_drv_cost_to_serve["Cost to serve<br/>Driver"]
+        n_drv_onboarding_attrition["Customer attrition at onboarding<br/>Driver"]
+        n_drv_regulatory_pressure["Regulatory pressure on KYC<br/>Driver"]
+    end
+    subgraph g3["Goals"]
+        direction TB
+        n_goal_compliant_by_design["Be compliant by design<br/>Goal"]
+        n_goal_grow_customer_base["Grow the customer base profitably<br/>Goal"]
+        n_goal_reduce_cost_to_serve["Reduce cost to serve<br/>Goal"]
+    end
+    subgraph g4["Objectives"]
+        direction TB
+        n_obj_reduce_manual_review["Cut manual review of applications<br/>Objective<br/>measures: Share of applications needing manual review 70% -…"]
+        n_obj_fast_account_opening["Open a standard retail account in under 10 minutes<br/>Objective<br/>measures: Standard retail account opened end to end in #lt; 10…"]
+        n_obj_kyc_reinspection["Pass the KYC re-inspection<br/>Objective<br/>measures: Zero material findings at regulator KYC re-inspec…"]
+        n_obj_onboarding_completion["Raise onboarding completion rate<br/>Objective<br/>measures: Onboarding completion rate 62% -#gt; 85% by end FY27"]
+    end
+    subgraph g5["Principles"]
+        direction TB
+        n_prn_digital_first["Digital first, assisted where needed<br/>Principle"]
+        n_prn_one_customer_one_identity["One customer, one identity<br/>Principle"]
+    end
+    subgraph g6["Capabilities"]
+        direction TB
+        n_cap_account_provisioning["Account Provisioning (enhanced)<br/>Business Capability<br/>owner: Group Operations"]
+        n_cap_compliance_management["Compliance Management (enhanced)<br/>Business Capability<br/>owner: Financial Crime Compliance"]
+        n_cap_customer_acquisition["Customer Acquisition<br/>Business Capability<br/>no owner"]
+        n_cap_customer_due_diligence["Customer Due Diligence (enhanced)<br/>Business Capability<br/>owner: Financial Crime Compliance"]
+        n_cap_customer_information_management["Customer Information Management<br/>Business Capability<br/>no owner"]
+        n_cap_customer_onboarding["Customer Onboarding (enhanced)<br/>Business Capability<br/>no owner"]
+        n_cap_identity_verification["Identity Verification (enhanced)<br/>Business Capability<br/>no owner"]
+    end
+    n_drv_onboarding_attrition -.-> n_goal_grow_customer_base
+    n_drv_regulatory_pressure -.-> n_goal_compliant_by_design
+    n_drv_cost_to_serve -.-> n_goal_reduce_cost_to_serve
+    n_obj_onboarding_completion -.-> n_goal_grow_customer_base
+    n_obj_fast_account_opening -.-> n_goal_grow_customer_base
+    n_obj_kyc_reinspection -.-> n_goal_compliant_by_design
+    n_obj_reduce_manual_review -.-> n_goal_reduce_cost_to_serve
+    n_prn_one_customer_one_identity -.-> n_goal_compliant_by_design
+    n_prn_digital_first -.-> n_goal_reduce_cost_to_serve
+    n_stk_chief_executive --> n_goal_grow_customer_base
+    n_stk_chief_risk_officer --> n_drv_regulatory_pressure
+    n_stk_regulator --> n_drv_regulatory_pressure
+    n_stk_head_retail_banking --> n_goal_grow_customer_base
+    n_stk_head_sme_banking --> n_goal_grow_customer_base
+    n_stk_head_wealth --> n_goal_grow_customer_base
+    n_stk_head_group_operations --> n_drv_cost_to_serve
+    n_stk_chief_information_officer --> n_goal_reduce_cost_to_serve
+    n_cap_customer_onboarding --> n_cap_identity_verification
+    n_cap_customer_onboarding --> n_cap_customer_due_diligence
+    n_cap_customer_onboarding --> n_cap_account_provisioning
+    n_cap_customer_acquisition -.-> n_obj_onboarding_completion
+    n_cap_customer_onboarding -.-> n_obj_onboarding_completion
+    n_cap_customer_onboarding -.-> n_obj_fast_account_opening
+    n_cap_identity_verification -.-> n_obj_kyc_reinspection
+    n_cap_customer_due_diligence -.-> n_obj_kyc_reinspection
+    n_cap_customer_due_diligence -.-> n_obj_reduce_manual_review
+    n_cap_account_provisioning -.-> n_obj_fast_account_opening
+    n_cap_customer_information_management -.-> n_obj_kyc_reinspection
+    n_cap_compliance_management -.-> n_obj_kyc_reinspection
+    classDef c0 fill:#efe3fb,stroke:#8e5cc4,color:#1f2933
+    class n_stk_chief_executive,n_stk_chief_information_officer,n_stk_chief_risk_officer,n_stk_head_group_operations,n_stk_head_retail_banking,n_stk_head_sme_banking,n_stk_head_wealth,n_stk_regulator,n_drv_cost_to_serve,n_drv_onboarding_attrition,n_drv_regulatory_pressure,n_goal_compliant_by_design,n_goal_grow_customer_base,n_goal_reduce_cost_to_serve,n_obj_reduce_manual_review,n_obj_fast_account_opening,n_obj_kyc_reinspection,n_obj_onboarding_completion,n_prn_digital_first,n_prn_one_customer_one_identity c0
+    classDef c1 fill:#fbe9cf,stroke:#c27c1e,color:#1f2933
+    class n_cap_account_provisioning,n_cap_compliance_management,n_cap_customer_acquisition,n_cap_customer_due_diligence,n_cap_customer_information_management,n_cap_customer_onboarding,n_cap_identity_verification c1

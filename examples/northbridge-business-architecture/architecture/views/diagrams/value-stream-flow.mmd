@@ -1,0 +1,34 @@
+flowchart LR
+    subgraph n_vs_onboard_customer_s["Onboard Customer"]
+        direction LR
+        n_vs_onboard_customer_discover_choose>"Discover & Choose"]
+        n_vs_onboard_customer_apply>"Apply"]
+        n_vs_onboard_customer_verify>"Verify"]
+        n_vs_onboard_customer_approve>"Approve"]
+        n_vs_onboard_customer_activate>"Activate"]
+    end
+    n_vs_onboard_customer_discover_choose --> n_vs_onboard_customer_apply
+    n_vs_onboard_customer_apply --> n_vs_onboard_customer_verify
+    n_vs_onboard_customer_verify --> n_vs_onboard_customer_approve
+    n_vs_onboard_customer_approve --> n_vs_onboard_customer_activate
+    n_cap_lead_management["Lead Management<br/>no owner<br/>maturity not rated"]
+    n_cap_lead_management -.->|serves| n_vs_onboard_customer_discover_choose
+    n_cap_product_selection_offer["Product Selection & Offer<br/>owner: Retail Banking<br/>maturity not rated"]
+    n_cap_product_selection_offer -.->|serves| n_vs_onboard_customer_discover_choose
+    n_cap_application_capture["Application Capture (enhanced)<br/>no owner<br/>maturity not rated"]
+    n_cap_application_capture -.->|serves| n_vs_onboard_customer_apply
+    n_cap_compliance_management["Compliance Management (enhanced)<br/>owner: Financial Crime Compliance<br/>maturity not rated"]
+    n_cap_compliance_management -.->|serves| n_vs_onboard_customer_verify
+    n_cap_customer_due_diligence["Customer Due Diligence (enhanced)<br/>owner: Financial Crime Compliance<br/>maturity not rated"]
+    n_cap_customer_due_diligence -.->|serves| n_vs_onboard_customer_verify
+    n_cap_identity_verification["Identity Verification (enhanced)<br/>no owner<br/>maturity not rated"]
+    n_cap_identity_verification -.->|serves| n_vs_onboard_customer_verify
+    n_cap_customer_due_diligence -.->|serves| n_vs_onboard_customer_approve
+    n_cap_account_provisioning["Account Provisioning (enhanced)<br/>owner: Group Operations<br/>maturity not rated"]
+    n_cap_account_provisioning -.->|serves| n_vs_onboard_customer_activate
+    n_cap_customer_information_management["Customer Information Management<br/>no owner<br/>maturity not rated"]
+    n_cap_customer_information_management -.->|serves| n_vs_onboard_customer_activate
+    classDef c0 fill:#334e68,stroke:#334e68,color:#ffffff
+    class n_vs_onboard_customer_discover_choose,n_vs_onboard_customer_apply,n_vs_onboard_customer_verify,n_vs_onboard_customer_approve,n_vs_onboard_customer_activate c0
+    classDef c1 fill:#eef0f3,stroke:#9aa5b1,color:#1f2933
+    class n_cap_lead_management,n_cap_product_selection_offer,n_cap_application_capture,n_cap_compliance_management,n_cap_customer_due_diligence,n_cap_identity_verification,n_cap_account_provisioning,n_cap_customer_information_management c1

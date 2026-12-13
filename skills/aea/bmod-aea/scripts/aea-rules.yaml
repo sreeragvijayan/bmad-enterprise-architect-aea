@@ -1828,7 +1828,7 @@ views:
     rows: ["Logical Application Component", "Physical Application Component"]
     columns:
       - {heading: "Application", field: "name"}
-      - {heading: "TOGAF entity", field: "type"}
+      - {heading: "TOGAF® entity", field: "type"}
       - {heading: "Owner", relationship: "association", label: "owns", direction: "in", other: ["Organization Unit"]}
       - {heading: "Realizes services", relationship: "realization", direction: "out", other: ["Application Service"]}
       - {heading: "Realizes capabilities", relationship: "realization", direction: "out", other: ["Capability"]}
@@ -1868,7 +1868,7 @@ views:
     rows: ["Data Entity", "Logical Data Component", "Physical Data Component"]
     columns:
       - {heading: "Data", field: "name"}
-      - {heading: "TOGAF entity", field: "type"}
+      - {heading: "TOGAF® entity", field: "type"}
       - {heading: "Business information", relationship: "realization", direction: "out", other: ["Business Object"]}
       - {heading: "Accessed by", relationship: "access", direction: "in", other: ["Application Component", "Application Function", "Application Process"]}
       - {heading: "Gap", field: "gap"}
@@ -1879,7 +1879,7 @@ views:
     rows: ["Physical Technology Component", "Logical Technology Component", "Device"]
     columns:
       - {heading: "Platform", field: "name"}
-      - {heading: "TOGAF entity", field: "type"}
+      - {heading: "TOGAF® entity", field: "type"}
       - {heading: "Built from", relationship: "composition", direction: "out", other: ["System Software", "Device"]}
       - {heading: "Bundles", relationship: "aggregation", direction: "out", other: ["System Software", "Device"]}
       - {heading: "Runs or holds", relationship: "assignment", direction: "out", other: ["Technology Function", "Artifact"]}

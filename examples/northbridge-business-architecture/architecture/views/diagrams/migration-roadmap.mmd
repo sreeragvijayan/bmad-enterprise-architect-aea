@@ -1,0 +1,21 @@
+flowchart LR
+    subgraph g1["Towards Verified once, applied digitally"]
+        direction TB
+        n_wp_verify_once["Verify once<br/>Work Package<br/>delivers: Verification reused across lines"]
+        n_wp_digital_application["Digital application for every journey<br/>Work Package<br/>delivers: Digital applications live"]
+    end
+    subgraph g2["Towards Digital, compliant onboarding"]
+        direction TB
+        n_wp_consistent_due_diligence["Consistent due diligence<br/>Work Package<br/>delivers: Consistent screening in place"]
+        n_wp_fast_provisioning["Fast provisioning<br/>Work Package<br/>delivers: Accounts open in minutes"]
+    end
+    subgraph g3["Milestones"]
+        direction TB
+        n_iev_kyc_reinspection["Regulator's KYC re-inspection (Q4 FY27)<br/>Implementation Event"]
+    end
+    n_wp_verify_once --> n_wp_consistent_due_diligence
+    n_wp_verify_once --> n_wp_digital_application
+    n_wp_digital_application --> n_wp_fast_provisioning
+    n_wp_consistent_due_diligence --> n_iev_kyc_reinspection
+    classDef c0 fill:#fde3e6,stroke:#c25566,color:#1f2933
+    class n_wp_verify_once,n_wp_digital_application,n_wp_consistent_due_diligence,n_wp_fast_provisioning,n_iev_kyc_reinspection c0

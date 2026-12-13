@@ -1,0 +1,81 @@
+flowchart LR
+    subgraph g1["Summary"]
+        direction TB
+        n_kpi_0["0 governance conditions and dispensations"]
+        n_kpi_1["0 change requests and their requirements"]
+        n_kpi_2["0 new or enhanced elements no Work Package reaches"]
+        n_kpi_3["0 eliminated elements still in the target Plateau"]
+        n_kpi_4["3 capabilities without an owner"]
+        n_kpi_5["38 open questions, 0 without an owner"]
+    end
+    subgraph g2["Capabilities without an owner"]
+        direction TB
+        n_cap_customer_identity_management["Customer Identity Management (enhanced)<br/>Business Capability<br/>no owner"]
+        n_cap_customer_onboarding["Customer Onboarding (enhanced)<br/>Business Capability<br/>no owner"]
+        n_cap_identity_verification["Identity Verification (enhanced)<br/>Business Capability<br/>no owner"]
+    end
+    subgraph g3["Open questions"]
+        direction TB
+        n_q_0["Is core banking or CRM the master for customer data, and which Phase B business information does the Customer…<br/>about: Customer<br/>owner: CIO"]
+        n_q_1["Phase B has no business information for the account application; should it add one?<br/>about: Account Application<br/>owner: Head of Architecture"]
+        n_q_2["Who owns CRM, and which onboarding capability, if any, does it support?<br/>about: Customer Relationship Management<br/>owner: CIO"]
+        n_q_3["Do brokers get their own channel into Digital Onboarding, or keep emailing documents?<br/>about: model<br/>owner: Head of Retail Banking"]
+        n_q_4["How does Retail Banking onboard and keep KYC evidence today, and does its role in onboarding change?<br/>about: Retail Banking<br/>owner: Head of Retail Banking"]
+        n_q_5["How does Business Banking onboard and keep KYC evidence today, and does its role in onboarding change?<br/>about: Business Banking<br/>owner: Head of Business Banking"]
+        n_q_6["How does Wealth onboard and keep KYC evidence today, and does its role in onboarding change?<br/>about: Wealth<br/>owner: Head of Wealth"]
+        n_q_7["Does Risk run identity checks in the target, or set the standard that Operations applies?<br/>about: Risk<br/>owner: CEO"]
+    end
+    subgraph g4["Open questions (continued)"]
+        direction TB
+        n_q_8["Which unit runs the branches, and how do branches take part in onboarding today?<br/>about: Branches<br/>owner: Head of Retail Banking"]
+        n_q_9["How do branches and brokers take part in onboarding today, and what gets in the applicant's way?<br/>about: Assisted Onboarding<br/>owner: Head of Architecture"]
+        n_q_10["Who keeps KYC evidence today in each line, and who performs this function in the target?<br/>about: KYC Evidence Keeping<br/>owner: Risk"]
+        n_q_11["Does the KYC fix cover the existing customer book or only new onboarding?<br/>about: KYC Evidence<br/>owner: CEO"]
+        n_q_12["Which unit builds and runs the onboarding platform? The platform team is not its own unit in the model.<br/>about: Onboarding platform<br/>owner: CIO"]
+        n_q_13["Does Risk or Operations carry out single identity verification? It follows the open question on who owns iden…<br/>about: Single identity verification<br/>owner: CEO"]
+        n_q_14["Does the board approve the roadmap in Q1 before Finance has set the cost targets?<br/>about: Board approves the roadmap (Q1)<br/>owner: Chief Financial Officer"]
+        n_q_15["Can the Wealth tool go when the contract ends, if the digital journey does not yet cover wealth customers by…<br/>about: Wealth tool retirement<br/>owner: Head of Wealth"]
+    end
+    subgraph g5["Open questions (continued)"]
+        direction TB
+        n_q_16["Is the CEO the sponsor who signs the Statement of Architecture Work, or is it delegated?<br/>about: CEO<br/>owner: CEO"]
+        n_q_17["What does Retail Banking need from this change?<br/>about: Retail Banking<br/>owner: Head of Retail Banking"]
+        n_q_18["What does Business Banking need from this change?<br/>about: Business Banking<br/>owner: Head of Business Banking"]
+        n_q_19["What does Wealth need from this change?<br/>about: Wealth<br/>owner: Head of Wealth"]
+        n_q_20["What does the CIO need from this change?<br/>about: CIO<br/>owner: CIO"]
+        n_q_21["What is the abandonment baseline (a third or 40%), and what target and date should it reach?<br/>about: Fewer applicants abandon onboarding<br/>owner: CEO"]
+        n_q_22["What time to open an account should onboarding reach, and by when?<br/>about: Applicants get an account faster than today's wait of days<br/>owner: CEO"]
+        n_q_23["What exactly does the regulator's letter require, and on what date does the deadline fall?<br/>about: KYC evidence is consistent across retail, business banking and wealth<br/>owner: Risk"]
+    end
+    subgraph g6["Open questions (continued)"]
+        direction TB
+        n_q_24["How is reuse of a verification measured, and to what target and date?<br/>about: Customers verified once are not verified again by another line<br/>owner: CEO"]
+        n_q_25["What are the cost targets and dates for onboarding?<br/>about: Onboarding costs less, with fewer applications handled by a person<br/>owner: Finance"]
+        n_q_26["How is customer satisfaction with onboarding measured, and to what target and date?<br/>about: Customer satisfaction with onboarding goes up<br/>owner: CEO"]
+        n_q_27["Are existing customers opening a further product in scope, and does the KYC fix cover the existing customer b…<br/>about: model<br/>owner: CEO"]
+        n_q_28["Is identity verification for lending applicants in scope, given credit decisions are out?<br/>about: model<br/>owner: CEO"]
+        n_q_29["Which of the candidate principles does the architecture adopt?<br/>about: model<br/>owner: Head of Architecture"]
+        n_q_30["What are the likelihood, impact and owner of each risk?<br/>about: model<br/>owner: Head of Architecture"]
+        n_q_31["How much of today's manual handling can be removed from onboarding, and which applications still need a perso…<br/>about: Applicants can complete onboarding end to end on their phone<br/>owner: CIO"]
+    end
+    subgraph g7["Open questions (continued)"]
+        direction TB
+        n_q_32["Who owns identity verification: Risk, centrally, or Operations?<br/>about: Identity Verification<br/>owner: CEO"]
+        n_q_33["Which one unit owns Customer Onboarding across retail, business banking and wealth: Operations, one of the li…<br/>about: Customer Onboarding<br/>owner: CEO"]
+        n_q_34["Which unit owns the shared verified identity and KYC evidence that every line reuses: Risk, Operations, or an…<br/>about: Customer Identity Management<br/>owner: CEO"]
+        n_q_35["Is the IDV product hosted by the vendor, and does that keep the KYC evidence it holds on bank-controlled host…<br/>about: IDV Product<br/>owner: Risk"]
+        n_q_36["Where is CRM hosted, and who runs it?<br/>about: Customer Relationship Management<br/>owner: CIO"]
+        n_q_37["Which relational database engine, and is it already licensed?<br/>about: Relational Database Engine<br/>owner: Head of Infrastructure"]
+    end
+    classDef c0 fill:#ffffff,stroke:#8e5cc4,color:#1f2933
+    class n_kpi_0 c0
+    classDef c1 fill:#ffffff,stroke:#2f80c2,color:#1f2933
+    class n_kpi_1 c1
+    classDef c2 fill:#ffffff,stroke:#2f9e5b,color:#1f2933
+    class n_kpi_2,n_kpi_3,n_kpi_5 c2
+    classDef c3 fill:#ffffff,stroke:#e0782b,color:#1f2933
+    class n_kpi_4 c3
+    classDef c4 fill:#ffd8a8,stroke:#e0782b,color:#1f2933
+    class n_cap_customer_identity_management,n_cap_customer_onboarding,n_cap_identity_verification c4
+    classDef c5 fill:#ffffff,stroke:#9aa5b1,color:#1f2933
+    class n_q_0,n_q_1,n_q_2,n_q_3,n_q_4,n_q_5,n_q_6,n_q_7,n_q_8,n_q_9,n_q_10,n_q_11,n_q_12,n_q_13,n_q_14,n_q_15,n_q_16,n_q_17,n_q_18,n_q_19,n_q_20,n_q_21,n_q_22,n_q_23,n_q_24,n_q_25,n_q_26,n_q_27,n_q_28,n_q_29,n_q_30,n_q_31,n_q_32,n_q_33,n_q_34,n_q_35,n_q_36,n_q_37 c5

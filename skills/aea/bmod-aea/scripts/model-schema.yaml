@@ -19,7 +19,11 @@ elements:
     gap_note: Extend to SME and wealth customers.  # optional; what changes, shown in the gap analysis
     attributes: {}         # optional free map, e.g. {measures: ["NPS >= 45 by FY27"]} on an Objective, or
                            # {baseline_maturity: 2, target_maturity: 4} on a capability; shown in views/attributes.md
-                           # (maturity also in the capability map) and exported as ArchiMate properties
+                           # (maturity also in the capability map) and exported as ArchiMate properties.
+                           # Diagrams read a few keys when present: baseline_maturity and target_maturity (the
+                           # capability heat map), trust_zone or zone on a node (deployment and trust zones),
+                           # start and end (YYYY-MM-DD) on a Work Package and date on an Implementation Event
+                           # (a dated Gantt roadmap). None is required.
   # An Objective keeps `type: Objective` here; which ArchiMate element it maps to is the organisation's
   # decision, recorded once in the rule pack's Objective entry (E07: `archimate`, `note` and its
   # verification), not per model.
