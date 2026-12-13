@@ -222,7 +222,7 @@ class RulePack:
             spec = spec if isinstance(spec, dict) else {}
             types = spec.get("types") or {}
             if not isinstance(types, dict) or any(not isinstance(v, list) for v in types.values()):
-                raise InputError(f"rule pack {path}: phases.{phase}.types must map a layer to a list of TOGAF types")
+                raise InputError(f"rule pack {path}: phases.{phase}.types must map a layer to a list of TOGAF® entity types")
             self.phases[str(phase)] = {
                 "layers": list(spec.get("layers") or []),
                 "types": {str(k): list(v) for k, v in types.items()},
@@ -316,7 +316,7 @@ def generic_check_problems(entry: dict) -> list[str]:
         return []
     if kind not in CHECK_KINDS:
         return [f"`kind` is {kind!r}; use one of {', '.join(CHECK_KINDS)}, or leave it out for a built-in check"]
-    problems = [] if names_list(entry.get("subject")) else ["`subject` must be a list of TOGAF or ArchiMate type names"]
+    problems = [] if names_list(entry.get("subject")) else ["`subject` must be a list of TOGAF® entity or ArchiMate® element type names"]
     if entry.get("pending") is not None and not isinstance(entry["pending"], bool):
         problems.append("`pending` must be true or false")
     if entry.get("subject_gap") is not None and (not isinstance(entry["subject_gap"], list) or not entry["subject_gap"] or any(g not in GAP_STATUSES for g in entry["subject_gap"])):
@@ -327,7 +327,7 @@ def generic_check_problems(entry: dict) -> list[str]:
         if not all(r in RELATIONSHIP_TYPES for r in as_list(entry.get("relationship"))) or not entry.get("relationship"):
             problems.append("`relationship` must be a relationship type or a list of them")
         if not names_list(entry.get("other")):
-            problems.append("`other` must be a list of TOGAF or ArchiMate type names")
+            problems.append("`other` must be a list of TOGAF® entity or ArchiMate® element type names")
         for key in ("min", "max"):
             value = entry.get(key)
             if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
@@ -339,7 +339,7 @@ def generic_check_problems(entry: dict) -> list[str]:
         if not isinstance(along, list) or not along or any(not isinstance(s, dict) or s.get("relationship") not in RELATIONSHIP_TYPES or s.get("direction") not in ("out", "in") for s in along):
             problems.append("`along` must be a list of {relationship, direction: out | in}")
         if not names_list(entry.get("anchors")):
-            problems.append("`anchors` must be a list of TOGAF or ArchiMate type names")
+            problems.append("`anchors` must be a list of TOGAF® entity or ArchiMate® element type names")
         value = entry.get("max_steps")
         if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
             problems.append("`max_steps` must be a whole number, 1 or more")
@@ -558,11 +558,11 @@ def check_elements(model: Model, pack: RulePack, phase: str | None, findings: li
             findings.append(finding("error", "schema", "element has no `name`", file=file, element=eid))
         if togaf in pack.unmapped:
             entry = pack.unmapped[togaf]
-            findings.append(finding("error", "unmapped-entity", f"{togaf} has no ArchiMate element; model it as {entry['model_as']}", file=file, element=eid, rule_id=entry["id"], unverified_rule=not settled(entry)))
+            findings.append(finding("error", "unmapped-entity", f"{togaf} has no ArchiMate® element type; model it as {entry['model_as']}", file=file, element=eid, rule_id=entry["id"], unverified_rule=not settled(entry)))
             continue
         entry = pack.elements.get(togaf)
         if entry is None:
-            findings.append(finding("error", "unknown-type", f"{togaf!r} is not a TOGAF entity in the rule pack", file=file, element=eid))
+            findings.append(finding("error", "unknown-type", f"{togaf!r} is not a TOGAF® entity type in the rule pack", file=file, element=eid))
             continue
         if entry["layer"] != element["_layer"]:
             findings.append(finding("error", "wrong-layer", f"{togaf} belongs in {entry['layer']}.yaml, not {element['_layer']}.yaml", file=file, element=eid))
@@ -597,7 +597,7 @@ def check_relationships(model: Model, pack: RulePack, phase: str | None, finding
                 continue
         allowed = pack.allowing_rule(s_type, rel["type"], t_type, source["_layer"])
         if allowed is None:
-            findings.append(finding("error", "not-in-rule-pack", f"{label}: {s_type} -[{rel['type']}]-> {t_type} is not in the rule pack; if it is a valid ArchiMate 3.2 relationship, add it to the pack with its rationale and sign-off", file=file, relationship=label))
+            findings.append(finding("error", "not-in-rule-pack", f"{label}: {s_type} -[{rel['type']}]-> {t_type} is not in the rule pack; if it is a valid ArchiMate® 3.2 relationship, add it to the pack with its rationale and sign-off", file=file, relationship=label))
         elif not settled(allowed):
             findings.append(finding("info", "unverified-rule", f"{label}: allowed by rule {allowed['id']}, not yet signed off ({allowed['rationale']})", file=file, relationship=label, rule_id=allowed["id"], unverified_rule=True))
 

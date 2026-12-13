@@ -257,6 +257,19 @@ def style_document(document):
         style.font.color.rgb = RGBColor.from_string(NAVY if name == "Title" else MUTED)
 
 
+def landscape_fits_better(size_px: tuple, portrait: tuple[float, float], landscape: tuple[float, float]) -> bool:
+    """A diagram goes on a landscape page when it is too wide for portrait (over 1.25 times the text width) and
+    landscape shows it larger: a tall diagram, however wide, shrinks less on a portrait page."""
+    width_px, height_px = size_px
+    if not width_px or width_px / 96 <= portrait[0] * 1.25:
+        return False
+    if not height_px:
+        return True
+    def scale(box):
+        return min(box[0] / (width_px / 96), box[1] / (height_px / 96), 1.0)
+    return scale(landscape) > scale(portrait)
+
+
 def write_docx(doc: Doc, path: Path, pictures: dict[str, Path | None], svg_files: dict[str, str]) -> int:
     """Writes `doc` to `path`; returns how many diagrams were embedded as pictures. `pictures` maps a diagram slug
     to its PNG (None when it could not be rasterized), `svg_files` to the SVG path named in its place."""
@@ -275,7 +288,9 @@ def write_docx(doc: Doc, path: Path, pictures: dict[str, Path | None], svg_files
     def page_box(sec) -> tuple[float, float]:  # usable width, and height left for a picture under its caption, in inches
         return ((sec.page_width - sec.left_margin - sec.right_margin) / 914400, (sec.page_height - sec.top_margin - sec.bottom_margin) / 914400 - 1.2)
 
-    portrait_width = page_box(section)[0]
+    portrait_box = page_box(section)
+    landscape_box = ((section.page_height - section.left_margin - section.right_margin) / 914400,
+                     (section.page_width - section.top_margin - section.bottom_margin) / 914400 - 1.2)
     landscape = False
 
     def turn(to_landscape: bool):
@@ -314,7 +329,7 @@ def write_docx(doc: Doc, path: Path, pictures: dict[str, Path | None], svg_files
     for b in doc.blocks:
         if b.markdown_only:
             continue
-        wide = b.kind == "diagram" and bool(pictures.get(b.diagram.slug)) and svg_size(b.diagram.svg)[0] / 96 > portrait_width * 1.25
+        wide = b.kind == "diagram" and bool(pictures.get(b.diagram.slug)) and landscape_fits_better(svg_size(b.diagram.svg), portrait_box, landscape_box)
         if wide and not landscape:
             turn(True)
         elif landscape and not (b.kind == "diagram" and wide):

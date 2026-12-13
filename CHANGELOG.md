@@ -33,6 +33,12 @@ Milestone 3: consolidated Word and PDF packs, and scoped work-package handoffs.
 - **Stage gates.** Every phase skill points to `views/diagrams.html` after rendering; Phases E and F offer `publish --pack executive` and `handoff`; Phases G and H publish the Governance and Change Log. Vijay gains `PK` (publish) and `HO` (handoff), offers them at review-board readiness, after the migration plan and after IG or CM, and builds Winston's context package with `handoff`.
 - Tests: 44 new (`test_aea_publish.py`: pack sections by phase, owner grouping, readiness, landscape pages, dispensation status and expiry, drift against a snapshot, handoff scoping and scoped diagrams, non-functional attributes, PNG and PDF fallbacks with fake converters, one real rasterizer when the machine has one, registration and trademarks), 339 in all.
 
+Milestone 4: pilot re-verification and regression suite. `check`, `render`, `publish` and `handoff --all` were re-run against the PilotEnterprise model (237 elements, 730 relationships): no findings, 9 diagrams embedded, 2 packs and 6 handoffs with PDFs through Word.
+
+- **Trademarks in findings.** The checker's finding and rule-pack error messages mark TOGAF® and ArchiMate® (`not-in-rule-pack`, `unknown-type`, `unmapped-entity` and the rule-pack type-list errors), as does the G-rule text on Objective `measures`. Before, they reached `check-report.md` and the executive pack's rule-check appendix unmarked whenever a model had findings.
+- **Diagram page orientation.** A diagram goes on a landscape page only when it is too wide for portrait and landscape shows it larger. A tall, wide diagram (the pilot's governance and drift diagram, 1680 x 2198 px with 37 open questions) now stays on a portrait page and prints 44% larger.
+- Tests: 15 new (`test_aea_m4_regression.py`: finding-message trademarks in the check report and pack, page orientation by diagram shape, check-render-publish-handoff in one repository, rerun idempotence, Markdown-only handoffs, a model with no `attributes`, a Work Package with no Deliverables or owner, a model with no open questions), 354 in all.
+
 ## 0.6.0 - unreleased
 
 Phases G (implementation governance) and H (architecture change management).

@@ -1258,7 +1258,7 @@ phases:
         verified_on: "2026-11-30"
       - id: "G11"
         check: "objective-measured"
-        rule: "Every Objective (TOGAF Objective, ArchiMate Outcome) has at least one `measures` value. Unmeasured with no open question is an error; unmeasured with an open question `about` it that names an `owner` for setting the measure is a `measure-pending` warning."
+        rule: "Every Objective (the TOGAF® Objective entity, an ArchiMate® Outcome element) has at least one `measures` value. Unmeasured with no open question is an error; unmeasured with an open question `about` it that names an `owner` for setting the measure is a `measure-pending` warning."
         status: "house-rule"
         rationale: "Makes every objective measurable, or names who must make it so."
         verified_via: "house-rule"
