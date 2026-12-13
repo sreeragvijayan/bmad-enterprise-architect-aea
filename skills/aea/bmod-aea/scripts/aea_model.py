@@ -68,9 +68,18 @@ Commands, each printing one JSON object on stdout:
             Work Packages placed, Work Package readiness and cost, active dispensations, compliance, undecided change
             requests, drift, `plateau-sequence` and `initiative-collision` findings, and, at the latest gate reached, the
             rule check of its phase. A gate not reached yet is `not-started`. --report writes Markdown; publish carries
-            the same result as the ARB gate readiness summary
+            the same result as the ARB gate readiness summary; an item's `elements` names each id once
+  impact    <element-id>: what a change to one element touches. Walks the relationships upstream (what it depends on:
+            serving, realization, assignment, triggering, flow, influence and association sources; access, composition,
+            aggregation and specialization targets) and downstream (the reverse), to --depth steps or without limit (actors,
+            roles, stakeholders and Plateaus are reported but not walked through), and
+            summarizes the affected capabilities, value streams and services, processes, channels, applications, data
+            objects, technology nodes, work packages and deliverables and transition plateaus, with each element's
+            shortest path, the trust zones and channel tags of everything affected, and the Plateaus the affected Work
+            Packages complete towards. --initiative scopes the model first; --format json (default), text or md;
+            --out writes to a file. Reads the model as it is: no schema additions. An unknown id exits 2
 
-check, render, publish and handoff take --initiative <id>: the model cut to the shared enterprise elements (tagged with
+check, gate-check, impact, render, publish and handoff take --initiative <id>: the model cut to the shared enterprise elements (tagged with
 no `initiative` or `initiatives`) plus those tagged with <id>, an id from the `initiatives` registry in
 <repository>/manifest.yaml when there is one ({id, name, status: active | proposed | completed, owner}). Views, packs and
 handoffs then say so, and go to views/, publish/ or handoff/ under initiatives/<id>/. Without it, the whole repository,
@@ -2334,7 +2343,7 @@ def record_active(element: dict, today) -> bool:
 def gate_item(check: str, title: str, status: str, detail: str, elements=None) -> dict:
     item = {"check": check, "title": title, "status": status, "detail": detail}
     if elements:
-        item["elements"] = list(elements)
+        item["elements"] = list(dict.fromkeys(elements))  # each id once, in the order first named
     return item
 
 
@@ -2633,6 +2642,216 @@ def run_gate_check(args) -> int:
         result["report"] = args.report
     print(json.dumps(result, indent=2, default=str))
     return 0 if result["ok"] else 1
+
+
+# ---------------------------------------------------------------- impact
+
+# Which end of a relationship the other depends on: a change to the provider end reaches the dependent end. Serving,
+# realization, assignment, triggering, flow, influence and association run provider (source) to dependent (target);
+# access, composition, aggregation and specialization run the other way (the accessor, the whole and the specialized
+# element depend on the data, the part and the general element).
+IMPACT_PROVIDER_END = {"serving": "source", "realization": "source", "assignment": "source", "triggering": "source", "flow": "source",
+                       "influence": "source", "association": "source", "access": "target", "composition": "target",
+                       "aggregation": "target", "specialization": "target"}
+IMPACT_CATEGORIES = (
+    ("capabilities", "Capabilities", ("Capability",)),
+    ("value-streams-and-services", "Value streams and services", ("Value Stream", "Business Service", "Product")),
+    ("processes", "Processes and functions", ("Business Process", "Business Function", "Business Event", "Business Interaction")),
+    ("channels", "Channels", ("Business Interface", "Application Interface", "Technology Interface")),
+    ("applications", "Applications", ("Application Component", "Application Service", "Application Function", "Application Process")),
+    ("data", "Data objects", ("Data Object", "Business Object", "Contract")),
+    ("technology", "Technology nodes and trust zones",
+     ("Node", "Device", "System Software", "Technology Service", "Technology Function", "Communication Network", "Path", "Artifact", "Location")),
+    ("work-packages", "Work packages and deliverables", ("Work Package", "Deliverable")),
+    ("plateaus", "Transition plateaus", ("Plateau",)),
+    ("other", "Other elements", ()),
+)
+IMPACT_FORMATS = ("json", "text", "md")
+# Reported when reached but not walked through: the people an element serves or who carry out work, and states of the
+# architecture. Walking on through them reaches everything else they own, are served by or hold, which a change to the
+# element does not touch.
+IMPACT_TERMINAL_TYPES = {"Business Actor", "Business Role", "Stakeholder", "Plateau"}
+
+
+def impact_category(model: Model, pack: RulePack, eid: str) -> str:
+    kind = archimate_type(model.elements[eid], pack)
+    return next((key for key, _, kinds in IMPACT_CATEGORIES if kind in kinds), "other")
+
+
+def impact_graph(model: Model) -> dict[str, dict[str, list]]:
+    """For each element, its one-step providers (`upstream`) and dependents (`downstream`), as (other id, relationship)
+    pairs in a stable order. Relationships with an end the model lacks, and self-loops, are skipped."""
+    graph = {d: defaultdict(list) for d in ("upstream", "downstream")}
+    for rel in model.relationships:
+        s, t = rel.get("source"), rel.get("target")
+        if s not in model.elements or t not in model.elements or s == t:
+            continue
+        provider, dependent = (s, t) if IMPACT_PROVIDER_END.get(rel.get("type"), "source") == "source" else (t, s)
+        graph["downstream"][provider].append((dependent, rel))
+        graph["upstream"][dependent].append((provider, rel))
+    for direction in graph.values():
+        for pairs in direction.values():
+            pairs.sort(key=lambda pair: (name(model, pair[0]), pair[0], pair[1].get("type") or "", pair[1].get("label") or ""))
+    return graph
+
+
+def impact_walk(model: Model, pack: RulePack, start: str, edges: dict, depth: int | None) -> list[dict]:
+    """Breadth-first from `start` along `edges`, up to `depth` steps (None: no limit). Each element reached once, at its
+    shortest distance, with the path of relationships (as written in the model) that first reached it. Actors, roles,
+    stakeholders and Plateaus are reported but not walked through (`IMPACT_TERMINAL_TYPES`)."""
+    paths, queue, found = {start: []}, deque([(start, 0)]), []
+    while queue:
+        node, distance = queue.popleft()
+        if depth is not None and distance >= depth:
+            continue
+        for other, rel in edges.get(node, []):
+            if other in paths:
+                continue
+            step = {"source": rel["source"], "type": rel["type"], "target": rel["target"], **({"label": rel["label"]} if rel.get("label") else {})}
+            paths[other] = paths[node] + [step]
+            el = model.elements[other]
+            found.append({"id": other, "name": name(model, other), "type": el["type"], "category": impact_category(model, pack, other),
+                          "distance": distance + 1, **({"gap": el["gap"]} if el.get("gap") else {}), "path": paths[other]})
+            if archimate_type(el, pack) not in IMPACT_TERMINAL_TYPES:
+                queue.append((other, distance + 1))
+    return found
+
+
+def impact_analysis(model: Model, pack: RulePack, eid: str, depth: int | None = None) -> dict:
+    """What a change to `eid` touches: the elements it depends on (upstream) and those that depend on it (downstream),
+    transitively up to `depth` steps, summarized by operating model category, with the trust zones and channel tags of
+    everything affected and the Plateaus the affected Work Packages complete towards. Read from the model as it is:
+    relationship types and directions, `trust_zone` or `zone` attributes and optional `channel` or `channels` tags."""
+    el = model.elements[eid]
+    graph = impact_graph(model)
+    upstream = impact_walk(model, pack, eid, graph["upstream"], depth)
+    downstream = impact_walk(model, pack, eid, graph["downstream"], depth)
+    reached: dict[str, dict] = {}
+    for direction, items in (("upstream", upstream), ("downstream", downstream)):
+        for item in items:
+            entry = reached.setdefault(item["id"], {"id": item["id"], "name": item["name"], "type": item["type"], "directions": [], "distance": item["distance"]})
+            entry["directions"].append(direction)
+            entry["distance"] = min(entry["distance"], item["distance"])
+    work_packages = [e for e in [eid, *reached] if of_type(model, pack, e, "Work Package")]
+    roadmap = {}
+    if work_packages:
+        placed = work_package_plateaus(model, pack, plateau_sequence(model, pack))
+        for wp in work_packages:
+            plateau = placed.get(wp)
+            if plateau and plateau != eid and plateau not in reached:
+                roadmap.setdefault(plateau, []).append(wp)
+    summary = []
+    for key, title, _ in IMPACT_CATEGORIES:
+        rows = [{"id": r["id"], "name": r["name"], "type": r["type"],
+                 "direction": "both" if len(r["directions"]) == 2 else r["directions"][0], "distance": r["distance"]}
+                for r in reached.values() if impact_category(model, pack, r["id"]) == key]
+        if key == "plateaus":
+            rows += [{"id": p, "name": name(model, p), "type": model.elements[p]["type"], "direction": "roadmap", "work_packages": wps}
+                     for p, wps in roadmap.items()]
+        rows.sort(key=lambda r: (r.get("distance", float("inf")), r["name"], r["id"]))
+        summary.append({"key": key, "title": title, "count": len(rows), "elements": rows})
+    affected = [eid, *reached]
+    zones, channels = defaultdict(list), defaultdict(list)
+    for e in affected:
+        if trust_zone_of(model.elements[e]):
+            zones[trust_zone_of(model.elements[e])].append(e)
+        for tag in channel_tags(model.elements[e]):
+            channels[tag].append(e)
+    element = {"id": eid, "name": name(model, eid), "type": el["type"], "archimate": archimate_type(el, pack), "layer": el.get("_layer"),
+               "category": impact_category(model, pack, eid), **({"gap": el["gap"]} if el.get("gap") else {})}
+    return {"element": element, "depth": depth,
+            "counts": {"upstream": len(upstream), "downstream": len(downstream), "affected": len(reached) + len(roadmap)},
+            "summary": summary, "trust_zones": {z: zones[z] for z in sorted(zones)}, "channels": {c: channels[c] for c in sorted(channels)},
+            "upstream": upstream, "downstream": downstream}
+
+
+def impact_path_text(path: list[dict]) -> str:
+    return "; ".join(f"{s['source']} -{s['type']}{'(' + s['label'] + ')' if s.get('label') else ''}-> {s['target']}" for s in path)
+
+
+def impact_markdown(result: dict) -> str:
+    el = result["element"]
+    lines = [f"# Impact of {cell_text(el['name'])} (`{el['id']}`)", "", "_Generated by `aea_model.py impact` from `model/*.yaml`. Edit the YAML, not this file._", ""]
+    if result.get("initiative"):
+        lines += [initiative_stamp(result["initiative"]), ""]
+    lines += [f"- Element: {el['type']}" + (f", gap `{el['gap']}`" if el.get("gap") else "") + f", in `model/{el['layer']}.yaml`",
+              f"- Depth: {result['depth'] if result['depth'] is not None else 'unlimited'}",
+              f"- Upstream (what it depends on): {result['counts']['upstream']}; downstream (what depends on it): {result['counts']['downstream']}; "
+              f"affected in all: {result['counts']['affected']}", "", "## Summary", "", "| Category | Upstream | Downstream |", "|---|---|---|"]
+    for cat in result["summary"]:
+        if not cat["count"]:
+            continue
+        side = lambda wanted: ", ".join(f"{cell_text(r['name'])} `{r['id']}`" for r in cat["elements"] if r["direction"] in wanted) or "—"
+        lines.append(f"| {cat['title']} | {side(('upstream', 'both'))} | {side(('downstream', 'both', 'roadmap'))} |")
+    if result["trust_zones"]:
+        lines += ["", "## Trust zones", ""] + [f"- {cell_text(z)}: {', '.join(f'`{e}`' for e in ids)}" for z, ids in result["trust_zones"].items()]
+    if result["channels"]:
+        lines += ["", "## Channels", ""] + [f"- {cell_text(c)}: {', '.join(f'`{e}`' for e in ids)}" for c, ids in result["channels"].items()]
+    roadmap = [r for cat in result["summary"] for r in cat["elements"] if r["direction"] == "roadmap"]
+    if roadmap:
+        lines += ["", "## Plateaus the affected work packages complete towards", ""]
+        lines += [f"- {cell_text(r['name'])} `{r['id']}`: {', '.join(f'`{w}`' for w in r['work_packages'])}" for r in roadmap]
+    for key, title in (("upstream", "Upstream: what it depends on"), ("downstream", "Downstream: what depends on it")):
+        lines += ["", f"## {title}", ""]
+        if not result[key]:
+            lines.append("None.")
+            continue
+        lines += ["| Distance | Element | Type | Path |", "|---|---|---|---|"]
+        lines += [f"| {i['distance']} | {cell_text(i['name'])} `{i['id']}` | {i['type']} | {cell_text(impact_path_text(i['path']))} |" for i in result[key]]
+    return "\n".join(lines) + "\n"
+
+
+def impact_text(result: dict) -> str:
+    el = result["element"]
+    lines = [f"Impact of {el['name']} ({el['id']}), {el['type']}" + (f", gap {el['gap']}" if el.get("gap") else "")]
+    if result.get("initiative"):
+        lines.append(f"Initiative scope: {result['initiative']['id']}")
+    lines.append(f"Depth: {result['depth'] if result['depth'] is not None else 'unlimited'}; upstream {result['counts']['upstream']}, "
+                 f"downstream {result['counts']['downstream']}, affected {result['counts']['affected']}")
+    for cat in result["summary"]:
+        if cat["count"]:
+            lines += ["", f"{cat['title']} ({cat['count']}):"] + [f"  [{r['direction']}] {r['id']}  {r['name']}" for r in cat["elements"]]
+    for label, field in (("Trust zones", "trust_zones"), ("Channels", "channels")):
+        if result[field]:
+            lines += ["", f"{label}:"] + [f"  {k}: {', '.join(ids)}" for k, ids in result[field].items()]
+    for key in ("upstream", "downstream"):
+        lines += ["", f"{key.capitalize()} paths:"] + ([f"  {i['distance']}  {i['id']}: {impact_path_text(i['path'])}" for i in result[key]] or ["  none"])
+    return "\n".join(lines) + "\n"
+
+
+def run_impact(args) -> int:
+    if args.depth is not None and args.depth < 1:
+        raise InputError(f"--depth must be 1 or more, not {args.depth}")
+    pack, model, findings = scoped_load(args, require_clean=True)
+    errors = [f for f in findings if f["severity"] == "error"]
+    if errors:
+        print(json.dumps({"ok": False, "reason": "the model has schema errors; fix them before an impact analysis", "findings": errors}, indent=2))
+        return 1
+    eid = args.element
+    if eid not in model.elements:
+        if model.full is not None and eid in model.full.elements:
+            tags = initiatives_of(model.full.elements[eid])
+            raise InputError(f"element {eid!r} is not in the scope of initiative {model.initiative['id']!r}; it is tagged for {', '.join(tags)}")
+        import difflib
+        near = difflib.get_close_matches(eid, sorted(model.elements), n=3)
+        raise InputError(f"element {eid!r} is not in the model" + (f"; did you mean {', '.join(near)}?" if near else ""))
+    result = {"ok": True, "repository": str(model.repository), **({"initiative": model.initiative} if model.initiative else {}),
+              **impact_analysis(model, pack, eid, args.depth)}
+    text = {"json": lambda r: json.dumps(r, indent=2, default=str) + "\n", "text": impact_text, "md": impact_markdown}[args.format](result)
+    if not args.out:
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")  # names and dashes are not always in the console's code page
+        except (AttributeError, ValueError):
+            pass
+        sys.stdout.write(text)
+        return 0
+    try:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(text, encoding="utf-8", newline="\n")
+    except OSError as exc:
+        raise InputError(f"cannot write {args.out}: {exc}") from exc
+    print(json.dumps({"ok": True, "element": eid, "format": args.format, "out": args.out, "counts": result["counts"]}, indent=2))
+    return 0
 
 
 # ---------------------------------------------------------------- export
@@ -3562,6 +3781,14 @@ def main(argv=None) -> int:
     diff.add_argument("--rule-pack")
     diff.add_argument("--since", required=True, help="snapshot JSON written by `snapshot`")
     diff.add_argument("--phase", help="also list elements added or changed outside this phase's layers and types (any phase in the rule pack)")
+    impact = sub.add_parser("impact", help="what a change to one element touches: upstream and downstream elements, by operating model category")
+    impact.add_argument("element", help="the element id")
+    impact.add_argument("--repository", required=True)
+    impact.add_argument("--rule-pack")
+    impact.add_argument("--initiative", help=INITIATIVE_HELP + "; the element must be in that scope")
+    impact.add_argument("--depth", type=int, help="follow at most this many relationships out from the element (default: no limit)")
+    impact.add_argument("--format", default="json", choices=list(IMPACT_FORMATS), help="json (the default), text or md")
+    impact.add_argument("--out", help="write the result to this file; stdout then carries a short JSON summary")
     promote = sub.add_parser("promote", help="make delivered target elements the new baseline: clear `gap: new | enhanced`, remove `gap: eliminated` elements and their relationships, after archiving the model")
     promote.add_argument("--repository", required=True)
     promote.add_argument("--rule-pack")
@@ -3571,7 +3798,7 @@ def main(argv=None) -> int:
     promote.add_argument("--snapshot-dir", help="folder for the pre-promotion copy of model/ and manifest.yaml (default: <repository>/history/pre-promote-<UTC timestamp>/)")
     promote.add_argument("--report", help="also write the Markdown promotion summary to this file (works with --dry-run)")
     args = parser.parse_args(argv)
-    commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff, "promote": run_promote, "gate-check": run_gate_check}
+    commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff, "promote": run_promote, "gate-check": run_gate_check, "impact": run_impact}
     try:
         return commands[args.command](args)
     except InputError as exc:

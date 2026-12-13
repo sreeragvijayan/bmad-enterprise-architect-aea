@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.0 - unreleased
+
+Milestone 1: change impact analysis.
+
+- **`impact <element-id>`** (`--repository`, optional `--initiative <id>`, `--depth <n>`, `--format json|text|md`, `--out <file>`) answers what a change to one element touches. It walks the model's relationships upstream, to what the element depends on (the source of a serving, realization, assignment, triggering, flow, influence or association; the target of an access, composition, aggregation or specialization), and downstream, to what depends on it, breadth first to `--depth` steps or without limit. Each element reached is listed once per direction at its shortest distance, with the relationship path (as written in the YAML) that reached it, and the result is summarized by category: capabilities, value streams and services, processes and functions, channels, applications, data objects, technology nodes and trust zones, work packages and deliverables, transition plateaus and other elements. It also gathers the `trust_zone` or `zone` attributes and the optional `channel` or `channels` tags of everything affected, and adds the Plateaus the affected Work Packages complete towards (as on the roadmap). Actors, roles, stakeholders and Plateaus are reported but not walked through, so a change does not spread to everything an organization unit owns or a Plateau holds. Output is deterministic (ordered by distance, then name and id).
+- `--initiative` scopes the model as `check` does and refuses, with exit 2, an element that is tagged only for another initiative. An unknown id exits 2 naming the nearest ids; `--depth` below 1 exits 2; a model with schema errors is refused with exit 1, as `gate-check` does. JSON is the default; `text` and `md` are for reading, and `--out` writes any of them to a file while stdout carries a short JSON summary.
+- No YAML schema addition and no rule pack change (still 0.9.0): the analysis reads the model as it is.
+- **`gate-check`**: each item's `elements` now names every element id once, in the order first met. Two open decisions about the same element used to list it twice under `open-decisions`; the detail still counts decisions.
+- Docs: README command table, the Chief Architect and Phase H (change request triage) skills.
+- Tests: 18 new (`test_aea_impact.py`), 510 in all.
+
 ## 1.3.0 - unreleased
 
 Milestone 1: the operating model as a picture, across processes, channels and enablers.
