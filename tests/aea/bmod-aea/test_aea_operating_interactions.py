@@ -271,7 +271,7 @@ class DocsTest(GraphCase):
         readme = (root / "README.md").read_text(encoding="utf-8")
         changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
         self.assertIn("## 1.4.2 - 2026-12-13", changelog)
-        self.assertIn('version = "1.4.2"', (root / "skills" / "aea" / "bmod-aea" / "bmod.toml").read_text(encoding="utf-8"))
+        self.assertIn(f'version = "{base.MODULE_VERSION}"', (root / "skills" / "aea" / "bmod-aea" / "bmod.toml").read_text(encoding="utf-8"))
         for text, where in ((readme, "README"), (changelog, "CHANGELOG"), (aea_model.__doc__, "aea_model docstring")):
             self.assertIn("four-tier", text, where)
             self.assertIn("interaction matrix", text, where)

@@ -18,7 +18,8 @@
     handoff --work-package <id> Handoff-<id>.md and Handoff-<id>.docx: only the model elements, relationships,
                                 requirements, constraints, principles, open questions, dispensations and
                                 diagrams tied to one Work Package, for the product owner, the solution
-                                architect and the developer who take it on
+                                architect and the developer who take it on; with --target sa, a Phase G
+                                must-pass conformance checklist for the solution architect as well
 
 Every document is built once as a list of blocks (`Doc`) and written as Markdown, Word or both, so the two never
 disagree. Diagrams come from aea_diagrams.py, scoped to the slice for a handoff, and are embedded in Word as PNG
@@ -73,6 +74,10 @@ SECTION_DIAGRAMS = {
     "migration": ("transition-plateaus", "migration-roadmap"), "governance": ("governance-and-drift",),
     "operating-model": ("operating-model-transition",),
 }
+
+
+CONFORMANCE_AREAS = {"Principle": "principles", "Constraint": "constraints", "Trust-zone boundary": "trust_zone_boundaries",
+                     "Non-functional attribute": "non_functional", "Dispensation": "dispensations"}  # checklist area -> its count in the handoff result
 
 
 class PublishError(Exception):
@@ -1518,7 +1523,59 @@ def nfr_rows(r: Reader, scope: Scope) -> list[list[str]]:
     return rows
 
 
-def handoff_doc(r: Reader, scope: Scope, by_slug: dict, meta: list[tuple[str, str]]) -> Doc:
+def conformance_checklist(r: Reader, scope: Scope) -> list[dict]:
+    """The Phase G must-pass conformance checklist for one Work Package, for the solution architect (`handoff --target sa`):
+    every applicable principle (tied to the scope, then enterprise-wide), every constraint in scope, every trust-zone boundary a scoped element crosses
+    (from `trust_zone_crossings`), every non-functional or compliance attribute in scope (as `nfr_rows`), and every
+    dispensation in scope with its expiry. Each item is {id, area, check, on, detail}; ids run PG-01, PG-02... in that order."""
+    items = []
+
+    def add(area: str, check: str, on: str, detail: str = ""):
+        items.append({"id": f"PG-{len(items) + 1:02d}", "area": area, "check": check, "on": on, "detail": detail})
+
+    for p in scope.principles + [p for p in r.of("Principle") if p not in scope.principles]:
+        tied = "tied to this scope" if p in scope.principles else "enterprise-wide"
+        add("Principle", f"The design conforms to the principle {r.ref(p)}", tied, r.el[p].get("description") or "")
+    for c in scope.motivation:
+        if r.kind(c) == "Constraint":
+            add("Constraint", f"The design meets the constraint {r.ref(c)}", r.refs(e for e in r.linked(c) if e in scope.ids and e not in scope.motivation) or "this scope",
+                r.el[c].get("description") or "")
+    ids = set(scope.ids)
+    zones = r.core.trust_zone_crossings(r.model, r.pack)
+    for c in zones["crossings"]:
+        if c["source"] not in ids and c["target"] not in ids:
+            continue
+        what = f"{r.ref(c['source'])} ({c['source_zone']}) {c['type']} {r.ref(c['target'])} ({c['target_zone']})"
+        rule = "encrypted in transit and security reviewed before go-live"
+        add("Trust-zone boundary", f"The {c['kind']} {what} is {rule}", f"{c['source_zone']} to {c['target_zone']}",
+            "; ".join(filter(None, [f"risk {c['risk']}", ", ".join(c["flags"])])))
+    for on, key, value in nfr_rows(r, scope):
+        add("Non-functional attribute", f"The solution meets `{key}`: {value}", on)
+    for g in scope.governance:
+        rec = r.records[g]
+        if rec.kind != "Dispensation":
+            continue
+        expires = r.expiry(g)
+        if r.active(g):
+            detail = f"active, expires {expires.isoformat()}" if expires else "active, no expiry stated: confirm one with the review board"
+            check = f"The design does not depend on the dispensation {r.ref(g)} beyond its expiry, and plans its exit"
+        else:
+            detail = "not active" + (f", expired {expires.isoformat()}" if expires and expires < r.today else "")
+            check = f"The design does not rely on the lapsed dispensation {r.ref(g)}"
+        add("Dispensation", check, r.refs(r.applies_to(g)), detail)
+    return items
+
+
+def conformance_section(doc: Doc, items: list[dict]):
+    doc.h(1, "Phase G must-pass conformance checklist")
+    doc.p("Every item must pass at the Phase G compliance review before this work package is accepted. Tick each one in the solution design, "
+          "cite its `PG-` id in the architecture decision that satisfies it, and raise a dispensation request through `ingest-decision` for any "
+          "item the design cannot meet.")
+    doc.table(["Pass", "Id", "Area", "Must pass", "Applies to", "Detail"], [["[ ]", i["id"], i["area"], i["check"], i["on"], i["detail"]] for i in items],
+              "Nothing in the model binds this scope at Phase G yet: no principle, trust-zone crossing, non-functional attribute or dispensation applies.")
+
+
+def handoff_doc(r: Reader, scope: Scope, by_slug: dict, meta: list[tuple[str, str]], conformance: list[dict] | None = None) -> Doc:
     el, wp = r.el, scope.wp
     doc = Doc(f"Handoff: {r.name(wp)}", f"Scoped context package for work package `{wp}`", meta, f"Handoff-{wp}")
     doc.p("This package holds only the parts of the enterprise architecture model tied to this work package. Element ids in `code` trace every "
@@ -1583,6 +1640,8 @@ def handoff_doc(r: Reader, scope: Scope, by_slug: dict, meta: list[tuple[str, st
         doc.p("Drawn from the slice above only, so every box on them is in scope.")
         for d in by_slug.values():
             doc.diagram(d)
+    if conformance is not None:
+        conformance_section(doc, conformance)
     doc.h(1, "Boundary")
     doc.p("Winston owns the design inside this scope; the scope, the target state and the principles stay with the enterprise model. A design decision "
           "that contradicts the model, adds an application, data entity or technology service, or changes this work package's scope or order goes back "
@@ -1681,8 +1740,9 @@ def publish(model, pack, core, diagrams, out: Path, packs: tuple, check: dict, d
 
 
 def handoff(model, pack, core, diagrams, out: Path, wp_ids: list[str], model_name: str, rasterizer: str = "auto", pdf: str = "auto",
-            docx: bool = True, today: dt.date | None = None, initiative: dict | None = None) -> dict:
-    """Writes Handoff-<id>.md (always), .docx and .pdf for each work package to out/<id>/; `initiative` as for `publish`."""
+            docx: bool = True, today: dt.date | None = None, initiative: dict | None = None, target: str | None = None) -> dict:
+    """Writes Handoff-<id>.md (always), .docx and .pdf for each work package to out/<id>/; `initiative` as for `publish`.
+    `target` "sa" adds the Phase G must-pass conformance checklist for the solution architect."""
     r = Reader(model, pack, core, diagrams, today)
     r.initiative = initiative
     notices = []
@@ -1690,7 +1750,7 @@ def handoff(model, pack, core, diagrams, out: Path, wp_ids: list[str], model_nam
         docx = False
         notices.append("python-docx is not installed; wrote the Markdown handoffs only")
     raster = Rasterizer(rasterizer if docx else "none")
-    result = {"ok": True, "written": [], "handoffs": {}}
+    result = {"ok": True, "written": [], "handoffs": {}, **({"target": target} if target else {})}
     docs = []
     for wp in wp_ids:
         scope = work_package_scope(r, wp)
@@ -1699,7 +1759,8 @@ def handoff(model, pack, core, diagrams, out: Path, wp_ids: list[str], model_nam
         folder = out / wp
         folder.mkdir(parents=True, exist_ok=True)
         meta = cover_meta(model_name, model.repository, r.today, [("Work package", f"{r.name(wp)} (`{wp}`)")], r)
-        doc = handoff_doc(r, scope, {d.slug: d for d in built}, meta)
+        checklist = conformance_checklist(r, scope) if target == "sa" else None
+        doc = handoff_doc(r, scope, {d.slug: d for d in built}, meta, checklist)
         pngs, svgs = write_pictures(built, folder / "diagrams", raster) if built else ({}, {})
         md = folder / f"Handoff-{wp}.md"
         md.write_text(to_markdown(doc, {d.slug: f"diagrams/{d.slug}.svg" for d in built},
@@ -1713,6 +1774,8 @@ def handoff(model, pack, core, diagrams, out: Path, wp_ids: list[str], model_nam
         result["written"] += written
         result["handoffs"][wp] = {"folder": str(folder), "elements": len(scope.ids), "relationships": len(scope.relationships),
                                   "open_questions": len(scope.questions), "governance": scope.governance, "diagrams": [d.slug for d in built]}
+        if checklist is not None:
+            result["handoffs"][wp]["conformance"] = {"items": len(checklist), **{key: sum(1 for i in checklist if i["area"] == area) for area, key in CONFORMANCE_AREAS.items()}}
     pdfs, converter, notice = make_pdfs([(d, d.with_suffix(".pdf")) for d in docs], pdf if docx else "never")
     result["written"] += pdfs
     result["pdf"] = converter
