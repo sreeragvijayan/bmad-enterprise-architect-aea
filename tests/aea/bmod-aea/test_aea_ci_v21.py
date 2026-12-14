@@ -140,7 +140,7 @@ class SarifTest(unittest.TestCase):
         self.assertIn("sarif-2.1.0", log["$schema"])
         self.assertEqual(len(log["runs"]), 1)
         driver = log["runs"][0]["tool"]["driver"]
-        self.assertEqual((driver["name"], driver["version"]), ("bmad-aea", "2.0.0"))
+        self.assertEqual((driver["name"], driver["version"]), ("bmad-aea", "2.1.0"))
         self.assertEqual(len(log["runs"][0]["results"]), 5)
         for result in log["runs"][0]["results"]:
             self.assertEqual(driver["rules"][result["ruleIndex"]]["id"], result["ruleId"])

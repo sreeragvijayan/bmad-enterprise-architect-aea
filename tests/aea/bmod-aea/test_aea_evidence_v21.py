@@ -97,10 +97,10 @@ class ModuleTest(unittest.TestCase):
         self.assertIs(aea_model.evaluate_evidence_gate, ev.evaluate_evidence_gate)
         self.assertEqual(ev.core.finding, aea_model.finding)  # bound to the live aea_model namespace
 
-    def test_bmod_toml_ships_the_module_without_a_version_bump(self):
+    def test_bmod_toml_ships_the_module_at_the_module_version(self):
         bmod = tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]
         self.assertIn("scripts/aea_evidence.py", bmod["scripts"])
-        self.assertEqual(bmod["version"], "2.0.0")
+        self.assertEqual(bmod["version"], base.MODULE_VERSION)
 
     def test_schema_documents_the_fields(self):
         text = base.SCRIPT.with_name("model-schema.yaml").read_text(encoding="utf-8")

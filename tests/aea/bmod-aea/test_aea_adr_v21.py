@@ -101,10 +101,10 @@ class ModuleTest(unittest.TestCase):
         self.assertIs(aea_model.validate_adr_transition, m.validate_adr_transition)
         self.assertEqual(m.core.finding, aea_model.finding)  # bound to the live aea_model namespace
 
-    def test_bmod_toml_ships_the_module_without_a_version_bump(self):
+    def test_bmod_toml_ships_the_module_at_the_module_version(self):
         bmod = tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]
         self.assertIn("scripts/aea_adr.py", bmod["scripts"])
-        self.assertEqual(bmod["version"], "2.0.0")
+        self.assertEqual(bmod["version"], base.MODULE_VERSION)
 
     def test_schema_documents_the_adrs(self):
         text = base.SCRIPT.with_name("model-schema.yaml").read_text(encoding="utf-8")

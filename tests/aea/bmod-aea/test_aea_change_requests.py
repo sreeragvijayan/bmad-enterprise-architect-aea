@@ -474,11 +474,25 @@ class ReleaseDocsTest(unittest.TestCase):
         self.assertIn("## 2.0.0 - 2026-12-14", changelog)
         self.assertLess(changelog.index("## 1.9.0"), changelog.index("## 1.8.0"))  # newest release first
         self.assertLess(changelog.index("## 2.0.0"), changelog.index("## 1.9.0"))
-        self.assertEqual(base.MODULE_VERSION, "2.0.0")
+        self.assertIn("## 2.1.0 - 2026-12-14", changelog)
+        self.assertLess(changelog.index("## 2.1.0"), changelog.index("## 2.0.0"))
+        self.assertEqual(base.MODULE_VERSION, "2.1.0")
         toml = read("skills", "aea", "bmod-aea", "bmod.toml")
-        self.assertIn('version = "2.0.0"', toml)
+        self.assertIn('version = "2.1.0"', toml)
         self.assertIn('"scripts/aea_xml.py"', toml)  # aea_model.py loads it at start-up, so the module must ship it
-        self.assertIn("Known limits (v2.0.0)", readme)
+        for script in ("aea_evidence.py", "aea_adr.py", "aea_ci.py"):
+            self.assertIn(f'"scripts/{script}"', toml)
+        self.assertIn("Known limits (v2.1.0)", readme)
+        # v2.1.0: evidence and provenance, ADRn records, principle conflicts and material-change review, pr-check and query
+        skill = read("skills", "aea", "aea-agent-chief-architect", "SKILL.md")
+        for text, where in ((readme, "README"), (changelog, "CHANGELOG"), (skill, "Chief Architect skill")):
+            for phrase in ("pr-check", "--baseline", "query --touches", "adrs:", "options_considered", "evidence"):
+                self.assertIn(phrase, text, (where, phrase))
+        for phrase in ("SARIF 2.1.0", "evidence-stale", "adr-principle-conflict", "adr-review-required", "review_required",
+                       "max_evidence_age_days", "--strict"):
+            self.assertIn(phrase, changelog, ("CHANGELOG", phrase))
+        self.assertIn("Trademarks & Non-Affiliation", readme)
+        self.assertIn("not affiliated with, endorsed by, sponsored by or certified by The Open Group", " ".join(readme.split()))
         self.assertRegex(readme, r"The suite holds \d+ tests\.")
         # v2.0.0: tailoring, viewpoints, the exchange round trip, poly-repo includes and the manifest schema version
         for text, where in ((readme, "README"), (changelog, "CHANGELOG")):

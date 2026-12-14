@@ -5642,11 +5642,11 @@ def run_query(args) -> int:
 
 
 def module_version() -> str:
-    """The aea module version bmod.toml states (the SARIF tool version); 2.0.0 when bmod.toml is not beside the scripts."""
+    """The aea module version bmod.toml states (the SARIF tool version); 2.1.0 when bmod.toml is not beside the scripts."""
     try:
         return tomllib.loads((Path(__file__).resolve().parent.parent / "bmod.toml").read_text(encoding="utf-8"))["bmod"]["version"]
     except (OSError, KeyError, tomllib.TOMLDecodeError):
-        return "2.0.0"
+        return "2.1.0"
 
 
 DIFF_FORMATS = ("json", "text", "md")

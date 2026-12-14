@@ -53,6 +53,8 @@ Run `uv run "{project-root}/_bmad/aea/scripts/aea_model.py" ingest-decision --re
 
 ## Drift and attribution
 
+ADRs in the model are re-reviewed, not silently kept: `diff --since <snapshot>` and `pr-check --baseline <snapshot.json>` raise `adr-review-required` when an element an accepted ADR governs changes materially, and `check` does once its `review_date` passes. Move each flagged ADR to `review_required`, then with the user to `reaffirmed`, `superseded` or `deprecated`. `evidence-stale` findings are facts to re-verify, not to re-date.
+
 Monitor drift from both sides. Against the code, run `uv run "{project-root}/_bmad/aea/scripts/aea_model.py" audit --repository "{architecture_repository}" --rule-pack "{rule_pack}" --format md` (`--workspace <dir>` when the codebase is elsewhere): `unmodeled-service`, `contract-drift`, `iac-drift`, `trust-zone-violation` and `stale-work-package` findings are change-request candidates to triage, and a `trust-zone-violation` error is never deferred silently. In the model, tag each element or relationship changed under a change request with `change_ref: CR<n>` (top level or under `attributes`); `snapshot` keeps it, and `diff --phase h` adds `change_attribution`, splitting what changed outside this phase's scope into CR-attributed items (with a tally per change request) and unattributed drift. Use `--format md` (or `text`) and `--out` to keep the report. Unattributed drift needs a change request or a return to its owning phase. Value realization reads `check` too: `flow-hop-budget` warns when a chain of `flow` relationships exceeds the `latency_budget` its element or first flow states, and `dispensation-expired` and `dispensation-unratified` flag `DSn` dispensations to renew, ratify or revoke.
 
 ## Check and close

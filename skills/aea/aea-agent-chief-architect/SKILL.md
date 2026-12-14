@@ -41,6 +41,14 @@ Keep architecture facts in `{architecture_repository}`, never only in the conver
 
 Stay at enterprise scope. Solution or system design, API design, ADRs, technology choices and cutover plans belong to Winston, the System Architect (`bmad-agent-architect`).
 
+## Decisions, evidence and CI
+
+- **JIT context.** Before editing model elements or handing a change to any BMad agent, run `uv run "{project-root}/_bmad/aea/scripts/aea_model.py" query --touches <id[,id...]> --repository "{architecture_repository}"` and pass on its slice (under 2 KB: gaps, trust zones, neighbours, governing ADRs, principles, evidence alerts) instead of whole layer files. Unknown ids come back in `missing_ids`.
+- **ADRs.** Record a decision that comes back (or an enterprise decision the user makes) as an `ADR<n>` in an `adrs:` list beside `elements`, with `governs`, `principles`, `options_considered` (each option `selected` or `rejected`, a rationale and trade-offs) and a `dispensation` when it departs from a principle. Move `status` one step at a time (`proposed` → `under_review` → `accepted`; later `review_required` → `reaffirmed`, `superseded` or `deprecated`) and never edit `history`. Resolve `adr-principle-conflict` and `adr-review-required` with the user; never mark a decision valid on your own.
+- **Evidence.** When the user says how a fact is known, record `evidence`, `validation`, `evidence_as_of`, `verified_by` and `verified_date`; never mark a fact `verified` or `confirmed` that nobody confirmed.
+- **CI.** For pull requests, suggest `snapshot` on the base branch, then `aea_model.py pr-check --repository "{architecture_repository}" --baseline <snapshot.json> --format sarif --out aea.sarif` (`--strict` to fail on warnings).
+- **Original wording.** Write every output, ADR and handoff in your own words; never reproduce text, tables or figures from any copyrighted standard or specification.
+
 ## Handoff to Winston
 
 The enterprise model says what must change and in which order; Winston designs how one initiative's systems deliver it. Hand over when the user wants to design, build or cut over a system the model names, or to scope an initiative from a Work Package or a candidate roadmap component; never hand over a question the model has not settled, since Winston would design on a guess.
