@@ -7,6 +7,8 @@
 # (shape at the end of this file) and may append `assignment` links to business.yaml.
 
 layer: business            # one of the rule pack's layers; must match the file name
+# s2e_state: draft         # optional: the S2E (strategy to execution) state of every element in this file that states
+                           # none of its own; draft | confirmed, default confirmed. See `s2e_state` on an element.
 
 elements:
   - id: ou-retail-banking  # kebab-case, unique across the whole repository; relationships use it
@@ -28,6 +30,11 @@ elements:
                            # sunset, decommissioned, end of life...) and `time_disposition` (tolerate | invest | migrate |
                            # eliminate, overriding the derived TIME disposition), top level or here; and `trust_zone` or
                            # `zone` on any element. Also optional and never required.
+    # s2e_state: draft       # optional progressive S2E state: draft | confirmed (absent = confirmed, or the layer file's
+                           # `s2e_state`); `readiness_state` is accepted as an alias. Any other value is a schema
+                           # error. Draft work passes the early checks and gates (preliminary, a, bcd); from Phases E
+                           # and F on, `check --phase ef|g|h` warns `s2e-draft` and `gate-check` adds an
+                           # `s2e-confirmed` warn item to the `ef` and `gh` gates for each draft element in scope.
     # initiative: kyc-uplift   # optional, on any element, relationship or open question: the initiative it belongs to;
     # initiatives: [kyc-uplift, cloud-move]  # or several. Untagged items are shared enterprise content, in every
                            # initiative's scope. `--initiative <id>` on check, render, publish and handoff keeps the
@@ -171,3 +178,29 @@ open_questions:
 #   risks: [Core banking vendor capacity]
 #   investment: "GBP 3m"     # number or text; `benefits` a number, text or a list of text; `summary` and
 #                            # `readiness` text. Other keys are kept and ignored.
+#
+# tailoring:                 # optional (v2.0): a tailored TOGAF profile scoping the ADM in four dimensions. Absent,
+#                            # every check, gate and handoff behaves as before (the `standard` scope).
+#   preset: lite             # lite | standard | enterprise; absent = standard. Each sets all four dimensions:
+#                            #   lite:       domains [business, application], depth strategic, plateaus single_target,
+#                            #               breadth initiative
+#                            #   standard:   domains [business, data, application, technology], depth capability,
+#                            #               plateaus multi_transition, breadth enterprise
+#                            #   enterprise: as standard
+#   domains: [business, application]   # override: a non-empty list of business | data | application | technology.
+#                            # Data is the Data Objects (Data Entity, Logical and Physical Data Component) kept in
+#                            # application.yaml. An excluded domain's elements still pass the schema checks, but raise
+#                            # no source-traced or completeness finding, are not required by the `bcd` gate's
+#                            # architecture coverage nor counted unassessed, unscheduled or drifting, and are left out
+#                            # of handoffs (work package packs and ea-guardrails.md). A completeness check whose
+#                            # required `other` or `anchors` types all lie outside the scope is not run.
+#   depth: strategic         # override: strategic | segment | capability
+#   plateaus: single_target  # override: single_target | multi_transition. single_target allows a direct Baseline ->
+#                            # Target roadmap; with multi_transition configured, one with two Plateaus and no
+#                            # Transition Architecture between them is noted (`plateau-transition`, info)
+#   breadth: initiative      # override: enterprise | domain | initiative
+#   deliverables: [architecture-vision, roadmap]   # optional: the deliverables and views in play, non-empty names
+# Under `lite`, a model that leaves motivation.yaml or strategy.yaml empty raises nothing for it: the motivation trace
+# checks are not run and the `a` gate's scope and charter item passes. Any other key, an unknown preset or an invalid
+# value is a schema error. `check`, `gate-check` and `handoff` print the resolved `tailoring` (with `excluded_domains`)
+# when one is configured.

@@ -166,6 +166,13 @@ element), rated high, medium or low from its optional `encrypted` and `security_
 changes, and whether it touches sensitive data. Nothing new is required in the YAML. The executive pack carries both;
 `publish --pack brief` puts their scorecard in the Executive Decision Brief.
 
+v2.0 tailoring: an optional `tailoring:` block in manifest.yaml ({preset: lite | standard | enterprise, domains, depth,
+plateaus, breadth, deliverables}; shape in model-schema.yaml) scopes check, gate-check and handoff to the BDAT domains in
+play, lets `plateaus: single_target` roadmaps go straight from Baseline to Target, and keeps a `lite` model that leaves
+motivation or strategy empty free of findings about them. An optional `s2e_state: draft | confirmed` on an element or a
+layer file passes the early phases and gates, and warns from Phases E and F on (`s2e-draft`, `s2e-confirmed`). Without
+either, every command behaves as in v1.9.
+
 A --rule-pack named togaf-archimate-rules.yaml (the pack's name before v0.2) that is missing or no longer loads
 never fails the load: aea-rules.yaml beside it is used when it loads, else the bundled aea-rules.yaml beside this
 script, with a `notice` and a structured warning ({code: legacy-rule-pack, severity, requested, used, bundled,
@@ -247,6 +254,24 @@ CHANGE_LABELS = {"replaces", "retires", "modifies"}  # a relationship with one o
 BUSINESS_FIELDS = ("cost_estimate", "benefit_summary", "readiness")
 BUSINESS_CASE_TEXT = ("strategic_intent", "summary", "sponsor", "currency", "readiness")
 BUSINESS_CASE_LISTS = ("outcomes", "risks")
+# v2.0 tailoring (optional `tailoring:` in manifest.yaml): a preset and overrides along the four TOGAF® scoping
+# dimensions, plus the deliverables in play. Absent, the model is judged exactly as before (the `standard` scope).
+TAILORING_DOMAINS = ("business", "data", "application", "technology")  # the BDAT architecture domains
+TAILORING_DEPTHS = ("strategic", "segment", "capability")
+TAILORING_PLATEAUS = ("single_target", "multi_transition")
+TAILORING_BREADTHS = ("enterprise", "domain", "initiative")
+TAILORING_PRESETS = {
+    "lite": {"domains": ["business", "application"], "depth": "strategic", "plateaus": "single_target", "breadth": "initiative"},
+    "standard": {"domains": list(TAILORING_DOMAINS), "depth": "capability", "plateaus": "multi_transition", "breadth": "enterprise"},
+    "enterprise": {"domains": list(TAILORING_DOMAINS), "depth": "capability", "plateaus": "multi_transition", "breadth": "enterprise"},
+}
+TAILORING_KEYS = ("preset", "domains", "depth", "plateaus", "breadth", "deliverables")
+LITE_OPTIONAL_LAYERS = ("motivation", "strategy")  # non-core layers a `lite` team may leave unmodelled without warnings
+DATA_DOMAIN_TYPES = {"Data Object"}  # ArchiMate® types of the data domain; the rule pack keeps them in application.yaml
+# Progressive S2E (strategy to execution) state on an element, or on a whole layer file as its elements' default.
+S2E_STATES = ("draft", "confirmed")
+S2E_KEYS = ("s2e_state", "readiness_state")
+S2E_LATE_PHASES = ("ef", "g", "h")  # phases whose checks warn on elements still in draft
 
 
 class InputError(Exception):
@@ -572,6 +597,7 @@ class Model:
         self.initiatives: dict[str, dict] = {}  # its `initiatives` registry, by id
         self.initiative: dict | None = None  # set on a copy scoped by `scope_to_initiative`
         self.full: "Model | None" = None  # the whole model a scoped copy was cut from
+        self.tailoring: dict = default_tailoring()  # manifest.yaml `tailoring:`, resolved; the standard scope when absent
         if not model_dir.is_dir():
             if not allow_missing:
                 raise InputError(f"no model folder at {model_dir}")
@@ -588,6 +614,10 @@ class Model:
         if not isinstance(self.manifest, dict):
             findings.append(finding("error", "schema", f"{MANIFEST_FILE} is not a mapping", file=MANIFEST_FILE))
             return
+        if self.manifest.get("tailoring") is not None:
+            self.tailoring, problems = resolve_tailoring(self.manifest["tailoring"])
+            if problems:
+                findings.append(finding("error", "schema", "tailoring: " + "; ".join(problems), file=MANIFEST_FILE))
         entries = self.manifest.get("initiatives") or []
         if not isinstance(entries, list):
             findings.append(finding("error", "schema", "`initiatives` must be a list", file=MANIFEST_FILE))
@@ -625,6 +655,9 @@ class Model:
                 findings.append(finding("error", "schema", f"`layer` is {data.get('layer')!r}, expected {layer!r} to match the file name", file=file))
             if layer not in pack.layers:
                 findings.append(finding("error", "schema", f"{layer!r} is not a layer in the rule pack", file=file))
+            problems = s2e_problems(data)
+            if problems:
+                findings.append(finding("error", "schema", "; ".join(problems), file=file))
             for section in ("elements", "relationships", "open_questions"):
                 items = data.get(section) or []
                 if not isinstance(items, list):
@@ -645,7 +678,7 @@ class Model:
         problems = bad_fields(element, strings=("type", "name", "description", "source", "gap", "gap_note"), required=("type",), integers=("order",))
         if not problems and element.get("gap") is not None and element["gap"] not in GAP_STATUSES:
             problems.append(f"`gap` is {element['gap']!r}; use one of {', '.join(GAP_STATUSES)}")
-        problems += attribute_problems(element) + initiative_problems(element) + business_field_problems(element)
+        problems += attribute_problems(element) + initiative_problems(element) + business_field_problems(element) + s2e_problems(element)
         if problems:
             findings.append(finding("error", "schema", "; ".join(problems), file=file, element=eid))
             return
@@ -745,11 +778,173 @@ def scope_to_initiative(model: "Model", initiative: str) -> "Model":
     scoped = object.__new__(Model)
     scoped.repository, scoped.files, scoped.manifest, scoped.initiatives = model.repository, model.files, model.manifest, model.initiatives
     scoped.initiative, scoped.full = entry, model
+    scoped.tailoring = model.tailoring
     scoped.elements = {e: el for e, el in model.elements.items() if in_initiative(el, initiative)}
     kept = lambda eid: eid in scoped.elements or eid not in model.elements
     scoped.relationships = [r for r in model.relationships if in_initiative(r, initiative) and kept(r.get("source")) and kept(r.get("target"))]
     scoped.open_questions = [q for q in model.open_questions if in_initiative(q, initiative) and kept(q.get("about"))]
     return scoped
+
+
+# ---------------------------------------------------------------- tailoring (v2.0)
+
+
+def default_tailoring() -> dict:
+    """The scope a model without `tailoring:` is judged in: the `standard` preset, marked not configured."""
+    return {"preset": "standard", **{k: list(v) if isinstance(v, list) else v for k, v in TAILORING_PRESETS["standard"].items()},
+            "deliverables": None, "overrides": [], "configured": False}
+
+
+def resolve_tailoring(raw) -> tuple[dict, list[str]]:
+    """manifest.yaml `tailoring:` resolved against its preset (`standard` when none is named), and the problems found.
+    A value that fails validation keeps the preset's value, so later checks still run in a known scope."""
+    resolved = default_tailoring()
+    resolved["configured"] = True
+    if not isinstance(raw, dict):
+        return resolved, ["`tailoring` must be a mapping of preset, domains, depth, plateaus, breadth and deliverables"]
+    problems = [f"`{k}` is not a tailoring key; use {', '.join(TAILORING_KEYS)}" for k in raw if k not in TAILORING_KEYS]
+    preset = raw.get("preset")
+    if preset is not None and preset not in TAILORING_PRESETS:
+        problems.append(f"`preset` is {preset!r}; use one of {', '.join(TAILORING_PRESETS)}")
+        preset = None
+    resolved["preset"] = preset or "standard"
+    resolved.update({k: list(v) if isinstance(v, list) else v for k, v in TAILORING_PRESETS[resolved["preset"]].items()})
+    domains = raw.get("domains")
+    if domains is not None:
+        if not isinstance(domains, list) or not domains or any(not isinstance(d, str) or d not in TAILORING_DOMAINS for d in domains):
+            problems.append(f"`domains` must be a non-empty list of {', '.join(TAILORING_DOMAINS)}")
+        else:
+            resolved["domains"] = [d for d in TAILORING_DOMAINS if d in domains]
+            resolved["overrides"].append("domains")
+    for key, allowed in (("depth", TAILORING_DEPTHS), ("plateaus", TAILORING_PLATEAUS), ("breadth", TAILORING_BREADTHS)):
+        value = raw.get(key)
+        if value is None:
+            continue
+        if value not in allowed:
+            problems.append(f"`{key}` is {value!r}; use one of {', '.join(allowed)}")
+        else:
+            resolved[key] = value
+            resolved["overrides"].append(key)
+    deliverables = raw.get("deliverables")
+    if deliverables is not None:
+        if not isinstance(deliverables, list) or any(not isinstance(d, str) or not d.strip() for d in deliverables):
+            problems.append("`deliverables` must be a list of non-empty deliverable or view names")
+        else:
+            resolved["deliverables"] = list(dict.fromkeys(d.strip() for d in deliverables))
+            resolved["overrides"].append("deliverables")
+    return resolved, problems
+
+
+def tailoring_of(model: "Model") -> dict:
+    return getattr(model, "tailoring", None) or default_tailoring()
+
+
+def tailoring_summary(model: "Model") -> dict | None:
+    """The resolved tailoring for a command's JSON result; None when manifest.yaml configures none."""
+    t = tailoring_of(model)
+    if not t["configured"]:
+        return None
+    return {**{k: t[k] for k in ("preset", "domains", "depth", "plateaus", "breadth", "deliverables", "overrides")},
+            "excluded_domains": excluded_domains(model)}
+
+
+def excluded_domains(model: "Model") -> list[str]:
+    active = tailoring_of(model)["domains"]
+    return [d for d in TAILORING_DOMAINS if d not in active]
+
+
+def domain_of(layer: str | None, kind: str | None) -> str | None:
+    """The BDAT domain of an element by its layer and ArchiMate® type; None outside them (motivation, strategy,
+    implementation, other), which tailoring never excludes."""
+    if layer == "application" and kind in DATA_DOMAIN_TYPES:
+        return "data"
+    return layer if layer in ("business", "application", "technology") else None
+
+
+def element_domain(element: dict, pack: "RulePack") -> str | None:
+    return domain_of(element.get("_layer"), archimate_type(element, pack))
+
+
+def out_of_domain(model: "Model", pack: "RulePack", eid) -> bool:
+    """Whether an element sits in a BDAT domain the tailoring leaves out."""
+    el = model.elements.get(eid) if isinstance(eid, str) else None
+    return el is not None and element_domain(el, pack) in excluded_domains(model)
+
+
+def lite_omitted_layers(model: "Model") -> set[str]:
+    """Under the `lite` preset, the non-core layers (motivation, strategy) the model leaves empty."""
+    if tailoring_of(model)["preset"] != "lite" or not tailoring_of(model)["configured"]:
+        return set()
+    held = {el.get("_layer") for el in model.elements.values()}
+    return {layer for layer in LITE_OPTIONAL_LAYERS if layer not in held}
+
+
+def type_out_of_scope(model: "Model", pack: "RulePack", name: str) -> bool:
+    """Whether every rule pack type matching `name` (a TOGAF® entity or ArchiMate® type) lies outside the tailored scope:
+    in an excluded BDAT domain, or in a non-core layer a `lite` model leaves empty. Unknown names are in scope."""
+    entries = [e for t, e in pack.elements.items() if t == name or e.get("archimate") == name]
+    if not entries:
+        return False
+    excluded, omitted = set(excluded_domains(model)), lite_omitted_layers(model)
+    return all(domain_of(e["layer"], e["archimate"]) in excluded or e["layer"] in omitted for e in entries)
+
+
+def check_out_of_scope(model: "Model", pack: "RulePack", check: dict) -> bool:
+    """A generic completeness check every one of whose required `other` or `anchors` types is outside the tailored
+    scope: it cannot be met inside the scope, so it is not run."""
+    if check.get("kind") == "related":
+        names = check.get("other") or []
+        if (check.get("min") if check.get("min") is not None else 1) == 0:
+            return False
+    elif check.get("kind") == "reaches":
+        names = check.get("anchors") or []
+    else:
+        return False
+    return bool(names) and all(type_out_of_scope(model, pack, n) for n in names)
+
+
+def scope_to_tailoring(model: "Model", pack: "RulePack") -> "Model":
+    """A copy of the model without the elements of excluded BDAT domains, the relationships touching them and the open
+    questions about them, so a handoff carries only the active domains; the model itself when nothing is excluded."""
+    if not excluded_domains(model):
+        return model
+    scoped = object.__new__(Model)
+    scoped.__dict__.update(model.__dict__)
+    scoped.elements = {e: el for e, el in model.elements.items() if not out_of_domain(model, pack, e)}
+    dropped = set(model.elements) - set(scoped.elements)
+    scoped.relationships = [r for r in model.relationships if r.get("source") not in dropped and r.get("target") not in dropped]
+    scoped.open_questions = [q for q in model.open_questions if q.get("about") not in dropped]
+    return scoped
+
+
+def s2e_problems(item: dict) -> list[str]:
+    """`s2e_state` (or `readiness_state`) on an element or a layer file: draft | confirmed, the two agreeing if both given."""
+    values = {k: item[k] for k in S2E_KEYS if item.get(k) is not None}
+    problems = [f"`{k}` is {v!r}; use one of {', '.join(S2E_STATES)}" for k, v in values.items() if v not in S2E_STATES]
+    if not problems and len(set(values.values())) > 1:
+        problems.append("`s2e_state` and `readiness_state` disagree; give one")
+    return problems
+
+
+def s2e_state(model: "Model", element: dict) -> str | None:
+    """An element's S2E state: its own `s2e_state` or `readiness_state`, else its layer file's; None when neither states
+    one (read as confirmed)."""
+    for source in (element, model.files.get(element.get("_layer")) or {}):
+        if isinstance(source, dict):
+            value = next((source[k] for k in S2E_KEYS if source.get(k) in S2E_STATES), None)
+            if value:
+                return value
+    return None
+
+
+def draft_elements(model: "Model", pack: "RulePack") -> list[str]:
+    """Elements in the tailored scope still in draft (eliminated ones aside), in id order."""
+    return sorted(e for e, el in model.elements.items()
+                  if s2e_state(model, el) == "draft" and not eliminated(model, e) and not out_of_domain(model, pack, e))
+
+
+def tracks_s2e(model: "Model") -> bool:
+    return any(s2e_state(model, el) for el in model.elements.values())
 
 
 def attribute_problems(item: dict) -> list[str]:
@@ -901,7 +1096,7 @@ def check_elements(model: Model, pack: RulePack, phase: str | None, findings: li
         spec = pack.phases.get(phase) or {}
         if spec.get("source_pattern") and element.get("source") and "source-traced" in pack.completeness(phase) and in_phase(spec, element) and not spec["source_pattern"].match(str(element["source"]).strip()):
             findings.append(finding("error", "source-traced", f"`source` {element['source']!r} must be {spec['source_hint']}", file=file, element=eid))
-        if not element.get("source"):
+        if not element.get("source") and not out_of_domain(model, pack, eid):
             findings.append(finding(untraced, "source-traced", "element has no `source` tracing it to the input", file=file, element=eid))
 
 
@@ -1410,8 +1605,22 @@ def check_reaches(model: Model, pack: RulePack, check: dict, asked_about: set, f
             pending_or_error(model, check, eid, f"{el['type']} reaches no {', '.join(check['anchors'])} along {path}{within}", asked_about, findings)
 
 
+# Built-in completeness checks that need a motivation element to reach: not run when a `lite` model leaves motivation empty.
+MOTIVATION_CHECKS = ("motivation-trace", "vision-traced", "goal-driven")
+
+
 def check_completeness(model: Model, pack: RulePack, phase: str, findings: list):
-    every = pack.completeness(phase)
+    """The phase's completeness checks, inside the tailored scope: findings about elements of excluded BDAT domains are
+    dropped, and checks that cannot be met inside the scope are not run. Untailored, every check runs as before."""
+    found: list = []
+    completeness_checks(model, pack, phase, found)
+    findings.extend(f for f in found if not out_of_domain(model, pack, f.get("element")))
+
+
+def completeness_checks(model: Model, pack: RulePack, phase: str, findings: list):
+    every = {name: c for name, c in pack.completeness(phase).items() if not check_out_of_scope(model, pack, c)}
+    if "motivation" in lite_omitted_layers(model):
+        every = {name: c for name, c in every.items() if name not in MOTIVATION_CHECKS}
     checks = {name: c for name, c in every.items() if not c.get("kind")}  # built-in checks, by name
     for check in every.values():
         if check.get("kind") == "related":
@@ -1549,10 +1758,36 @@ def run_checks(model: Model, pack: RulePack, phase: str | None, findings: list) 
     check_plateau_sequence(model, pack, findings)
     check_flow_relationships(model, findings)
     check_dispensations(model, findings)
+    check_plateau_transitions(model, pack, findings)
     if not phase:
         return []
     check_completeness(model, pack, phase, findings)
+    check_s2e_state(model, pack, phase, findings)
     return prior_phase_findings(model, pack, phase, findings)
+
+
+def check_plateau_transitions(model: Model, pack: RulePack, findings: list):
+    """With a configured `plateaus: multi_transition`, a roadmap going straight from Baseline to Target (two Plateaus,
+    no Transition Architecture between) is noted (info). `single_target` allows that roadmap; untailored, nothing."""
+    t = tailoring_of(model)
+    if not t["configured"] or t["plateaus"] != "multi_transition":
+        return
+    sequence = plateau_sequence(model.full or model, pack)
+    if len(sequence) == 2 and any(of_type(model, pack, e, "Work Package") for e in model.elements):
+        first, last = sequence
+        findings.append(finding("info", "plateau-transition", f"the roadmap goes straight from Plateau `{first}` to `{last}` with no Transition Architecture "
+                                "between; the tailoring asks for `plateaus: multi_transition` (set `single_target` if one step is intended)",
+                                file=model.elements[last]["_file"], element=last))
+
+
+def check_s2e_state(model: Model, pack: RulePack, phase: str, findings: list):
+    """Elements still in `draft` S2E state: allowed through the early phases; a warning from Phases E and F on, where the
+    transition and governance work needs confirmed architecture."""
+    if phase not in S2E_LATE_PHASES:
+        return
+    for eid in draft_elements(model, pack):
+        findings.append(finding("warning", "s2e-draft", f"element is still in draft S2E state at Phase {phase.upper()}; confirm it (`s2e_state: confirmed`) "
+                                "before the transition and governance gates", file=model.elements[eid]["_file"], element=eid))
 
 
 def latest_phase(model: Model, pack: RulePack) -> str | None:
@@ -1598,6 +1833,8 @@ def run_check(args) -> int:
     }
     if model.initiative:
         result["initiative"] = model.initiative
+    if tailoring_summary(model):
+        result["tailoring"] = tailoring_summary(model)
     with_pack_warning(result, pack)
     if args.report:
         try:
@@ -3448,7 +3685,7 @@ def rule_check_item(model: Model, pack: RulePack, phase: str | None, base_findin
     findings = [f for f in base_findings if f["severity"] == "error"]
     run_checks(model, pack, phase, findings)
     errors = [f for f in findings if f["severity"] == "error"]
-    warnings = [f for f in findings if f["severity"] == "warning" and f["rule"] not in ("initiative-collision", "plateau-sequence")]
+    warnings = [f for f in findings if f["severity"] == "warning" and f["rule"] not in ("initiative-collision", "plateau-sequence", "s2e-draft")]
     if errors:
         rules = sorted({f["rule"] for f in errors})
         return gate_item("rule-check", "Rule check", "fail", f"`check --phase {phase}` reports {len(errors)} error{'s' if len(errors) != 1 else ''} ({', '.join(rules)})",
@@ -3462,7 +3699,9 @@ def gate_a_items(model: Model, pack: RulePack) -> list[dict]:
     of = lambda *kinds: sorted(e for e, el in model.elements.items() if archimate_type(el, pack) in kinds)
     drivers, goals, stakeholders = of("Driver", "Assessment"), of("Goal"), of("Stakeholder")
     missing = [label for label, ids in (("Driver", drivers), ("Goal", goals)) if not ids]
-    if missing:
+    if missing and "motivation" in lite_omitted_layers(model):
+        scope = gate_item("scope-charter", "Scope and charter", "pass", "Lite tailoring: the motivation layer is not modelled, so the vision's drivers and goals are not required here.")
+    elif missing:
         scope = gate_item("scope-charter", "Scope and charter", "fail", f"The vision states no {' or '.join(missing)}: the architecture has no stated reason or aim to approve.")
     else:
         gaps = (["no Stakeholder is named"] if not stakeholders else []) + (["the initiative has no owner in manifest.yaml"] if model.initiative and not model.initiative.get("owner") else [])
@@ -3485,11 +3724,19 @@ def gate_a_items(model: Model, pack: RulePack) -> list[dict]:
 
 def gate_bcd_items(model: Model, pack: RulePack, records: set) -> list[dict]:
     layers = {el.get("_layer") for e, el in model.elements.items() if e not in records}
-    missing = [layer for layer in ("business", "application", "technology") if layer not in layers]
-    coverage = gate_item("architecture-coverage", "Architecture domains defined", "fail" if len(missing) == 3 else "warn" if missing else "pass",
-                         "Business, application and technology layers all hold elements." if not missing else f"No element yet in the {', '.join(missing)} layer{'s' if len(missing) != 1 else ''}.")
+    excluded = excluded_domains(model)
+    required = [layer for layer in ("business", "application", "technology") if layer not in excluded]
+    missing = [layer for layer in required if layer not in layers]
+    note = f" ({', '.join(excluded)} out of the tailored scope)" if excluded else ""
+    if not required:
+        coverage = gate_item("architecture-coverage", "Architecture domains defined", "pass", f"The tailored scope needs no business, application or technology layer{note}.")
+    else:
+        done = (" and ".join(required) if len(required) < 3 else "Business, application and technology").capitalize()
+        coverage = gate_item("architecture-coverage", "Architecture domains defined", "fail" if missing and len(missing) == len(required) else "warn" if missing else "pass",
+                             (f"{done} layer{'s' if len(required) != 1 else ''} {'all hold' if len(required) == 3 else 'hold' if len(required) != 1 else 'holds'} elements{note}." if not missing
+                              else f"No element yet in the {', '.join(missing)} layer{'s' if len(missing) != 1 else ''}{note}."))
     gap_types = set(pack.gap_types())
-    pending = sorted(e for e, el in model.elements.items() if el["type"] in gap_types and el.get("gap") is None and e not in records)
+    pending = sorted(e for e, el in model.elements.items() if el["type"] in gap_types and el.get("gap") is None and e not in records and not out_of_domain(model, pack, e))
     assessed = gate_item("gaps-assessed", "Baseline to target gaps assessed", "warn" if pending else "pass",
                          f"{len(pending)} element{'s' if len(pending) != 1 else ''} with no `gap`: {id_list(pending)}" if pending else "Every element the gap analysis covers carries a `gap`.", pending)
     owned, asked = owners(model, pack), {q["about"] for q in model.open_questions}
@@ -3513,7 +3760,7 @@ def gate_ef_items(model: Model, pack: RulePack, findings: list) -> list[dict]:
     items = [gate_item("work-packages", "Work packages planned", "pass" if wps else "fail",
                        f"{len(wps)} Work Package{'s' if len(wps) != 1 else ''} planned." if wps else "No Work Package plans the change yet.")]
     reached, gap_types = delivered(model, pack), set(pack.gap_types())
-    unscheduled = sorted(e for e, el in model.elements.items() if el.get("gap") in ("new", "enhanced") and el["type"] in gap_types and e not in reached)
+    unscheduled = sorted(e for e, el in model.elements.items() if el.get("gap") in ("new", "enhanced") and el["type"] in gap_types and e not in reached and not out_of_domain(model, pack, e))
     items.append(gate_item("changes-scheduled", "Target changes scheduled", "fail" if unscheduled else "pass",
                            f"{len(unscheduled)} new or enhanced element{'s' if len(unscheduled) != 1 else ''} no Work Package delivers: {id_list(unscheduled)}" if unscheduled else
                            "Every new or enhanced element is delivered by a Work Package.", unscheduled))
@@ -3546,7 +3793,17 @@ def gate_ef_items(model: Model, pack: RulePack, findings: list) -> list[dict]:
         items.append(gate_item("business-case-readiness", "Business case and readiness", status,
                                detail or (f"Every Work Package is priced ({money(total, bc['currency'])} in all) and none is marked not ready." if total is not None else "No Work Package to price."),
                                blocked + at_risk + unpriced))
+    if tracks_s2e(model):
+        items.append(s2e_item(model, pack, "ef"))
     return items
+
+
+def s2e_item(model: Model, pack: RulePack, gate: str) -> dict:
+    """Elements still in draft S2E state at a transition or governance gate (warn), once the model tracks the state."""
+    drafts = draft_elements(model, pack)
+    return gate_item("s2e-confirmed", "Architecture confirmed (S2E state)", "warn" if drafts else "pass",
+                     f"{len(drafts)} element{'s' if len(drafts) != 1 else ''} still in draft at the `{gate}` gate: {id_list(drafts)}; confirm or descope them" if drafts
+                     else "No element in scope is still in draft.", drafts)
 
 
 def change_request_status(element: dict) -> str | None:
@@ -3591,13 +3848,15 @@ def gate_gh_items(model: Model, pack: RulePack, records: dict, findings: list, t
     items.append(gate_item("change-requests", "Change requests decided", "warn" if undecided or unsettled else "pass", detail, undecided + unsettled))
     sequence = plateau_sequence(model, pack)
     reached, gap_types = delivered(model, pack), set(pack.gap_types())
-    unreached = sorted(e for e, el in model.elements.items() if el.get("gap") in ("new", "enhanced") and el["type"] in gap_types and e not in reached)
+    unreached = sorted(e for e, el in model.elements.items() if el.get("gap") in ("new", "enhanced") and el["type"] in gap_types and e not in reached and not out_of_domain(model, pack, e))
     final = set(targets(model, pack, sequence[-1], ("aggregation", "composition"))) if len(sequence) > 1 else set()
     lingering = sorted(e for e in final if model.elements[e].get("gap") == "eliminated")
     drift = ([f"{len(unreached)} new or enhanced element{'s' if len(unreached) != 1 else ''} no Work Package reaches: {id_list(unreached)}"] if unreached else []) + \
             ([f"{len(lingering)} eliminated element{'s' if len(lingering) != 1 else ''} still in the target Plateau: {id_list(lingering)}"] if lingering else [])
     items.append(gate_item("drift", "Drift between model and roadmap", "warn" if drift else "pass", "; ".join(drift) or "The model and its roadmap line up.", unreached + lingering))
     items.append(sequence_item(findings))
+    if tracks_s2e(model):
+        items.append(s2e_item(model, pack, "gh"))
     return items
 
 
@@ -3636,7 +3895,10 @@ def gate_readiness(model: Model, pack: RulePack, gates=None, base_findings: list
             items.append(rule_check_item(model, pack, gate_check_phase(model, pack, gate), base_findings or []))
         result.append({**entry, "status": worst(i["status"] for i in items), "counts": {s: sum(1 for i in items if i["status"] == s) for s in GATE_STATUSES}, "items": items})
     summary = {s: sum(1 for g in result if g["status"] == s) for s in GATE_STATUSES + ("not-started",)}
-    return {"ok": summary["fail"] == 0, "current_gate": current, "gates": result, "summary": summary}
+    out = {"ok": summary["fail"] == 0, "current_gate": current, "gates": result, "summary": summary}
+    if tailoring_summary(model):
+        out["tailoring"] = tailoring_summary(model)
+    return out
 
 
 def gate_report_markdown(result: dict) -> str:
@@ -4157,8 +4419,11 @@ def run_handoff(args) -> int:
     if refusal:
         print(json.dumps(refusal, indent=2))
         return 1
+    model = scope_to_tailoring(model, pack)
     available = publisher.list_work_packages(model, pack, diagram_core(), load_diagrams_module())
     scoped = {"initiative": model.initiative} if model.initiative else {}
+    if tailoring_summary(model):
+        scoped["tailoring"] = tailoring_summary(model)
     if args.list:
         print(json.dumps({"ok": True, **scoped, "work_packages": available}, indent=2))
         return 0
@@ -4288,6 +4553,7 @@ def model_from_files(repository: Path, files: dict, manifest, pack: RulePack, fi
     model.repository, model.files, model.manifest = repository, files, manifest
     model.elements, model.relationships, model.open_questions, model.initiatives = {}, [], [], {}
     model.initiative, model.full = None, None
+    model.tailoring = default_tailoring()
     model.index(findings, pack)
     return model
 
@@ -5292,6 +5558,7 @@ def run_guardrails(args) -> int:
     if errors:
         print(json.dumps({"ok": False, "reason": "the model has schema errors; fix them before handing off", "findings": errors}, indent=2))
         return 1
+    model = scope_to_tailoring(model, pack)
     g = guardrails(model, pack)
     path = guardrails_path(args, model)
     try:
@@ -5307,6 +5574,8 @@ def run_guardrails(args) -> int:
                          "change_requests": len(g["change_requests"])}}
     if model.initiative:
         result["initiative"] = model.initiative
+    if tailoring_summary(model):
+        result["tailoring"] = tailoring_summary(model)
     print(json.dumps(result, indent=2))
     return 0
 
