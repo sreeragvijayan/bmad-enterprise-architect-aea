@@ -22,7 +22,7 @@ spec.loader.exec_module(aea_model)
 
 # The shipped rule pack's version and rule counts by status; every phase's tests read them from here.
 PACK_VERSION = "0.9.0"
-MODULE_VERSION = "1.7.0"
+MODULE_VERSION = "1.8.0"
 PACK_STATUS = {"unverified": 0, "verified": 103, "house-rule": 64}
 
 
@@ -1285,7 +1285,7 @@ class ChangeRequestGuardrailsTest(unittest.TestCase):
         self.assertEqual(g["change_requests"], [])
         text = aea_model.guardrails_markdown(loaded, g, "pm", "test model")
         self.assertNotIn("## Open / active change requests", text)
-        self.assertNotIn("change_requests:", text)  # the manifest stays as it was
+        self.assertNotIn("change_requests:", text.split("## Guardrail manifest", 1)[1])  # the manifest stays as it was (the return receipt block shows the key)
 
 
 if __name__ == "__main__":

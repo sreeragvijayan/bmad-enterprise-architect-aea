@@ -106,9 +106,10 @@ class GuardrailsPackTest(PublishTestCase):
         self.assertEqual(caps["cap-kyc"]["parent"], "cap-onboarding")
         self.assertEqual(g["value_streams"][0]["stages"], ["vs-acquire-apply", "vs-acquire-verify"])
 
-    def test_role_targets_take_no_work_package(self):
+    def test_ba_takes_no_work_package(self):  # --target pm with a work package is the PM/PO handoff (test_aea_handoff_views)
         self.handoff("--target", "ba", "--work-package", "wp-kyc", model=principled_model(), code=2)
-        self.handoff("--target", "pm", "--list", code=2)
+        self.handoff("--target", "ba", "--list", code=2)
+        self.handoff("--target", "ba", "--all", code=2)
 
     def test_initiative_scope_writes_under_its_folder(self):
         model = principled_model()

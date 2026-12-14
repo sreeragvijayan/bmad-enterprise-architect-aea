@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.8.0 - 2026-12-14
+
+Closed-loop change requests: questions answered on change requests, PM/PO work-package handoffs, and a return receipt in every handoff.
+
+- **Slice 1: open questions linked to change requests.** An open question may carry an optional `change_request` (an element id or `CR<n>` ref, case ignored); it is linked, first match wins, by that field, else by an `about` naming a change request's id or ref, else by a `CR<n>` cited in the question text, never by `applies_to` or a description (`aea_model.question_change_request`). A change request in an `ingest-decision` receipt takes `close_questions`: `none` (the default) closes nothing, `linked` closes every open question linked to it, and a list of `{about, question, answer?}` closes the ones it names; anything but `none` needs an `approved`, `rejected` or `implemented` request. Each closed question's answer is kept on its change request as `attributes.answers` (`question`, `answer`, `closed_on`, `closed_by`; a later answer to the same question replaces it), including one closed through `questions_closed`, where `about` alone now closes the one open question about it (refused when none or several are open). Change request status moves forward only (`raised` → `under_review` → `approved`, `rejected` or `deferred`; `deferred` → `under_review`; `approved` → `implemented`; `rejected` and `implemented` final). `gate-check --gate gh` reads `attributes.status` first and warns on a decided change request that still has linked open questions. `model-schema.yaml` documents the field, the answers and the transitions.
+- **Slice 2: PM/PO work-package handoffs and the change request view.**
+  - `handoff --target pm --work-package <id> | --all | --list` writes the scoped work-package handoff for Sofia and John with a **PM/PO planning focus** (scope boundaries, dependencies and plateau, open questions to settle, and the tied change requests with their open questions and answers) in place of the Phase G conformance checklist. `--target pm` with none of those still writes `ea-guardrails.md`; `--target ba` still refuses a work package.
+  - `--out` naming a `.md` file writes a single work-package handoff there (diagrams beside it); `--all` to a `.md` file is refused.
+  - `render` writes `views/change-requests.md` once the model holds a change request: open or active first, then implemented or rejected, with an **Open Questions & Answers** column; the guardrails pack's change request table gains the same column.
+  - Mojibake arrows (`â†’` read back as cp1252 or Latin-1) are repaired in rendered text, and the `--target sa` checklist keeps only trust-zone crossings that touch the work package's direct scope.
+- **Slice 3: closed-loop return receipt.** `ea-guardrails.md` (`--target ba | pm`) and every work-package handoff (default, `--target sa`, `--target pm`, Markdown and Word) end with a **Return receipt (`ingest-decision`)** section: the receipt shape as YAML (`from: sa | po | arb`, `by`, `date`, `work_package`, `decisions`, `waivers`, `change_requests` with `close_questions`, `work_packages`, `questions_closed`), prefilled with the work package and the sender (`po` for `ba` and `pm`, `sa` otherwise), and the instruction to validate first with `aea_model.py ingest-decision --repository <repo> --source <receipt.json> --dry-run` before applying (`aea_model.return_receipt_template`, `aea_publish.return_receipt_section`). The guardrail and scope manifests are unchanged.
+- No rule pack change (still 0.9.0). Existing `handoff`, `render` and `ingest-decision` behaviour is unchanged apart from the added sections, column, view and keys.
+- Docs: README (command table, known limits, test count), the Chief Architect, Phase G and Phase H skills (receipt shape, `close_questions` and `attributes.answers`, `--target pm --work-package`, `views/change-requests.md`), `model-schema.yaml`, `aea_model.py` help.
+- Module version 1.8.0 in `bmod.toml`.
+- Tests: 50 new (27 in `test_aea_cr_questions.py`, 16 in `test_aea_handoff_views.py`, 7 in `test_aea_handoff_receipt.py`), 717 in all.
+
 ## 1.7.0 - 2026-12-14
 
 ArchiMate® exchange round trip and open change requests in handoffs.

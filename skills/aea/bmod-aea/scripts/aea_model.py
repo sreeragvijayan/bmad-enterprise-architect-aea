@@ -56,7 +56,11 @@ Commands, each printing one JSON object on stdout:
             dispensations, open change requests and diagrams tied to it, as Handoff-<id>.md (for language models and review) and
             Handoff-<id>.docx (and .pdf as for publish) in <repository>/handoff/<id>/ or --out. --target sa adds the
             Phase G must-pass conformance checklist (principles, constraints in scope, trust-zone boundaries crossed,
-            non-functional attributes, dispensation expiries); --target ba or pm writes the EA Guardrails & Capability
+            non-functional attributes, dispensation expiries); --target pm with --work-package, --all or --list
+            adds a PM/PO planning focus (scope boundaries, dependencies and plateau, open questions, tied change
+            requests with their open questions and answers) instead. --out may name the .md file for a single
+            work package. Every handoff ends with a Return receipt (ingest-decision) block: the receipt shape and
+            the --dry-run step to validate it before applying. --target ba, or pm with no work package, writes the EA Guardrails & Capability
             Context Pack, ea-guardrails.md, for Mary or John instead (drivers and outcomes, capability boundaries and
             gaps, value streams, principles, active constraints and dispensations, open decisions, open change
             requests), to --out as a .md file or folder, default <repository>/handoff/. A Phase H change request
@@ -651,11 +655,13 @@ class Model:
         self.relationships.append(rel)
 
     def _add_open_questions(self, question: dict, file: str, layer: str, findings: list):
-        problems = bad_fields(question, strings=("about", "question", "owner"), required=("question",)) + initiative_problems(question)
+        problems = bad_fields(question, strings=("about", "question", "owner", "change_request"), required=("question",)) + initiative_problems(question)
         if problems:
             findings.append(finding("error", "schema", "open question: " + "; ".join(problems), file=file))
             return
         entry = {"about": question.get("about", "model"), "question": question.get("question", ""), "owner": question.get("owner"), "file": file}
+        if question.get("change_request"):  # only when given, so unlinked models print exactly as before
+            entry["change_request"] = question["change_request"]
         if initiatives_of(question):  # only when tagged, so untagged models print exactly as before
             entry["initiatives"] = initiatives_of(question)
         self.open_questions.append(entry)
@@ -792,15 +798,29 @@ def attributes_of(item: dict) -> dict:
     return {str(k): v for k, v in values.items() if v not in (None, "", [], {})}
 
 
+# UTF-8 arrows read back as cp1252 or Latin-1 text: "â†’" (cp1252) and "\u00e2\u0086\u0092" (Latin-1) are both a mangled "→".
+MOJIBAKE = {"\u00e2\u2020\u2019": "\u2192", "\u00e2\u0086\u0092": "\u2192"}
+
+
+def repair_text(text) -> str:
+    """`text` as a str with mojibake arrows (MOJIBAKE) put back as the characters they were."""
+    text = str(text)
+    if "\u00e2" in text:
+        for bad, good in MOJIBAKE.items():
+            text = text.replace(bad, good)
+    return text
+
+
 def attribute_value(value, separator: str = ", ") -> str:
-    """One attribute value as text: a list joined by `separator`, a mapping as JSON, a boolean as YAML writes it."""
+    """One attribute value as text: a list joined by `separator`, a mapping as JSON, a boolean as YAML writes it;
+    mojibake arrows repaired (repair_text)."""
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, list):
         return separator.join(attribute_value(v, separator) for v in value if v not in (None, ""))
     if isinstance(value, dict):
-        return json.dumps(value, ensure_ascii=False, default=str)
-    return str(value)
+        return repair_text(json.dumps(value, ensure_ascii=False, default=str))
+    return repair_text(value)
 
 
 def finding(severity: str, rule: str, message: str, **where) -> dict:
@@ -1624,7 +1644,7 @@ def render_gap_analysis(model: Model, pack: RulePack) -> str:
 
 
 def cell_text(text: str) -> str:
-    return str(text).replace("|", "\\|").replace("\n", " ")
+    return repair_text(text).replace("|", "\\|").replace("\n", " ")
 
 
 def linked_ids(model: Model, pack: RulePack, eid: str, relationship: str, direction: str, other=None, label=None) -> list[tuple[str, dict]]:
@@ -3262,6 +3282,22 @@ def gate_ef_items(model: Model, pack: RulePack, findings: list) -> list[dict]:
     return items
 
 
+def change_request_status(element: dict) -> str | None:
+    """A change request's status word: its `status` attribute; else the first of its other status keys."""
+    values = attributes_of(element)
+    return next((status_word(values[k]) for k in CHANGE_REQUEST_STATUS_KEYS if k in values), None)
+
+
+def change_request_undecided(element: dict) -> bool:
+    """No decision recorded: the `status` attribute says raised or under review (or another undecided word); with no
+    `status`, the record's status words are empty or undecided."""
+    status = attributes_of(element).get("status")
+    if status is not None:
+        word = status_word(status)
+        return word in CHANGE_REQUEST_UNDECIDED or (word not in CHANGE_REQUEST_STATUSES and bool(UNDECIDED.search(word.replace("_", " "))))
+    return not record_words(element) or bool(UNDECIDED.search(record_words(element)))
+
+
 def gate_gh_items(model: Model, pack: RulePack, records: dict, findings: list, today) -> list[dict]:
     section = lambda e: records[e][1]
     dispensations = sorted(e for e in records if section(e).startswith(("dispensation", "waiver")))
@@ -3277,10 +3313,15 @@ def gate_gh_items(model: Model, pack: RulePack, records: dict, findings: list, t
                            f"non-compliant: {id_list(failing)}" if failing else f"compliant with conditions: {id_list(conditional)}" if conditional else
                            f"{len(compliance)} assessment{'s' if len(compliance) != 1 else ''}, none non-compliant." if compliance else "No compliance assessment is recorded.", failing or conditional))
     changes = sorted(e for e in records if section(e).startswith(("change request", "change requirement", "triage")))
-    undecided = [e for e in changes if not record_words(model.elements[e]) or UNDECIDED.search(record_words(model.elements[e]))]
-    items.append(gate_item("change-requests", "Change requests decided", "warn" if undecided else "pass",
-                           f"{len(undecided)} of {len(changes)} change request{'s' if len(changes) != 1 else ''} with no decision recorded: {id_list(undecided)}" if undecided else
-                           f"{every(len(changes), 'change request', 'change requests', 'carries', 'carry')} a decision." if changes else "No change request is recorded.", undecided))
+    undecided = [e for e in changes if change_request_undecided(model.elements[e])]
+    detail = (f"{len(undecided)} of {len(changes)} change request{'s' if len(changes) != 1 else ''} with no decision recorded: {id_list(undecided)}" if undecided else
+              f"{every(len(changes), 'change request', 'change requests', 'carries', 'carry')} a decision." if changes else "No change request is recorded.")
+    linked = change_request_questions(model)
+    unsettled = [c for c in changes if c in linked and change_request_status(model.elements[c]) in CHANGE_REQUEST_DECIDED]
+    if unsettled:
+        detail += " Decided change request" + ("s" if len(unsettled) != 1 else "") + " still with linked open questions: " + "; ".join(
+            f"`{c}` ({change_request_status(model.elements[c])}): " + ", ".join(f"{q['question']!r}" for q in linked[c]) for c in unsettled)
+    items.append(gate_item("change-requests", "Change requests decided", "warn" if undecided or unsettled else "pass", detail, undecided + unsettled))
     sequence = plateau_sequence(model, pack)
     reached, gap_types = delivered(model, pack), set(pack.gap_types())
     unreached = sorted(e for e, el in model.elements.items() if el.get("gap") in ("new", "enhanced") and el["type"] in gap_types and e not in reached)
@@ -3726,6 +3767,8 @@ def run_render(args) -> int:
             write("portfolio-time.md", render_portfolio_time(model, pack))
         if has_business_case(model):
             write("business-case.md", render_business_case(model, pack))
+        if change_requests(model):
+            write("change-requests.md", render_change_requests(model, pack))
         for view in pack.views:
             if any(matches(el, view["rows"], pack) for el in model.elements.values()):
                 write(view["file"], render_pack_view(model, pack, view))
@@ -3840,7 +3883,8 @@ def run_publish(args) -> int:
 
 
 def run_handoff(args) -> int:
-    if getattr(args, "target", None) in ("ba", "pm"):
+    target = getattr(args, "target", None)
+    if target == "ba" or (target == "pm" and not (args.work_package or args.all or args.list)):
         return run_guardrails(args)
     pack, model, publisher, findings, refusal = load_for_publishing(args)
     if refusal:
@@ -3860,10 +3904,12 @@ def run_handoff(args) -> int:
         where = f"initiative {model.initiative['id']!r}" if model.initiative else "the model"
         raise InputError(f"{', '.join(map(repr, unknown))} is not a Work Package in {where}; it holds {', '.join(w['id'] for w in available)}")
     out = Path(args.out) if args.out else initiative_folder(Path(args.repository) / "handoff", model)
+    if out.suffix.lower() == ".md" and len(wanted) != 1:
+        raise InputError(f"--out {args.out} names one Markdown file, but --all writes a handoff for each work package; give --out a folder")
     try:
         result = publisher.handoff(model, pack, diagram_core(), load_diagrams_module(), out, wanted, model_label(args, model),
                                    rasterizer=args.rasterizer, pdf=args.pdf, docx=not args.markdown_only, initiative=model.initiative,
-                                   target=getattr(args, "target", None))
+                                   target=target)
     except publisher.PublishError as exc:
         raise InputError(str(exc)) from exc
     except OSError as exc:
@@ -4553,11 +4599,59 @@ def is_change_request(element: dict) -> bool:
     return governance_section(element) == ("h", "change requests") or change_request_ref(element) is not None
 
 
+CHANGE_REQUEST_CITATION = re.compile(r"\bCR-?\d+\b", re.IGNORECASE)
+CHANGE_REQUEST_DECIDED = ("approved", "rejected", "implemented")
+
+
+def change_request_key(value) -> str:
+    """A change request reference as compared: case ignored, `CR-2` read as `cr2`."""
+    return re.sub(r"^cr-?(\d+)$", r"cr\1", str(value).strip().casefold())
+
+
+def change_request_index(elements) -> dict[str, str]:
+    """{id or `CR<n>` ref, as change_request_key reads it: change request id} over (id, element) pairs."""
+    index = {}
+    for eid, element in elements:
+        if isinstance(element, dict) and is_change_request(element):
+            index[change_request_key(eid)] = eid
+            if change_request_ref(element):
+                index.setdefault(change_request_key(change_request_ref(element)), eid)
+    return index
+
+
+def question_change_request(question: dict, index: dict[str, str]) -> str | None:
+    """The change request an open question is linked to, first match wins: its `change_request` field, then an `about`
+    naming a change request's id or ref, then a `CR<n>` cited in its text. An explicit `change_request` that names no
+    change request links it to none. `applies_to` and descriptions never link a question."""
+    explicit = question.get("change_request")
+    if isinstance(explicit, str) and explicit.strip():
+        return index.get(change_request_key(explicit))
+    about = question.get("about")
+    if isinstance(about, str) and change_request_key(about) in index:
+        return index[change_request_key(about)]
+    for cited in CHANGE_REQUEST_CITATION.findall(str(question.get("question") or "")):
+        if change_request_key(cited) in index:
+            return index[change_request_key(cited)]
+    return None
+
+
+def change_request_questions(model: Model) -> dict[str, list[dict]]:
+    """{change request id: the open questions linked to it} for every change request with at least one."""
+    index = change_request_index(model.elements.items())
+    linked: dict[str, list[dict]] = {}
+    for q in model.open_questions:
+        cr = question_change_request(q, index)
+        if cr:
+            linked.setdefault(cr, []).append(q)
+    return linked
+
+
 def change_requests(model: Model, open_only: bool = False) -> list[dict]:
-    """Every change request in the model, in CR order: {id, name, ref, status, kind, drivers, work_packages, applies_to, open}.
+    """Every change request in the model, in CR order: {id, name, ref, status, kind, drivers, work_packages, applies_to, open, answers}.
     Drivers, work packages and the elements it applies to come from its `driven by`, `implemented by` and `applies to`
     associations (either direction), a Work Package that realizes it, and its `driver`, `work_package` and `applies_to`
-    attributes. A change request is open (active) unless its status is `implemented` or `rejected`."""
+    attributes. A change request is open (active) unless its status is `implemented` or `rejected`. `answers` are the
+    closed questions recorded on it (`attributes.answers`)."""
     el = model.elements
     found = [e for e, x in el.items() if is_change_request(x)]
     links = {e: {key: [] for key in CHANGE_REQUEST_FIELDS} for e in found}
@@ -4578,20 +4672,54 @@ def change_requests(model: Model, open_only: bool = False) -> list[dict]:
                 links[e][key] += [str(v) for v in as_list(values.get(f) or []) if str(v).strip()]
         status = next((status_word(values[k]) for k in CHANGE_REQUEST_STATUS_KEYS if values.get(k) not in (None, "")), None)
         kind = values.get("kind")
+        answers = values.get("answers")
         rows.append({"id": e, "name": name(model, e), "ref": change_request_ref(el[e]), "status": status, "kind": str(kind) if kind else None,
-                     **{key: list(dict.fromkeys(v)) for key, v in links[e].items()}, "open": status not in CHANGE_REQUEST_CLOSED})
+                     **{key: list(dict.fromkeys(v)) for key, v in links[e].items()}, "open": status not in CHANGE_REQUEST_CLOSED,
+                     "answers": [a for a in answers if isinstance(a, dict)] if isinstance(answers, list) else []})
     number = lambda c: int(re.sub(r"\D", "", c["ref"])) if c["ref"] else float("inf")
     rows.sort(key=lambda c: (number(c), c["name"].casefold(), c["id"]))
     return [c for c in rows if c["open"]] if open_only else rows
 
 
+def change_request_qa(c: dict, linked: dict[str, list[dict]]) -> list[str]:
+    """A change request's linked open questions (`Open: ...`, with owner) then its recorded answers (`Answered: ... → ...`),
+    as plain text items; `linked` is change_request_questions(model)."""
+    items = [f"Open: {q['question']}" + (f" (owner: {q['owner']})" if q.get("owner") else "") for q in linked.get(c["id"], [])]
+    for a in c.get("answers") or []:
+        question, answer = str(a.get("question") or "").strip(), a.get("answer")
+        items.append(f"Answered: {question}" + (f" \u2192 {attribute_value(answer)}" if answer not in (None, "") else "")
+                     + (f" ({a['closed_on']})" if a.get("closed_on") else ""))
+    return [repair_text(i) for i in items]
+
+
 def change_request_rows(model: Model, crs: list[dict]) -> list[str]:
-    """A Markdown table of change requests, as the guardrails pack prints them."""
+    """A Markdown table of change requests, as the guardrails pack and views/change-requests.md print them, with each
+    one's linked open questions and recorded answers."""
     ref = lambda e: f"{cell_text(name(model, e))} `{e}`" if e in model.elements else f"`{e}`"
-    lines = ["| Ref | Change request | Kind | Status | Driven by | Implemented by | Applies to |", "|---|---|---|---|---|---|---|"]
+    linked = change_request_questions(model)
+    lines = ["| Ref | Change request | Kind | Status | Driven by | Implemented by | Applies to | Open Questions & Answers |", "|---|---|---|---|---|---|---|---|"]
     lines += [f"| {c['ref'] or ''} | {ref(c['id'])} | {c['kind'] or ''} | {c['status'] or 'not stated'} | {', '.join(ref(x) for x in c['drivers'])} | "
-              f"{', '.join(ref(x) for x in c['work_packages'])} | {', '.join(ref(x) for x in c['applies_to'])} |" for c in crs]
+              f"{', '.join(ref(x) for x in c['work_packages'])} | {', '.join(ref(x) for x in c['applies_to'])} | "
+              f"{'; '.join(cell_text(i) for i in change_request_qa(c, linked))} |" for c in crs]
     return lines
+
+
+def render_change_requests(model: Model, pack: RulePack) -> str:
+    """views/change-requests.md: every Phase H change request, open (active) first, then implemented or rejected, each
+    with what drives it, the work packages that implement it, what it applies to, and its open questions and answers."""
+    crs = change_requests(model)
+    active = [c for c in crs if c["open"]]
+    closed = [c for c in crs if not c["open"]]
+    questions = sum(len(v) for v in change_request_questions(model).values())
+    answers = sum(len(c["answers"]) for c in crs)
+    lines = ["# Change requests", "", GENERATED_NOTE.format(command="render"), "",
+             f"{len(crs)} change request{'s' if len(crs) != 1 else ''}: {len(active)} open or active, {len(closed)} implemented or rejected; "
+             f"{questions} linked open question{'s' if questions != 1 else ''}, {answers} recorded answer{'s' if answers != 1 else ''}.", "",
+             "## Open / active", ""]
+    lines += change_request_rows(model, active) if active else ["No change request is open."]
+    if closed:
+        lines += ["", "## Implemented or rejected", ""] + change_request_rows(model, closed)
+    return "\n".join(lines) + "\n"
 
 
 def ordered_by_name(model: Model, ids) -> list[str]:
@@ -4639,6 +4767,49 @@ def guardrails(model: Model, pack: RulePack, today=None) -> dict:
         "principles": ids_of_types(model, ("Principle",)), "constraints": constraints, "dispensations": dispensations,
         "open_questions": model.open_questions, "change_requests": change_requests(model, open_only=True),
     }
+
+
+RETURN_RECEIPT_ORIGIN = {"ba": "po", "pm": "po", "po": "po", "sa": "sa", "arb": "arb"}
+
+
+def return_receipt_template(origin: str, work_package: str | None = None) -> str:
+    """The `ingest-decision` return receipt shape as YAML, for a handoff to show the agent how to report back. Every key
+    is one `plan_decisions` accepts; the values in angle brackets are placeholders to fill from the model's ids."""
+    wp = work_package or "<work-package-id>"
+    return "\n".join([
+        f"from: {origin}                  # sa (Winston) | po (Sofia) | arb (review board)",
+        f"by: {DECISION_ORIGINS.get(origin, '<name>')}",
+        "date: <YYYY-MM-DD>",
+        f"work_package: {wp}         # the default for entries that name none",
+        "decisions:                # Phase G: kind adr (architecture decision) or sbb (building block selection, needs product)",
+        "  - {kind: adr, title: <title>, status: accepted, decision: <what was decided>, rationale: <why>,",
+        "     applies_to: [<element-id>], principles: [<principle-id>]}",
+        "waivers:                  # dispensation requests; status requested, an approved one needs expires",
+        "  - {title: <title>, status: requested, expires: <YYYY-MM-DD>, principles: [<principle-id>],",
+        "     applies_to: [<element-id>], rationale: <why>, conditions: <exit plan>}",
+        "change_requests:          # Phase H: kind incremental | targeted_update | new_cycle; status raised | under_review | approved | rejected | deferred | implemented",
+        "  - {title: <title>, kind: incremental, status: raised, rationale: <why>, driver: <driver-id>,",
+        f"     work_package: {wp}, applies_to: [<element-id>], close_questions: none}}   # none | linked | [{{about, question}}], decided CRs only",
+        "work_packages:            # status planned -> in_progress -> completed, never back",
+        f"  - {{id: {wp}, status: in_progress, note: <note>}}",
+        "questions_closed:         # answers an open question recorded in the model",
+        "  - {about: <element-id>, question: <the open question as recorded>, answer: <the answer>}",
+    ]) + "\n"
+
+
+RETURN_RECEIPT_STEPS = [
+    "Report decisions back as one JSON or YAML receipt in this shape; keep only the sections you need, at least one of `decisions`, "
+    "`waivers`, `change_requests`, `work_packages` or `questions_closed`.",
+    "Validate it first, writing nothing: `aea_model.py ingest-decision --repository <repo> --source <receipt.json> --dry-run`. "
+    "Fix every problem it reports, then rerun without `--dry-run` to apply it.",
+    "A change request that closes questions records each answer under its `attributes.answers`; never edit `model/*.yaml` directly.",
+]
+
+
+def return_receipt_markdown(origin: str, work_package: str | None = None) -> list[str]:
+    """The **Return receipt (`ingest-decision`)** section of a handoff, as Markdown lines."""
+    return (["## Return receipt (`ingest-decision`)", ""] + [f"- {s}" for s in RETURN_RECEIPT_STEPS]
+            + ["", "```yaml", *return_receipt_template(origin, work_package).rstrip("\n").split("\n"), "```"])
 
 
 def guardrails_markdown(model: Model, g: dict, target: str, label: str, initiative: dict | None = None) -> str:
@@ -4701,7 +4872,9 @@ def guardrails_markdown(model: Model, g: dict, target: str, label: str, initiati
               "The capability map, value streams, principles and constraints stay with the enterprise model and Vijay, the Chief Enterprise Architect "
               "(`aea-agent-chief-architect`). Product scope inside them is yours. Anything that adds, splits or drops a capability, changes a value stream, "
               "or cannot meet a principle or constraint goes back to Vijay: as findings for `aea_model.py ingest`, or as a dispensation request for "
-              "`aea_model.py ingest-decision`.", "", "## Guardrail manifest", "", "```yaml", f"target: {target}"]
+              "`aea_model.py ingest-decision`.", ""]
+    lines += return_receipt_markdown(RETURN_RECEIPT_ORIGIN.get(target, "po"))
+    lines += ["", "## Guardrail manifest", "", "```yaml", f"target: {target}"]
     if initiative:
         lines.append(f"initiative: {initiative['id']}")
     manifest = {"drivers": g["drivers"], "outcomes": g["outcomes"], "capabilities": [c["id"] for c in g["capabilities"]], "gaps": g["gaps"],
@@ -4724,7 +4897,7 @@ def guardrails_path(args, model: Model) -> Path:
 def run_guardrails(args) -> int:
     if args.work_package or args.all or args.list:
         raise InputError(f"--target {args.target} writes the enterprise guardrails pack ({GUARDRAILS_FILE}) and takes no --work-package, --all or --list; "
-                         "use --target sa for a work package")
+                         "use --target pm or sa for a work package")
     pack, model, findings = scoped_load(args, require_clean=True)
     errors = [f for f in findings if f["severity"] == "error"]
     if errors:
@@ -4763,7 +4936,7 @@ class IntakeError(InputError):
 INTAKE_TOP_KEYS = {"source", "description", "elements", "relationships", "open_questions"}
 INTAKE_ELEMENT_KEYS = {"id", "type", "name", "description", "source", "gap", "gap_note", "attributes", "initiative", "initiatives", "order"}
 INTAKE_RELATIONSHIP_KEYS = {"source", "from", "type", "relationship", "target", "to", "label", "basis", "access", "attributes", "initiative", "initiatives"}
-INTAKE_QUESTION_KEYS = {"about", "question", "owner", "initiative", "initiatives"}
+INTAKE_QUESTION_KEYS = {"about", "question", "owner", "change_request", "initiative", "initiatives"}
 INTAKE_CSV_COLUMNS = {"record", "id", "type", "name", "description", "source", "gap", "gap_note", "initiative", "order",
                       "from", "relationship", "to", "label", "basis", "access", "about", "question", "owner"}
 INTAKE_RECORDS = ("element", "relationship", "open_question")
@@ -5078,7 +5251,7 @@ def plan_ingest(model: Model, pack: RulePack, data, label: str) -> dict:
             continue
         entry = {k: v for k, v in entry.items() if k != "_row"}
         bad = [f"{at}: key {k!r} is not an open question key; use {', '.join(sorted(INTAKE_QUESTION_KEYS))}" for k in entry if k not in INTAKE_QUESTION_KEYS]
-        bad += [f"{at}: {p}" for p in bad_fields(entry, strings=("about", "question", "owner"), required=("question",)) + initiative_problems(entry)]
+        bad += [f"{at}: {p}" for p in bad_fields(entry, strings=("about", "question", "owner", "change_request"), required=("question",)) + initiative_problems(entry)]
         about = entry.get("about", "model")
         target = "model" if about == "model" else resolve(about)
         if target is None:
@@ -5092,7 +5265,7 @@ def plan_ingest(model: Model, pack: RulePack, data, label: str) -> dict:
             continue
         asked.add(key)
         layer = by_id[target][0] if target != "model" else ("motivation" if "motivation" in files else next(iter(files), "motivation"))
-        question = {"about": target, "question": entry["question"].strip(), **{k: entry[k] for k in ("owner", "initiative", "initiatives") if entry.get(k)}}
+        question = {"about": target, "question": entry["question"].strip(), **{k: entry[k] for k in ("owner", "change_request", "initiative", "initiatives") if entry.get(k)}}
         layer_data(files, layer)["open_questions"].append(question)
         plan["open_questions_added"].append({k: question[k] for k in ("about", "question")} | ({"owner": question["owner"]} if question.get("owner") else {}))
         plan["changed"].add(layer)
@@ -5492,13 +5665,22 @@ DECISION_KEYS = {"kind", "id", "ref", "title", "status", "decision", "rationale"
 WAIVER_KEYS = {"id", "ref", "title", "status", "expires", "principles", "applies_to", "rationale", "conditions", "date"}
 WP_STATUS_KEYS = {"id", "status", "note"}
 QUESTION_CLOSE_KEYS = {"about", "question", "answer"}
-CHANGE_REQUEST_KEYS = {"id", "ref", "title", "kind", "status", "rationale", "driver", "work_package", "applies_to", "date"}
+CHANGE_REQUEST_KEYS = {"id", "ref", "title", "kind", "status", "rationale", "driver", "work_package", "applies_to", "date", "close_questions"}
 # Phase H triage: an incremental change the current architecture absorbs, a targeted update to the phase that owns it, or the
 # trigger for a new ADM cycle. TOGAF's simplification and re-architecting change classes are accepted as their nearest kind.
 CHANGE_REQUEST_KINDS = ("incremental", "targeted_update", "new_cycle")
 CHANGE_REQUEST_KIND_ALIASES = {"simplification": "incremental", "re_architecting": "new_cycle", "rearchitecting": "new_cycle"}
 CHANGE_REQUEST_STATUSES = ("raised", "under_review", "approved", "rejected", "deferred", "implemented")
 CHANGE_REQUEST_UNDECIDED = ("raised", "under_review")
+# Status moves forward only; rejected and implemented are final.
+CHANGE_REQUEST_TRANSITIONS = {
+    "raised": ("raised", "under_review", "approved", "rejected", "deferred"),
+    "under_review": ("under_review", "approved", "rejected", "deferred"),
+    "deferred": ("deferred", "under_review"),
+    "approved": ("approved", "implemented"),
+    "rejected": ("rejected",),
+    "implemented": ("implemented",),
+}
 DECISION_KINDS = {"adr": ("Architecture decisions", "ADR", "con-adr"), "sbb": ("Building block selections", "SBB", "con-sbb")}
 DECISION_STATUSES = ("proposed", "accepted", "rejected", "superseded")
 WAIVER_STATUSES = ("requested", "approved", "rejected", "revoked", "expired", "closed")
@@ -5581,14 +5763,19 @@ def plan_decisions(model: Model, pack: RulePack, data, label: str, today: str) -
                 problems.append(f"{at}: `{key}` names {v!r}, a {kind_of(v)}, not a {kind}")
         return [v for v in values if v in by_id]
 
-    def record(at: str, entry: dict, section: str, prefix: str, id_prefix: str, attrs: dict, links: list[tuple[str, str]], description,
-               type_: str = "Constraint", document: str = "Implementation Governance"):
+    def existing_record(entry: dict, id_prefix: str, type_: str) -> tuple[str, str | None]:
+        """(the id a receipt item writes to, the id of the element already there by that id or by type and title, or None)."""
         title = entry["title"].strip()
         eid = slug(entry["id"]) if entry.get("id") else f"{id_prefix}-{slug(title)}"[:64].rstrip("-")
-        existing = eid if eid in by_id else by_name.get((type_, title.casefold()))
+        return eid, (eid if eid in by_id else by_name.get((type_, title.casefold())))
+
+    def record(at: str, entry: dict, section: str, prefix: str, id_prefix: str, attrs: dict, links: list[tuple[str, str]], description,
+               type_: str = "Constraint", document: str = "Implementation Governance") -> str | None:
+        title = entry["title"].strip()
+        eid, existing = existing_record(entry, id_prefix, type_)
         if existing and (kind_of(existing) != type_ or not governance_section(by_id[existing][1])):
             problems.append(f"{at}: id {existing!r} is already a {kind_of(existing)} in the model that is not a governance record; give it another id")
-            return
+            return None
         attrs = {k: v for k, v in attrs.items() if v not in (None, "", [])}
         if existing:
             layer, item = by_id[existing]
@@ -5617,6 +5804,66 @@ def plan_decisions(model: Model, pack: RulePack, data, label: str, today: str) -
                 added_links = True
         if existing and not added_links and not any(u["id"] == eid for u in plan["records_updated"]):
             plan["unchanged"].append(eid)
+        return eid
+
+    def open_in_files():
+        for layer, layer_file_data in files.items():
+            for q in (layer_file_data.get("open_questions") or []) if isinstance(layer_file_data, dict) else []:
+                if isinstance(q, dict):
+                    yield layer, q
+
+    def find_question(at: str, about, question):
+        """The one open question (layer, question) `about` and `question` name; `about` alone names the one open about it."""
+        if not isinstance(about, str) or not about.strip() or (question is not None and not isinstance(question, str)):
+            problems.append(f"{at}: `about` is required, and `question` (text) as the open question is written in the model, unless it is the only one open about it")
+            return None
+        if isinstance(question, str) and question.strip():
+            found = next(((layer, q) for layer, q in open_in_files()
+                          if q.get("about", "model") == about and str(q.get("question", "")).strip().casefold() == question.strip().casefold()), None)
+            if not found:
+                open_here = [q["question"] for q in model.open_questions if q["about"] == about]
+                problems.append(f"{at}: no open question about {about!r} reads {question!r}" + (f"; open about it: {'; '.join(open_here)}" if open_here else ""))
+            return found
+        candidates = [(layer, q) for layer, q in open_in_files() if q.get("about", "model") == about]
+        if not candidates:
+            problems.append(f"{at}: no open question about {about!r} is open in the model")
+            return None
+        if len(candidates) > 1:
+            problems.append(f"{at}: {len(candidates)} open questions are about {about!r}, so `about` alone is ambiguous; give `question`, one of: "
+                            + "; ".join(str(q.get("question", "")) for _, q in candidates))
+            return None
+        return candidates[0]
+
+    def record_answer(cr: str, question: str, answer, on: str):
+        """Keeps a closed question's answer on its change request, `attributes.answers` (one entry per question, latest wins)."""
+        layer, item = by_id[cr]
+        if not isinstance(item.get("attributes"), dict):
+            item["attributes"] = {}
+        attrs = item["attributes"]
+        before = copy.deepcopy(attrs.get("answers"))
+        kept = [a for a in (attrs.get("answers") if isinstance(attrs.get("answers"), list) else [])
+                if not (isinstance(a, dict) and str(a.get("question", "")).strip().casefold() == question.strip().casefold())]
+        attrs["answers"] = kept + [{"question": question, "answer": answer, "closed_on": on, "closed_by": by}]
+        plan["changed"].add(layer)
+        update = next((u for u in plan["records_updated"] if u["id"] == cr), None)
+        if update is None:
+            update = {"id": cr, "section": "Change requests", "changes": {}}
+            plan["records_updated"].append(update)
+        update["changes"].setdefault("attributes.answers", {"from": before})["to"] = copy.deepcopy(attrs["answers"])
+        if cr in plan["unchanged"]:
+            plan["unchanged"].remove(cr)
+
+    def close_question(layer: str, q: dict, answer, cr: str | None, on: str):
+        files[layer]["open_questions"].remove(q)
+        about, text = q.get("about", "model"), str(q.get("question", ""))
+        plan["questions_closed"].append({"about": about, "question": q.get("question"), "answer": answer, "file": f"model/{layer}.yaml",
+                                         **({"change_request": cr} if cr else {})})
+        plan["changed"].add(layer)
+        if cr:
+            record_answer(cr, text, answer, on)
+
+    def cr_index() -> dict[str, str]:
+        return change_request_index((e, item) for e, (_, item) in by_id.items())
 
     def common(at: str, entry: dict, keys: set) -> bool:
         before = len(problems)
@@ -5703,12 +5950,43 @@ def plan_decisions(model: Model, pack: RulePack, data, label: str, today: str) -
         applies = refs(at, entry, "applies_to")
         if len(problems) > n:
             continue
+        closing = entry.get("close_questions", "none")
+        closing = status_word(closing) if isinstance(closing, str) else closing
+        if isinstance(closing, list):
+            if not closing or not all(isinstance(c, dict) and set(c) <= QUESTION_CLOSE_KEYS and "about" in c for c in closing):
+                problems.append(f"{at}: `close_questions` as a list names open questions to close, each a mapping with `about` and `question`")
+                continue
+        elif closing not in ("none", "linked"):
+            problems.append(f"{at}: `close_questions` is {entry.get('close_questions')!r}; use none, linked, or a list of {{about, question}}")
+            continue
+        if closing != "none" and status not in CHANGE_REQUEST_DECIDED:
+            problems.append(f"{at}: `close_questions` needs a decided change request (approved, rejected or implemented), not one that is {status}")
+            continue
+        _, existing = existing_record(entry, "req-cr", "Requirement")
+        current = change_request_status(by_id[existing][1]) if existing and kind_of(existing) == "Requirement" else None
+        if current in CHANGE_REQUEST_TRANSITIONS and status not in CHANGE_REQUEST_TRANSITIONS[current]:
+            allowed = [s for s in CHANGE_REQUEST_TRANSITIONS[current] if s != current]
+            problems.append(f"{at}: {existing} is {current}; a change request cannot move from {current} to {status}"
+                            + (f" (from {current} it can move to {', '.join(allowed)})" if allowed else f" ({current} is final)"))
+            continue
         undecided = status in CHANGE_REQUEST_UNDECIDED
         on = iso_date(entry["date"]) if entry.get("date") else date
         attrs = {"kind": kind, "status": status, "rationale": entry.get("rationale"),
                  "raised_by" if undecided else "decided_by": by, "raised_on" if undecided else "decided_on": on}
         links = [(d, "driven by") for d in drivers] + [(w, "implemented by") for w in packages] + [(a, "applies to") for a in applies]
-        record(at, entry, "Change requests", "CR", "req-cr", attrs, links, entry.get("rationale"), type_="Requirement", document="Change Management")
+        eid = record(at, entry, "Change requests", "CR", "req-cr", attrs, links, entry.get("rationale"), type_="Requirement", document="Change Management")
+        if eid is None or closing == "none":
+            continue
+        settled = entry.get("rationale") or f"Settled by change request {change_request_ref(by_id[eid][1]) or eid} ({status})."
+        if closing == "linked":
+            index = cr_index()
+            for layer, q in [(layer, q) for layer, q in open_in_files() if question_change_request(q, index) == eid]:
+                close_question(layer, q, settled, eid, on)
+            continue
+        for j, item in enumerate(closing):
+            found = find_question(f"{at}.close_questions[{j}]", item.get("about"), item.get("question"))
+            if found:
+                close_question(found[0], found[1], item.get("answer") or settled, eid, on)
     rank = {s: n for n, s in enumerate(WORK_PACKAGE_STATUSES)}
     for i, entry in enumerate(sections["work_packages"]):
         at = f"work_packages[{i}]"
@@ -5736,25 +6014,10 @@ def plan_decisions(model: Model, pack: RulePack, data, label: str, today: str) -
         at = f"questions_closed[{i}]"
         if not common(at, entry, QUESTION_CLOSE_KEYS):
             continue
-        about, question = entry.get("about"), entry.get("question")
-        if not isinstance(about, str) or not isinstance(question, str) or not question.strip():
-            problems.append(f"{at}: `about` and `question` are required, as the open question is written in the model")
-            continue
-        found = None
-        for layer, layer_file_data in files.items():
-            for q in (layer_file_data.get("open_questions") or []) if isinstance(layer_file_data, dict) else []:
-                if isinstance(q, dict) and q.get("about", "model") == about and str(q.get("question", "")).strip().casefold() == question.strip().casefold():
-                    found = (layer, q)
-                    break
-            if found:
-                break
+        found = find_question(at, entry.get("about"), entry.get("question"))
         if not found:
-            open_here = [q["question"] for q in model.open_questions if q["about"] == about]
-            problems.append(f"{at}: no open question about {about!r} reads {question!r}" + (f"; open about it: {'; '.join(open_here)}" if open_here else ""))
             continue
-        files[found[0]]["open_questions"].remove(found[1])
-        plan["questions_closed"].append({"about": about, "question": found[1].get("question"), "answer": entry.get("answer"), "file": f"model/{found[0]}.yaml"})
-        plan["changed"].add(found[0])
+        close_question(found[0], found[1], entry.get("answer"), question_change_request(found[1], cr_index()), date)
     if problems:
         raise IntakeError(label, problems)
     plan["origin"] = {"from": origin, "by": by, "date": date}
@@ -5903,14 +6166,15 @@ def main(argv=None) -> int:
                               "brief (Executive-Decision-Brief.docx, a two-to-three page leadership brief with no model ids), or all of them (default all)")
     handoff = sub.add_parser("handoff", parents=[output_options], help="write a scoped context package for one Work Package (Markdown, Word, PDF)")
     which = handoff.add_mutually_exclusive_group()
-    which.add_argument("--work-package", help="the Work Package id")
+    which.add_argument("--work-package", help="the Work Package id (--out may then name the .md file)")
     which.add_argument("--all", action="store_true", help="every Work Package, in roadmap order")
     which.add_argument("--list", action="store_true", help="list the Work Packages and the Plateau each completes towards; write nothing")
     handoff.add_argument("--markdown-only", action="store_true", help="write Handoff-<id>.md only, no Word or PDF")
     handoff.add_argument("--target", choices=list(HANDOFF_TARGETS),
-                         help="who the package is for: ba (Mary) or pm (John) write the EA Guardrails & Capability Context Pack, ea-guardrails.md, with no "
-                              "work package (--out may name the .md file, such as _bmad-output/planning-artifacts/ea-guardrails.md); sa (Winston) adds the "
-                              "Phase G must-pass conformance checklist to the work package handoff. Default: the work package handoff as before")
+                         help="who the package is for: ba (Mary), or pm (John) with no work package, write the EA Guardrails & Capability Context Pack, "
+                              "ea-guardrails.md (--out may name the .md file, such as _bmad-output/planning-artifacts/ea-guardrails.md); pm with --work-package, "
+                              "--all or --list adds a PM/PO planning focus to the work package handoff; sa (Winston) adds the Phase G must-pass conformance "
+                              "checklist to it. Default: the work package handoff as before")
     ingest = sub.add_parser("ingest", help="import discovery findings (product briefs, PRDs, brownfield inventories) from JSON or CSV into model/*.yaml, checked against the rule pack")
     ingest.add_argument("--repository", required=True)
     ingest.add_argument("--rule-pack")

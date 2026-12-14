@@ -58,6 +58,26 @@ open_questions:
   - about: cap-customer-onboarding   # element id, or "model"; an unowned capability needs one about it
     question: Does Retail Banking or Group Operations own onboarding for SME customers?
     owner: Chief Executive   # optional; the role that should decide it
+    # change_request: CR2    # optional: the Phase H change request that settles it, by element id or `CR<n>` ref (case
+                             # ignored). A question is linked to a change request, first match wins, by this field, else by
+                             # an `about` naming the change request's id or ref, else by a `CR<n>` or `(CRn)` cited in the
+                             # question text. Its `applies_to` elements and description never link it.
+
+# --- change requests and their answers (Phase H, written by `ingest-decision`) ------------------
+# A change request is a Requirement cited `Change Management, Change requests, CR<n>`; its attributes carry kind, status
+# (raised | under_review | approved | rejected | deferred | implemented), rationale and who raised or decided it. Status
+# moves forward only: raised -> under_review | approved | rejected | deferred; under_review -> approved | rejected | deferred;
+# deferred -> under_review; approved -> implemented; rejected and implemented are final.
+#
+#   attributes:
+#     answers:               # written when a linked open question is closed, one entry per question (latest wins)
+#       - {question: "Is sanctions screening in scope?", answer: "Yes.", closed_on: 2027-01-05, closed_by: Architecture Review Board}
+#
+# In a decision receipt, each `change_requests` item may carry `close_questions` (default `none`): `none` closes
+# nothing; `linked` closes every open question linked to that change request; or a list of {about, question} names the
+# questions to close. Anything but `none` needs the item's status to be approved, rejected or implemented. In
+# `questions_closed`, `about` alone (no `question`) closes the one open question about it, and is refused when none or
+# several are open about it.
 
 # --- implementation.yaml (Phases E and F) -------------------------------------------------
 # Same shape; the elements plan the change Phases B-D assessed with `gap`. Prefixes: wp- Work

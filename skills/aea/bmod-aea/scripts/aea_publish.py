@@ -19,7 +19,10 @@
                                 requirements, constraints, principles, open questions, dispensations and
                                 diagrams tied to one Work Package, for the product owner, the solution
                                 architect and the developer who take it on; with --target sa, a Phase G
-                                must-pass conformance checklist for the solution architect as well
+                                must-pass conformance checklist for the solution architect as well; with
+                                --target pm, a PM/PO planning focus (scope boundaries, dependencies and
+                                plateau, open questions, tied change requests with their questions and answers).
+                                An `out` ending in .md names the Markdown file of a single work package
 
 Every document is built once as a list of blocks (`Doc`) and written as Markdown, Word or both, so the two never
 disagree. Diagrams come from aea_diagrams.py, scoped to the slice for a handoff, and are embedded in Word as PNG
@@ -155,8 +158,20 @@ class Doc:
         return "\n".join(p for p in parts if p)
 
 
+# UTF-8 arrows read back as cp1252 or Latin-1 text, as aea_model.MOJIBAKE (this module never imports aea_model).
+MOJIBAKE = {"\u00e2\u2020\u2019": "\u2192", "\u00e2\u0086\u0092": "\u2192"}
+
+
+def repair_text(text) -> str:
+    text = str(text)
+    if "\u00e2" in text:
+        for bad, good in MOJIBAKE.items():
+            text = text.replace(bad, good)
+    return text
+
+
 def md_cell(text: str) -> str:
-    return str(text).replace("|", "\\|").replace("\n", " ")
+    return repair_text(text).replace("|", "\\|").replace("\n", " ")
 
 
 def to_markdown(doc: Doc, pictures: dict[str, str] | None = None, note: str = "") -> str:
@@ -189,7 +204,7 @@ def to_markdown(doc: Doc, pictures: dict[str, str] | None = None, note: str = ""
             lines += ["```mermaid", d.mermaid, "```", ""]
         elif b.kind == "code":
             lines += [f"```{b.lang}", b.text.rstrip("\n"), "```", ""]
-    return "\n".join(lines).rstrip("\n") + "\n"
+    return repair_text("\n".join(lines).rstrip("\n") + "\n")
 
 
 # ---------------------------------------------------------------- Word
@@ -208,7 +223,7 @@ INLINE = re.compile(r"(\*\*[^*]+\*\*|`[^`]+`)")
 
 def add_runs(paragraph, text: str, size=None, color=None, bold=False, italic=False):
     from docx.shared import Pt, RGBColor
-    for part in INLINE.split(str(text)):
+    for part in INLINE.split(repair_text(text)):
         if not part:
             continue
         code = part.startswith("`") and part.endswith("`") and len(part) > 1
@@ -1555,7 +1570,8 @@ def nfr_rows(r: Reader, scope: Scope) -> list[list[str]]:
 def conformance_checklist(r: Reader, scope: Scope) -> list[dict]:
     """The Phase G must-pass conformance checklist for one Work Package, for the solution architect (`handoff --target sa`):
     every applicable principle (tied to the scope, then enterprise-wide), every constraint in scope, every trust-zone boundary a scoped element crosses
-    (from `trust_zone_crossings`), every non-functional or compliance attribute in scope (as `nfr_rows`), and every
+    (from `trust_zone_crossings`; only crossings with an end in its direct scope, the work package, its deliverables and what
+    they realize, never ones between neighbouring context elements alone), every non-functional or compliance attribute in scope (as `nfr_rows`), and every
     dispensation in scope with its expiry. Each item is {id, area, check, on, detail}; ids run PG-01, PG-02... in that order."""
     items = []
 
@@ -1569,10 +1585,10 @@ def conformance_checklist(r: Reader, scope: Scope) -> list[dict]:
         if r.kind(c) == "Constraint":
             add("Constraint", f"The design meets the constraint {r.ref(c)}", r.refs(e for e in r.linked(c) if e in scope.ids and e not in scope.motivation) or "this scope",
                 r.el[c].get("description") or "")
-    ids = set(scope.ids)
+    direct = {scope.wp} | set(scope.deliverables) | set(scope.realized)
     zones = r.core.trust_zone_crossings(r.model, r.pack)
     for c in zones["crossings"]:
-        if c["source"] not in ids and c["target"] not in ids:
+        if c["source"] not in direct and c["target"] not in direct:
             continue
         what = f"{r.ref(c['source'])} ({c['source_zone']}) {c['type']} {r.ref(c['target'])} ({c['target_zone']})"
         rule = "encrypted in transit and security reviewed before go-live"
@@ -1604,7 +1620,54 @@ def conformance_section(doc: Doc, items: list[dict]):
               "Nothing in the model binds this scope at Phase G yet: no principle, trust-zone crossing, non-functional attribute or dispensation applies.")
 
 
-def handoff_doc(r: Reader, scope: Scope, by_slug: dict, meta: list[tuple[str, str]], conformance: list[dict] | None = None) -> Doc:
+def change_request_qa(r: Reader, c: dict) -> str:
+    """A change request's linked open questions and recorded answers, as aea_model.change_request_qa reads them."""
+    if not hasattr(r.core, "change_request_qa"):
+        return ""
+    return "; ".join(r.core.change_request_qa(c, r.core.change_request_questions(r.model)))
+
+
+def pm_focus_section(doc: Doc, r: Reader, scope: Scope):
+    """The PM/PO planning focus of a `--target pm` work-package handoff: what is in and out of scope, what it depends on
+    and lands on, the open questions to settle, and the change requests tied to it with their questions and answers."""
+    doc.h(1, "PM/PO planning focus")
+    doc.p("For John, the Product Manager (`bmad-agent-pm`), and Sofia, the Product Owner (`bmad-agent-po`): slice this work package into epics "
+          "and stories inside these boundaries. Scope, order and dependencies stay with the enterprise model; raise changes to them as change requests.")
+    doc.h(2, "Scope boundaries")
+    doc.table(["Boundary", "Elements"], [[k, v] for k, v in (
+        ("In scope: delivers or changes", r.refs(scope.deliverables + scope.realized)),
+        ("Gaps it closes", r.refs(scope.gaps)),
+        ("Out of scope: fits with, does not change", r.refs(scope.context)),
+    ) if v], "The work package realizes nothing yet, so its scope boundary is not set.")
+    doc.h(2, "Dependencies and plateau")
+    doc.table(["Dependency", "Detail"], [[k, v] for k, v in (
+        ("Towards plateau", r.ref(scope.plateau) if scope.plateau else "not placed on a plateau"),
+        ("Starts after", r.refs(scope.predecessors) or "nothing: no work package triggers it"),
+        ("Must finish before", r.refs(scope.successors) or "nothing: it triggers no work package"),
+        ("Milestones", r.refs(scope.events)), ("Carried out by", r.refs(scope.carried_by)),
+    ) if v])
+    doc.h(2, "Open questions to settle")
+    doc.table(["About", "Question", "Owner"], [[r.ref(q["about"]) if q["about"] in r.el else f"`{q['about']}`", q["question"], q.get("owner") or "no owner yet"]
+                                              for q in scope.questions], "No open question is recorded on this scope.")
+    doc.h(2, "Tied change requests")
+    doc.table(["Ref", "Change request", "Status", "Tied by", "Open questions & answers"],
+              [[c["ref"] or "", r.ref(c["id"]), c["status"] or "not stated",
+                "implemented by this work package" if c["direct"] else "applies to " + r.refs(c["via"]), change_request_qa(r, c) or "none"]
+               for c in scope.change_requests], "No open or active change request is tied to this work package.")
+
+
+def return_receipt_section(doc: Doc, r: Reader, wp: str, origin: str):
+    """How the agent reports back: the `ingest-decision` receipt shape, prefilled with this work package, and the
+    dry-run validation step, as aea_model.return_receipt_template and RETURN_RECEIPT_STEPS give them."""
+    if not hasattr(r.core, "return_receipt_template"):
+        return
+    doc.h(1, "Return receipt (`ingest-decision`)")
+    doc.bullets(list(r.core.RETURN_RECEIPT_STEPS))
+    doc.code("yaml", r.core.return_receipt_template(origin, wp))
+
+
+def handoff_doc(r: Reader, scope: Scope, by_slug: dict, meta: list[tuple[str, str]], conformance: list[dict] | None = None,
+                target: str | None = None) -> Doc:
     el, wp = r.el, scope.wp
     doc = Doc(f"Handoff: {r.name(wp)}", f"Scoped context package for work package `{wp}`", meta, f"Handoff-{wp}")
     doc.p("This package holds only the parts of the enterprise architecture model tied to this work package. Element ids in `code` trace every "
@@ -1626,6 +1689,8 @@ def handoff_doc(r: Reader, scope: Scope, by_slug: dict, meta: list[tuple[str, st
         ("Carried out by", r.refs(scope.carried_by)), ("Deliverables", r.refs(scope.deliverables)), ("After", r.refs(scope.predecessors)),
         ("Before", r.refs(scope.successors)), ("Milestones", r.refs(scope.events)), ("Attributes", r.attr_text(el[wp])),
     ) if v])
+    if target == "pm":
+        pm_focus_section(doc, r, scope)
     doc.h(1, "Gaps it closes")
     doc.table(["Gap", "Description", "Concerns"], [[r.ref(g), el[g].get("description") or "", r.refs(e for e in r.linked(g) if e in scope.realized)] for g in scope.gaps],
               "No Gap in the model is associated with this work package or what it realizes.")
@@ -1676,6 +1741,7 @@ def handoff_doc(r: Reader, scope: Scope, by_slug: dict, meta: list[tuple[str, st
     doc.p("Winston owns the design inside this scope; the scope, the target state and the principles stay with the enterprise model. A design decision "
           "that contradicts the model, adds an application, data entity or technology service, or changes this work package's scope or order goes back "
           "to the chief enterprise architect as a Phase G build-time change request, never straight into the model.")
+    return_receipt_section(doc, r, wp, "po" if target == "pm" else "sa")
     doc.h(1, "Scope manifest")
     doc.code("yaml", scope_manifest(r, scope))
     return doc
@@ -1773,8 +1839,13 @@ def publish(model, pack, core, diagrams, out: Path, packs: tuple, check: dict, d
 
 def handoff(model, pack, core, diagrams, out: Path, wp_ids: list[str], model_name: str, rasterizer: str = "auto", pdf: str = "auto",
             docx: bool = True, today: dt.date | None = None, initiative: dict | None = None, target: str | None = None) -> dict:
-    """Writes Handoff-<id>.md (always), .docx and .pdf for each work package to out/<id>/; `initiative` as for `publish`.
-    `target` "sa" adds the Phase G must-pass conformance checklist for the solution architect."""
+    """Writes Handoff-<id>.md (always), .docx and .pdf for each work package to out/<id>/; or, when `out` ends in .md and
+    one work package is asked for, the Markdown to `out` itself with the .docx, .pdf and diagrams beside it. `initiative`
+    as for `publish`. `target` "sa" adds the Phase G must-pass conformance checklist for the solution architect; "pm"
+    adds the PM/PO planning focus."""
+    as_file = out.suffix.lower() == ".md"
+    if as_file and len(wp_ids) != 1:
+        raise PublishError(f"{out} names one Markdown file; give a folder to hand off {len(wp_ids)} work packages")
     r = Reader(model, pack, core, diagrams, today)
     r.initiative = initiative
     notices = []
@@ -1788,23 +1859,23 @@ def handoff(model, pack, core, diagrams, out: Path, wp_ids: list[str], model_nam
         scope = work_package_scope(r, wp)
         sliced = scoped_model(model, scope)
         built = [d for d in diagrams.build_diagrams(sliced, pack, core) if d.slug != "governance-and-drift" or scope.governance]
-        folder = out / wp
+        folder = out.parent if as_file else out / wp
         folder.mkdir(parents=True, exist_ok=True)
         meta = cover_meta(model_name, model.repository, r.today, [("Work package", f"{r.name(wp)} (`{wp}`)")], r)
         checklist = conformance_checklist(r, scope) if target == "sa" else None
-        doc = handoff_doc(r, scope, {d.slug: d for d in built}, meta, checklist)
+        doc = handoff_doc(r, scope, {d.slug: d for d in built}, meta, checklist, target)
         pngs, svgs = write_pictures(built, folder / "diagrams", raster) if built else ({}, {})
-        md = folder / f"Handoff-{wp}.md"
+        md = out if as_file else folder / f"Handoff-{wp}.md"
         md.write_text(to_markdown(doc, {d.slug: f"diagrams/{d.slug}.svg" for d in built},
                                   "_Generated by `aea_model.py handoff` from `model/*.yaml`. Edit the YAML, not this file._"), encoding="utf-8", newline="\n")
         written = [str(md)]
         if docx:
-            path = folder / f"Handoff-{wp}.docx"
+            path = md.with_suffix(".docx")
             write_docx(doc, path, pngs, svgs)
             docs.append(path)
             written.append(str(path))
         result["written"] += written
-        result["handoffs"][wp] = {"folder": str(folder), "elements": len(scope.ids), "relationships": len(scope.relationships),
+        result["handoffs"][wp] = {"folder": str(folder), **({"file": str(md)} if as_file else {}), "elements": len(scope.ids), "relationships": len(scope.relationships),
                                   "open_questions": len(scope.questions), "governance": scope.governance, "diagrams": [d.slug for d in built],
                                   "change_requests": [c["id"] for c in scope.change_requests]}
         if checklist is not None:
