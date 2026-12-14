@@ -179,6 +179,14 @@ motivation or strategy empty free of findings about them. An optional `s2e_state
 layer file passes the early phases and gates, and warns from Phases E and F on (`s2e-draft`, `s2e-confirmed`). Without
 either, every command behaves as in v1.9.
 
+v2.0 poly-repo: an optional `includes:` list in manifest.yaml ({path, alias?, readonly?: true}; a bare string is a path)
+reads other architecture repositories, such as a shared enterprise baseline, as upstream context: their elements and
+relationships join the model, so local relationships may reference them by id, but a local element may not redefine one
+and nothing is ever written into them. Their own includes are followed; cycles are skipped (`include-cycle`) and a
+missing one is an error (`include-missing`). With readonly (the default), warnings on upstream files are reported apart
+as `upstream_findings` and never fail this repository. An optional `schema_version` ("2.0"; "1.0" when absent, as for
+every v1.x repository) is printed by check and gate-check when stated, with the resolved `includes`.
+
 A --rule-pack named togaf-archimate-rules.yaml (the pack's name before v0.2) that is missing or no longer loads
 never fails the load: aea-rules.yaml beside it is used when it loads, else the bundled aea-rules.yaml beside this
 script, with a `notice` and a structured warning ({code: legacy-rule-pack, severity, requested, used, bundled,
@@ -290,6 +298,13 @@ DATA_DOMAIN_TYPES = {"Data Object"}  # ArchiMate® types of the data domain; the
 S2E_STATES = ("draft", "confirmed")
 S2E_KEYS = ("s2e_state", "readiness_state")
 S2E_LATE_PHASES = ("ef", "g", "h")  # phases whose checks warn on elements still in draft
+# v2.0 manifest schema version and poly-repo includes. A manifest stating no `schema_version` is read as 1.0 (every v1.x
+# repository), with no change in behaviour; `includes:` lists other architecture repositories read as upstream context.
+SCHEMA_VERSION = "2.0"  # the newest manifest schema this aea reads
+LEGACY_SCHEMA_VERSION = "1.0"  # assumed when manifest.yaml states none
+SCHEMA_VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)$")
+INCLUDE_KEYS = ("path", "alias", "readonly")
+INCLUDE_SEPARATOR = ":"  # an included file is labelled `<alias>:model/<layer>.yaml` in findings and views
 
 
 class InputError(Exception):
@@ -617,6 +632,8 @@ class Model:
         self.initiative: dict | None = None  # set on a copy scoped by `scope_to_initiative`
         self.full: "Model | None" = None  # the whole model a scoped copy was cut from
         self.tailoring: dict = default_tailoring()  # manifest.yaml `tailoring:`, resolved; the standard scope when absent
+        self.schema_version: dict = {"value": LEGACY_SCHEMA_VERSION, "declared": False}  # manifest.yaml `schema_version`
+        self.includes: list[dict] = []  # manifest.yaml `includes:`, resolved: upstream repositories read as context
         if not model_dir.is_dir():
             if not allow_missing:
                 raise InputError(f"no model folder at {model_dir}")
@@ -633,6 +650,18 @@ class Model:
         if not isinstance(self.manifest, dict):
             findings.append(finding("error", "schema", f"{MANIFEST_FILE} is not a mapping", file=MANIFEST_FILE))
             return
+        if self.manifest.get("schema_version") is not None:
+            self.schema_version, problems, notes = resolve_schema_version(self.manifest["schema_version"])
+            for problem in problems:
+                findings.append(finding("error", "schema", f"schema_version: {problem}", file=MANIFEST_FILE))
+            for note in notes:
+                findings.append(finding("warning", "schema-version", note, file=MANIFEST_FILE))
+        if self.manifest.get("includes") is not None:
+            if self.schema_version["declared"] and schema_major(self.schema_version["value"]) < 2:
+                findings.append(finding("error", "schema", f"`includes` needs schema_version {SCHEMA_VERSION} or later; this manifest states "
+                                        f"{self.schema_version['value']}", file=MANIFEST_FILE))
+            else:
+                self.includes = resolve_includes(self.repository, self.manifest["includes"], findings)
         if self.manifest.get("tailoring") is not None:
             self.tailoring, problems = resolve_tailoring(self.manifest["tailoring"])
             if problems:
@@ -664,29 +693,43 @@ class Model:
             self.initiatives[iid] = {"id": iid, **{k: entry[k] for k in ("name", "status", "owner") if entry.get(k) is not None}}
 
     def index(self, findings: list, pack: RulePack):
+        self.schema_version = {"value": LEGACY_SCHEMA_VERSION, "declared": False}
+        self.includes = []
         self.index_manifest(findings)
+        # Upstream includes first, so a local element redefining an upstream id is the one reported.
+        for include in self.includes:
+            for layer, data in include["files"].items():
+                self._index_file(layer, data, f"{include['alias']}{INCLUDE_SEPARATOR}model/{layer}.yaml", findings, pack, include)
         for layer, data in self.files.items():
-            file = f"model/{layer}.yaml"
-            if not isinstance(data, dict):
-                findings.append(finding("error", "schema", f"{file} is not a mapping", file=file))
+            self._index_file(layer, data, f"model/{layer}.yaml", findings, pack, None)
+
+    def _index_file(self, layer: str, data, file: str, findings: list, pack: RulePack, include: dict | None):
+        """Index one layer file: the repository's own, or an included repository's (its items tagged `_included`)."""
+        if not isinstance(data, dict):
+            findings.append(finding("error", "schema", f"{file} is not a mapping", file=file))
+            return
+        if data.get("layer") != layer:
+            findings.append(finding("error", "schema", f"`layer` is {data.get('layer')!r}, expected {layer!r} to match the file name", file=file))
+        if layer not in pack.layers:
+            findings.append(finding("error", "schema", f"{layer!r} is not a layer in the rule pack", file=file))
+        problems = s2e_problems(data)
+        if problems:
+            findings.append(finding("error", "schema", "; ".join(problems), file=file))
+        for section in ("elements", "relationships", "open_questions"):
+            items = data.get(section) or []
+            if not isinstance(items, list):
+                findings.append(finding("error", "schema", f"`{section}` must be a list", file=file))
                 continue
-            if data.get("layer") != layer:
-                findings.append(finding("error", "schema", f"`layer` is {data.get('layer')!r}, expected {layer!r} to match the file name", file=file))
-            if layer not in pack.layers:
-                findings.append(finding("error", "schema", f"{layer!r} is not a layer in the rule pack", file=file))
-            problems = s2e_problems(data)
-            if problems:
-                findings.append(finding("error", "schema", "; ".join(problems), file=file))
-            for section in ("elements", "relationships", "open_questions"):
-                items = data.get(section) or []
-                if not isinstance(items, list):
-                    findings.append(finding("error", "schema", f"`{section}` must be a list", file=file))
+            if include and include["readonly"] and section == "open_questions":
+                continue  # a read-only upstream's open questions are its own to answer
+            for i, item in enumerate(items):
+                if not isinstance(item, dict):
+                    findings.append(finding("error", "schema", f"{section}[{i}] must be a mapping", file=file))
                     continue
-                for i, item in enumerate(items):
-                    if not isinstance(item, dict):
-                        findings.append(finding("error", "schema", f"{section}[{i}] must be a mapping", file=file))
-                        continue
-                    getattr(self, f"_add_{section}")(dict(item), file, layer, findings)
+                item = dict(item)
+                if include and section != "open_questions":
+                    item["_included"] = include["alias"]
+                getattr(self, f"_add_{section}")(item, file, layer, findings)
 
     def _add_elements(self, element: dict, file: str, layer: str, findings: list):
         element["_file"], element["_layer"] = file, layer
@@ -702,7 +745,12 @@ class Model:
             findings.append(finding("error", "schema", "; ".join(problems), file=file, element=eid))
             return
         if eid in self.elements:
-            findings.append(finding("error", "schema", f"duplicate element id {eid!r} (also in {self.elements[eid]['_file']})", file=file, element=eid))
+            other = self.elements[eid]
+            if other.get("_included") and not element.get("_included"):
+                findings.append(finding("error", "schema", f"element id {eid!r} is already defined upstream in {other['_file']} (include "
+                                        f"`{other['_included']}`); reference it by id instead of redefining it here", file=file, element=eid))
+                return
+            findings.append(finding("error", "schema", f"duplicate element id {eid!r} (also in {other['_file']})", file=file, element=eid))
             return
         self.elements[eid] = element
 
@@ -798,11 +846,155 @@ def scope_to_initiative(model: "Model", initiative: str) -> "Model":
     scoped.repository, scoped.files, scoped.manifest, scoped.initiatives = model.repository, model.files, model.manifest, model.initiatives
     scoped.initiative, scoped.full = entry, model
     scoped.tailoring = model.tailoring
+    scoped.schema_version, scoped.includes = model.schema_version, model.includes
     scoped.elements = {e: el for e, el in model.elements.items() if in_initiative(el, initiative)}
     kept = lambda eid: eid in scoped.elements or eid not in model.elements
     scoped.relationships = [r for r in model.relationships if in_initiative(r, initiative) and kept(r.get("source")) and kept(r.get("target"))]
     scoped.open_questions = [q for q in model.open_questions if in_initiative(q, initiative) and kept(q.get("about"))]
     return scoped
+
+
+# ---------------------------------------------------------------- schema version and poly-repo includes (v2.0)
+
+
+def schema_major(value: str) -> int:
+    match = SCHEMA_VERSION_PATTERN.match(value or "")
+    return int(match.group(1)) if match else 0
+
+
+def resolve_schema_version(raw) -> tuple[dict, list[str], list[str]]:
+    """manifest.yaml `schema_version` as `MAJOR.MINOR` text, the problems (errors) and notes (warnings) found. A bare
+    number is read as text (`2` and `2.0` are both 2.0). A newer major version than this aea reads is refused; a newer
+    minor version of a known major is read, with a warning."""
+    if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
+        return {"value": LEGACY_SCHEMA_VERSION, "declared": False}, [f"must be a version such as \"{SCHEMA_VERSION}\", not {raw!r}"], []
+    text = f"{raw}.0" if isinstance(raw, int) else str(raw).strip()
+    match = SCHEMA_VERSION_PATTERN.match(text)
+    if not match:
+        return {"value": LEGACY_SCHEMA_VERSION, "declared": False}, [f"{raw!r} is not a MAJOR.MINOR version such as \"{SCHEMA_VERSION}\""], []
+    major, minor = int(match.group(1)), int(match.group(2))
+    text = f"{major}.{minor}"
+    newest_major, newest_minor = (int(p) for p in SCHEMA_VERSION.split("."))
+    version = {"value": text, "declared": True}
+    if major < 1:
+        return version, [f"{text} is not a schema version; the first is {LEGACY_SCHEMA_VERSION}"], []
+    if major > newest_major:
+        return version, [f"{text} is newer than this aea reads ({SCHEMA_VERSION}); upgrade aea to read this repository"], []
+    if major == newest_major and minor > newest_minor:
+        return version, [], [f"schema_version {text} is newer than {SCHEMA_VERSION}; keys this aea does not know are ignored"]
+    return version, [], []
+
+
+def include_alias(raw_path: str) -> str:
+    """The default alias of an include: its folder's name, or the parent's when the folder is called `architecture`."""
+    path = Path(raw_path)
+    stem = path.name if path.name.lower() not in ("architecture", "") else path.parent.name
+    return re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-") or "upstream"
+
+
+def resolve_includes(repository: Path, raw, findings: list, chain: tuple = (), seen: dict | None = None, via: str | None = None) -> list[dict]:
+    """manifest.yaml `includes:` resolved to upstream repositories, each {alias, path, declared, readonly, via, files}.
+    Paths are absolute or relative to the repository naming them; an included repository's own includes are followed
+    (`via` names the include that brought one in). The same repository reached twice is read once; a cycle is skipped
+    with an `include-cycle` warning. Nothing is ever written into an included repository."""
+    seen = {} if seen is None else seen
+    here = repository.resolve()
+    chain = chain or (here,)
+    source = MANIFEST_FILE if via is None else f"{via}{INCLUDE_SEPARATOR}{MANIFEST_FILE}"
+    if not isinstance(raw, list):
+        findings.append(finding("error", "schema", "`includes` must be a list of {path, alias?, readonly?}", file=source))
+        return []
+    resolved = []
+    for i, entry in enumerate(raw):
+        entry = {"path": entry} if isinstance(entry, str) else entry
+        if not isinstance(entry, dict):
+            findings.append(finding("error", "schema", f"includes[{i}] must be a mapping of path, alias and readonly", file=source))
+            continue
+        problems = [f"`{k}` is not an include key; use {', '.join(INCLUDE_KEYS)}" for k in entry if k not in INCLUDE_KEYS]
+        raw_path, alias, readonly = entry.get("path"), entry.get("alias"), entry.get("readonly", True)
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            problems.append("`path` is required: the included repository's folder, absolute or relative to this one")
+        if alias is not None and not (isinstance(alias, str) and ID_PATTERN.match(alias)):
+            problems.append(f"`alias` {alias!r} must be kebab-case")
+        if not isinstance(readonly, bool):
+            problems.append("`readonly` must be true or false")
+        if problems:
+            findings.append(finding("error", "schema", f"includes[{i}]: " + "; ".join(problems), file=source))
+            continue
+        alias = alias or include_alias(raw_path)
+        target = Path(raw_path).expanduser()
+        target = (target if target.is_absolute() else repository / target).resolve()
+        if target in chain:
+            findings.append(finding("warning", "include-cycle", f"includes[{i}] (`{alias}`) leads back to {target}, which is already being read; skipped",
+                                    file=source))
+            continue
+        if target in seen:
+            continue  # reached twice (a diamond): read once
+        if not (target / "model").is_dir():
+            findings.append(finding("error", "include-missing", f"includes[{i}] (`{alias}`): no model folder at {target / 'model'}", file=source))
+            continue
+        if any(other["alias"] == alias for other in seen.values()):
+            findings.append(finding("error", "schema", f"includes[{i}]: alias `{alias}` is used by another include; give each a unique `alias`", file=source))
+            continue
+        try:
+            files = {p.stem: (load_yaml(p) or {}) for p in sorted((target / "model").glob("*.yaml"))}
+            manifest = load_yaml(target / MANIFEST_FILE) if (target / MANIFEST_FILE).is_file() else None
+        except InputError as exc:
+            findings.append(finding("error", "include-missing", f"includes[{i}] (`{alias}`): {exc}", file=source))
+            continue
+        include = {"alias": alias, "path": str(target), "declared": raw_path, "readonly": readonly, "files": files}
+        if via:
+            include["via"] = via
+        if isinstance(manifest, dict) and manifest.get("schema_version") is not None:
+            version, problems, _ = resolve_schema_version(manifest["schema_version"])
+            include["schema_version"] = version["value"]
+            for problem in problems:
+                findings.append(finding("error", "schema", f"include `{alias}` schema_version: {problem}", file=f"{alias}{INCLUDE_SEPARATOR}{MANIFEST_FILE}"))
+        seen[target] = include
+        resolved.append(include)
+        if isinstance(manifest, dict) and manifest.get("includes") is not None:
+            resolved += resolve_includes(target, manifest["includes"], findings, chain + (target,), seen, alias)
+    return resolved
+
+
+def readonly_aliases(model: "Model") -> set[str]:
+    return {i["alias"] for i in getattr(model, "includes", None) or [] if i["readonly"]}
+
+
+def split_upstream_findings(model: "Model", findings: list) -> tuple[list, list]:
+    """Findings split into the repository's own and those about read-only upstream files: warnings and info raised on an
+    included file are the upstream's to fix, so they are reported apart and never fail this repository. Errors stay."""
+    aliases = readonly_aliases(model)
+    if not aliases:
+        return findings, []
+    upstream = lambda f: f["severity"] != "error" and str(f.get("file", "")).split(INCLUDE_SEPARATOR, 1)[0] in aliases \
+        and INCLUDE_SEPARATOR in str(f.get("file", ""))
+    return [f for f in findings if not upstream(f)], [f for f in findings if upstream(f)]
+
+
+def includes_summary(model: "Model") -> list[dict] | None:
+    """The resolved includes for a command's JSON result, with what each contributes; None when there are none."""
+    includes = getattr(model, "includes", None) or []
+    if not includes:
+        return None
+    full = getattr(model, "full", None) or model
+    out = []
+    for inc in includes:
+        entry = {k: inc[k] for k in ("alias", "path", "declared", "readonly", "via", "schema_version") if k in inc}
+        entry["elements"] = sum(1 for el in full.elements.values() if el.get("_included") == inc["alias"])
+        entry["relationships"] = sum(1 for r in full.relationships if r.get("_included") == inc["alias"])
+        out.append(entry)
+    return out
+
+
+def manifest_summary(model: "Model", result: dict) -> dict:
+    """Adds `schema_version` (when manifest.yaml states one) and `includes` (when it has any) to a command's result."""
+    version = getattr(model, "schema_version", None) or {}
+    if version.get("declared"):
+        result["schema_version"] = version["value"]
+    if includes_summary(model):
+        result["includes"] = includes_summary(model)
+    return result
 
 
 # ---------------------------------------------------------------- tailoring (v2.0)
@@ -948,12 +1140,21 @@ def s2e_problems(item: dict) -> list[str]:
 def s2e_state(model: "Model", element: dict) -> str | None:
     """An element's S2E state: its own `s2e_state` or `readiness_state`, else its layer file's; None when neither states
     one (read as confirmed)."""
-    for source in (element, model.files.get(element.get("_layer")) or {}):
+    for source in (element, layer_file_of(model, element)):
         if isinstance(source, dict):
             value = next((source[k] for k in S2E_KEYS if source.get(k) in S2E_STATES), None)
             if value:
                 return value
     return None
+
+
+def layer_file_of(model: "Model", element: dict) -> dict:
+    """The layer file an element was read from: the repository's own, or an included repository's."""
+    alias = element.get("_included")
+    if alias:
+        include = next((i for i in getattr(model, "includes", None) or [] if i["alias"] == alias), None)
+        return ((include or {}).get("files") or {}).get(element.get("_layer")) or {}
+    return model.files.get(element.get("_layer")) or {}
 
 
 def draft_elements(model: "Model", pack: "RulePack") -> list[str]:
@@ -1830,6 +2031,8 @@ def run_check(args) -> int:
     pack, model, findings = scoped_load(args)
     require_phase(pack, args.phase)
     prior = run_checks(model, pack, args.phase, findings)
+    findings, upstream = split_upstream_findings(model, findings)
+    prior, upstream_prior = split_upstream_findings(model, prior)
     by_status = {status: sum(1 for _, entry in pack.entries() if entry["status"] == status) for status in RULE_STATUSES}
     unverified = by_status["unverified"]
     gap_counts = {status: sum(1 for el in model.elements.values() if el.get("gap") == status) for status in GAP_STATUSES}
@@ -1854,6 +2057,10 @@ def run_check(args) -> int:
         result["initiative"] = model.initiative
     if tailoring_summary(model):
         result["tailoring"] = tailoring_summary(model)
+    manifest_summary(model, result)
+    if model.includes:
+        result["counts"]["upstream_elements"] = sum(1 for el in model.elements.values() if el.get("_included"))
+        result["upstream_findings"] = upstream + upstream_prior
     with_pack_warning(result, pack)
     if args.report:
         try:
@@ -1876,6 +2083,10 @@ def report_markdown(result: dict) -> str:
         + (f", plus {c['prior_phase_warnings']} open warnings from earlier phases" if c.get("prior_phase_warnings") else ""),
         f"- Model: {c['elements']} elements, {c['relationships']} relationships, {c['open_questions']} open questions",
         f"- Rule pack: `{Path(result['rule_pack']).name}`, {c['unverified_rules_in_pack']} rules not yet signed off",
+    ] + ([f"- Manifest schema version: {result['schema_version']}"] if result.get("schema_version") else []) + [
+        f"- Upstream include `{i['alias']}` ({'read-only' if i['readonly'] else 'read-write findings'}): {i['elements']} elements, "
+        f"{i['relationships']} relationships from `{i['declared']}`" for i in result.get("includes") or []
+    ] + ([f"- Upstream findings (not counted here): {len(result['upstream_findings'])}"] if result.get("upstream_findings") else []) + [
         "",
     ]
     for severity, title in (("error", "Errors"), ("warning", "Warnings")):
@@ -3943,8 +4154,9 @@ def run_gate_check(args) -> int:
     if errors:
         print(json.dumps({"ok": False, "reason": "the model has schema errors; fix them before a gate check", "findings": errors}, indent=2))
         return 1
+    findings, _ = split_upstream_findings(model, findings)
     result = gate_readiness(model, pack, [args.gate] if args.gate else None, findings)
-    result = {"ok": result["ok"], "repository": str(model.repository), **({"initiative": model.initiative} if model.initiative else {}), **result}
+    result = manifest_summary(model, {"ok": result["ok"], "repository": str(model.repository), **({"initiative": model.initiative} if model.initiative else {}), **result})
     if args.report:
         try:
             Path(args.report).parent.mkdir(parents=True, exist_ok=True)
@@ -4481,6 +4693,7 @@ def model_from_files(repository: Path, files: dict, manifest, pack: RulePack, fi
     model.elements, model.relationships, model.open_questions, model.initiatives = {}, [], [], {}
     model.initiative, model.full = None, None
     model.tailoring = default_tailoring()
+    model.schema_version, model.includes = {"value": LEGACY_SCHEMA_VERSION, "declared": False}, []
     model.index(findings, pack)
     return model
 
@@ -4509,6 +4722,9 @@ def promotion_scope(model: Model, pack: RulePack, initiative: str | None, platea
     chosen, held_back = [], []
     for eid, el in model.elements.items():
         if el.get("gap") not in CHANGE_GAPS or archimate_type(el, pack) in IMPLEMENTATION_TYPES:
+            continue
+        if el.get("_included"):
+            held_back.append({"id": eid, "gap": el["gap"], "reason": f"read-only upstream element (include `{el['_included']}`); promote it in its own repository"})
             continue
         if initiative and initiative not in initiatives_of(el) and initiative not in touches.get(eid, {}):
             continue

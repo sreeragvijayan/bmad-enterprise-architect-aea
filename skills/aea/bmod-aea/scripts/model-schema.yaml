@@ -211,3 +211,28 @@ open_questions:
 # checks are not run and the `a` gate's scope and charter item passes. Any other key, an unknown preset or an invalid
 # value is a schema error. `check`, `gate-check` and `handoff` print the resolved `tailoring` (with `excluded_domains`)
 # when one is configured.
+#
+# schema_version: "2.0"      # optional (v2.0): the manifest schema this repository is written to, as MAJOR.MINOR text
+#                            # (a bare number such as 2 or 2.0 is read as "2.0"). Absent, the repository is read as
+#                            # "1.0", exactly as every v1.x release read it. `check` and `gate-check` print it as
+#                            # `schema_version` only when it is stated. A newer major version than this aea reads (or a
+#                            # malformed one) is a schema error; a newer minor version (2.7, say) is read with a
+#                            # `schema-version` warning.
+#
+# includes:                  # optional (v2.0): shared architecture repositories read as upstream context (poly-repo)
+#   - path: ../enterprise-baseline/architecture   # required: the included repository's folder (the one holding
+#                            # model/), absolute or relative to this repository. A bare string is a path.
+#     alias: enterprise      # optional, kebab-case and unique: the label in findings and results; default the folder's
+#                            # name, or its parent's when the folder is called `architecture` (here enterprise-baseline)
+#     readonly: true         # optional, default true. aea never writes into an included repository, whichever value.
+# An included repository's elements and relationships join the model (elements, relationships, views, exports, impact),
+# so local relationships may reference upstream ids; findings name their files `<alias>:model/<layer>.yaml`. A local
+# element redefining an upstream id is a schema error: reference it by id instead. With `readonly: true`, warnings and
+# info raised on upstream files are the upstream's to fix: `check` lists them under `upstream_findings` and they never
+# fail this repository, and its open questions stay out; schema errors upstream still fail. `readonly: false` keeps both
+# as this repository's own. An included repository's own `includes` are followed (each result entry then carries `via`);
+# the same repository reached twice is read once, and one leading back to a repository already being read is skipped
+# with an `include-cycle` warning. A path with no model/ folder is an `include-missing` error. `promote` holds back
+# upstream changes ("read-only upstream element"). With `schema_version` stated, `includes` needs 2.0 or later.
+# `check` and `gate-check` print the resolved `includes` ({alias, path, declared, readonly, via?, schema_version?,
+# elements, relationships}); `check` adds `counts.upstream_elements` and `upstream_findings`.

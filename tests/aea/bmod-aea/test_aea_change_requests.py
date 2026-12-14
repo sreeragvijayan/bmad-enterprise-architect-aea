@@ -471,11 +471,22 @@ class ReleaseDocsTest(unittest.TestCase):
         self.assertIn("## 1.7.0 - 2026-12-14", changelog)
         self.assertIn("## 1.8.0 - 2026-12-14", changelog)
         self.assertIn("## 1.9.0 - 2026-12-14", changelog)
+        self.assertIn("## 2.0.0 - 2026-12-14", changelog)
         self.assertLess(changelog.index("## 1.9.0"), changelog.index("## 1.8.0"))  # newest release first
-        self.assertEqual(base.MODULE_VERSION, "1.9.0")
-        self.assertIn('version = "1.9.0"', read("skills", "aea", "bmod-aea", "bmod.toml"))
-        self.assertIn("Known limits (v1.9.0)", readme)
-        self.assertIn("The suite holds 776 tests.", readme)
+        self.assertLess(changelog.index("## 2.0.0"), changelog.index("## 1.9.0"))
+        self.assertEqual(base.MODULE_VERSION, "2.0.0")
+        toml = read("skills", "aea", "bmod-aea", "bmod.toml")
+        self.assertIn('version = "2.0.0"', toml)
+        self.assertIn('"scripts/aea_xml.py"', toml)  # aea_model.py loads it at start-up, so the module must ship it
+        self.assertIn("Known limits (v2.0.0)", readme)
+        self.assertRegex(readme, r"The suite holds \d+ tests\.")
+        # v2.0.0: tailoring, viewpoints, the exchange round trip, poly-repo includes and the manifest schema version
+        for text, where in ((readme, "README"), (changelog, "CHANGELOG")):
+            for phrase in ("tailoring:", "includes:", "schema_version", "upstream_findings", "include-cycle", "include-missing"):
+                self.assertIn(phrase, text, (where, phrase))
+        for phrase in ("aea_xml.py", "--extract-custom", "s2e_state", "heatmap", "readonly"):
+            self.assertIn(phrase, changelog, ("CHANGELOG", phrase))
+        self.assertIn("includes:", read("skills", "aea", "aea-agent-chief-architect", "SKILL.md"))
         for text, where in ((readme, "README"), (changelog, "CHANGELOG"), (aea_model.__doc__, "aea_model docstring")):
             for phrase in ("change_requests" if where != "aea_model docstring" else "change requests", "under_review", "legacy-rule-pack", "migrate-rules"):
                 self.assertIn(phrase, text, (where, phrase))
