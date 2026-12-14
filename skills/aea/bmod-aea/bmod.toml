@@ -13,7 +13,7 @@ required_skills = [
 # Nice to have alongside. `bmad` mentions these once and does not insist.
 recommended_skills = [{ skill = "bmad-ingest", source = "github:bmad-code-org/BMAD-METHOD/skills/core-tools" }]
 # Shared by every member: the checker, the rule pack and the model schema, shipped into _bmad/aea/scripts.
-scripts = ["scripts/aea_model.py", "scripts/aea_diagrams.py", "scripts/aea_publish.py", "scripts/aea_xml.py", "scripts/aea_evidence.py", "scripts/aea_adr.py", "scripts/aea-rules.yaml", "scripts/model-schema.yaml"]
+scripts = ["scripts/aea_model.py", "scripts/aea_diagrams.py", "scripts/aea_publish.py", "scripts/aea_xml.py", "scripts/aea_evidence.py", "scripts/aea_adr.py", "scripts/aea_ci.py", "scripts/aea-rules.yaml", "scripts/model-schema.yaml"]
 pre_install_message = ""
 post_install_message = '''
 Automated Enterprise Architecture (aea) is installed: ADM-style phases based on the TOGAF® Standard, with TOGAF® Content Metamodel entities mapped to ArchiMate® 3.2 element types and checked by a rule pack. aea is independent and not affiliated with The Open Group.
