@@ -4,6 +4,11 @@
 
 `aea` and its agent are universal and industry-agnostic. Nothing in the skills, rules, or checker assumes a specific sector: they work from whatever business context you bring, whether that is an executive memo, a strategy brief, or a transformation problem statement.
 
+## Quickstarts & Walkthroughs
+
+- [**Brownfield quickstart (5 minutes)**](docs/quickstart-brownfield.md): scaffold `architecture/`, ingest brownfield, PRD and service findings, then `check`, `audit`, `handoff --target sa|ba|pm`, close the loop with `ingest-decision --dry-run`, and render and publish.
+- [**PilotEnterprise walkthrough**](docs/pilot-enterprise-walkthrough.md): a full omnichannel-retail model, covering multi-initiative governance, trust-zone and audit checks, work-package handoffs and ARB gate readiness, all run on a scratch copy.
+
 ## What's in it
 
 | Member | What it does |
