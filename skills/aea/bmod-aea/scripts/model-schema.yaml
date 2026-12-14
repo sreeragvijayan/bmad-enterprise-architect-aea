@@ -30,6 +30,13 @@ elements:
                            # sunset, decommissioned, end of life...) and `time_disposition` (tolerate | invest | migrate |
                            # eliminate, overriding the derived TIME disposition), top level or here; and `trust_zone` or
                            # `zone` on any element. Also optional and never required.
+                           # ArchiMate exchange round trip (`export --format archimate-xml`, `import-archimate`):
+                           # the governance keys trust_zone, maturity, criticality, owner, change_ref, code and
+                           # basis are kept top level or under `attributes`, wherever they were, on elements and
+                           # relationships (a top-level key is the typed property definition pd-<key>; an
+                           # attribute is pd-attr-<key>), as are source, gap, gap_note and the business fields.
+                           # Properties another tool (Archi, Sparx EA) writes under these names go where the
+                           # model already holds the key, else under `attributes`.
     # s2e_state: draft       # optional progressive S2E state: draft | confirmed (absent = confirmed, or the layer file's
                            # `s2e_state`); `readiness_state` is accepted as an alias. Any other value is a schema
                            # error. Draft work passes the early checks and gates (preliminary, a, bcd); from Phases E
