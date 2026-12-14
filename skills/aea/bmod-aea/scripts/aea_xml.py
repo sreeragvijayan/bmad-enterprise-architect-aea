@@ -8,7 +8,8 @@ namespace, as `export`, Archi or Sparx EA write it) back into additions and upda
 
 The round trip is lossless for what the model holds beside an element's name, type and documentation: the TOGAF®
 entity, `source`, `gap`, `gap_note`, a relationship's `basis`, the business case fields, every `attributes` key, and
-the governance keys (`trust_zone`, `maturity`, `criticality`, `owner`, `change_ref`, `code`, `basis`), each restored
+the governance keys (`trust_zone`, `maturity`, `criticality`, `owner`, `change_ref`, `code`, `basis`) and the v2.1
+evidence fields (`evidence`, `validation`, `evidence_as_of`, `verified_by`, `verified_date`), each restored
 where the model kept it, top level or under `attributes`. A top-level governance key is written as a typed
 `<propertyDefinition identifier="pd-<key>">`; an attribute as `pd-attr-<key>` (named `attributes.<key>` when the same
 key is also used top level), so the import never moves a value from one to the other. A property another tool wrote
@@ -21,6 +22,7 @@ imports aea_model. Standard library and PyYAML only.
 from __future__ import annotations
 
 import copy
+import datetime as dt
 import hashlib
 import json
 import re
@@ -37,6 +39,11 @@ ARCHIMATE_NAMESPACE = re.compile(r"^http://www\.opengroup\.org/xsd/archimate/3\.
 EXCHANGE_PROPERTIES = ("togaf_entity", "source", "gap", "gap_note", "basis")  # the properties `export` always defines beside `attributes`
 # Governance and model metadata kept across the round trip, top level or under `attributes`, on elements and relationships.
 GOVERNANCE_KEYS = ("trust_zone", "maturity", "criticality", "owner", "change_ref", "code", "basis")
+# v2.1 evidence and provenance fields (aea_evidence.EVIDENCE_FIELDS, set by `bind`), kept across the round trip exactly as
+# the governance keys are; the two dates are typed `date` property definitions and read back as dates.
+EVIDENCE_KEYS: tuple = ()
+EVIDENCE_DATE_KEYS = ("evidence_as_of", "verified_date")
+KEPT_KEYS: tuple = GOVERNANCE_KEYS  # GOVERNANCE_KEYS + EVIDENCE_KEYS once bound
 STRUCTURAL_KEYS = ("id", "type", "name", "description", "label", "access", "order", "initiative", "initiatives", "attributes", "target")  # the XML carries these, or the exchange cannot
 ELEMENT_TOP_KEYS: tuple = ("togaf_entity", "source", "gap", "gap_note")  # restored as top-level element fields; `bind` adds BUSINESS_FIELDS
 # Where tools other than `export` keep a property's definition: 3.x `propertyDefinitions`, and the 2.1 `propertydefs`
@@ -63,9 +70,11 @@ class _Namespace:
 
 def bind(namespace) -> None:
     """Hands this module the aea_model helpers and constants it uses: its globals() (read live) or any namespace object."""
-    global core, ELEMENT_TOP_KEYS
+    global core, ELEMENT_TOP_KEYS, EVIDENCE_KEYS, KEPT_KEYS
     core = _Namespace(namespace) if isinstance(namespace, dict) else namespace
     ELEMENT_TOP_KEYS = ("togaf_entity", "source", "gap", "gap_note") + tuple(core.BUSINESS_FIELDS)
+    EVIDENCE_KEYS = tuple(getattr(core, "EVIDENCE_FIELDS", ()))
+    KEPT_KEYS = GOVERNANCE_KEYS + tuple(k for k in EVIDENCE_KEYS if k not in GOVERNANCE_KEYS)
 
 
 # ---------------------------------------------------------------- export
@@ -99,12 +108,15 @@ def attribute_property_ids(items: list[dict]) -> dict[str, str]:
 
 
 def governance_values(item: dict) -> dict:
-    """The governance keys an element or relationship holds at the top level, in GOVERNANCE_KEYS order, without empty values."""
-    return {k: item[k] for k in GOVERNANCE_KEYS if item.get(k) not in (None, "", [], {})}
+    """The governance and evidence keys an element or relationship holds at the top level, in KEPT_KEYS order, without empty values."""
+    return {k: item[k] for k in KEPT_KEYS if item.get(k) not in (None, "", [], {})}
 
 
-def property_type(values: list) -> str:
-    """The exchange data type of a property definition: boolean or number when every value is one, else string."""
+def property_type(values: list, key: str | None = None) -> str:
+    """The exchange data type of a property definition: date for an evidence date, boolean or number when every value
+    is one, else string."""
+    if key in EVIDENCE_DATE_KEYS:
+        return "date"
     if values and all(isinstance(v, bool) for v in values):
         return "boolean"
     if values and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
@@ -123,7 +135,7 @@ def archimate_xml(model, pack, model_name: str) -> bytes:
     for item in items:
         for key, value in governance_values(item).items():
             governed[key].append(value)
-    extra_keys = tuple(k for k in GOVERNANCE_KEYS if k in governed and k not in prop_keys)  # defined only when used: older exports stay byte for byte
+    extra_keys = tuple(k for k in KEPT_KEYS if k in governed and k not in prop_keys)  # defined only when used: older exports stay byte for byte
     prop_ids = {k: f"pd-{k.replace('_', '-')}" for k in prop_keys + extra_keys}
     reserved = set(prop_keys) | set(extra_keys)
     attr_ids = attribute_property_ids(items)
@@ -170,7 +182,7 @@ def archimate_xml(model, pack, model_name: str) -> bytes:
         properties(node, {"basis": rel.get("basis")}, rel)
     definitions = ET.SubElement(root, q("propertyDefinitions"))
     for key in prop_keys + extra_keys:
-        typed = property_type(governed[key]) if key in extra_keys else "string"
+        typed = property_type(governed[key], key) if key in extra_keys else "string"
         definition = ET.SubElement(definitions, q("propertyDefinition"), {"identifier": prop_ids[key], "type": typed})
         text_child(definition, "name", key)
     for key, identifier in attr_ids.items():
@@ -222,9 +234,15 @@ def exchange_scalar(text: str):
     return text
 
 
-def typed_value(text: str, data_type: str):
+def typed_value(text: str, data_type: str, key: str | None = None):
     """A top-level governance value read back by its definition's type: text stays text, so `code: "042"` or a numeric
-    looking change reference survives; boolean and number definitions are typed as YAML would type them."""
+    looking change reference survives; boolean and number definitions are typed as YAML would type them, and an
+    evidence date (`evidence_as_of`, `verified_date`) as a date when it is a real YYYY-MM-DD date."""
+    if key in EVIDENCE_DATE_KEYS and data_type == "date":
+        try:
+            return dt.date.fromisoformat(text) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) else text
+        except ValueError:
+            return text
     return exchange_scalar(text) if data_type in ("boolean", "number") else text
 
 
@@ -268,7 +286,7 @@ def property_definitions(root, ns: str, problems: list) -> dict[str, dict]:
         name = exchange_text(definition, "name", ns) or (definition.get("name") or "").strip() or identifier
         data_type = (definition.get("type") or "string").strip()
         place = None
-        if name in GOVERNANCE_KEYS:
+        if name in KEPT_KEYS:
             if identifier == f"pd-attr-{kebab(name)}":
                 place = "attributes"
             elif identifier == f"pd-{kebab(name)}":
@@ -351,7 +369,7 @@ def plan_import_archimate(model, pack, root: ET.Element, ns: str, label: str) ->
             prop_name = definition["name"]
             if prop_name.startswith("attributes."):
                 attrs[prop_name.split(".", 1)[1]] = text  # `export` names an attribute that shares a reserved name this way
-            elif prop_name in GOVERNANCE_KEYS:
+            elif prop_name in KEPT_KEYS:
                 attrs[(prop_name,)] = (definition, text)  # placed once the element is matched to the model, in its order
             elif prop_name in ELEMENT_TOP_KEYS:
                 values[prop_name] = text
@@ -393,7 +411,7 @@ def plan_import_archimate(model, pack, root: ET.Element, ns: str, label: str) ->
                 continue
             definition, text = value
             if governance_place(definition, current_item) == "top":
-                governed[key[0]] = typed_value(text, definition["type"])
+                governed[key[0]] = typed_value(text, definition["type"], key[0])
             elif key[0] not in attrs:  # an explicit `attributes.<key>` property wins
                 placed[key[0]] = text
         attrs = placed
@@ -409,7 +427,7 @@ def plan_import_archimate(model, pack, root: ET.Element, ns: str, label: str) ->
             for key, value in governed.items():
                 entry[key] = item[key] if item.get(key) is not None and core.attribute_value(item[key], "; ") == core.attribute_value(value, "; ") else value
             entry["attributes"] = {k: kept_value(current.get(k), v) for k, v in attrs.items()}
-            fields = ("name", "description", "source", "gap", "gap_note") + tuple(core.BUSINESS_FIELDS) + tuple(k for k in GOVERNANCE_KEYS if k in governed) + ("attributes",)
+            fields = ("name", "description", "source", "gap", "gap_note") + tuple(core.BUSINESS_FIELDS) + tuple(k for k in KEPT_KEYS if k in governed) + ("attributes",)
             changes = core.merge_fields(item, entry, fields)
             if changes:
                 plan["updated"].append({"id": existing, "type": togaf, "layer": layer, "changes": changes})
@@ -496,9 +514,9 @@ def plan_import_archimate(model, pack, root: ET.Element, ns: str, label: str) ->
                 rel["basis"] = text
             elif prop_name.startswith("attributes."):
                 attrs[prop_name.split(".", 1)[1]] = text
-            elif prop_name in GOVERNANCE_KEYS:
+            elif prop_name in KEPT_KEYS:
                 if governance_place(definition, existing) == "top":
-                    governed[prop_name] = typed_value(text, definition["type"])
+                    governed[prop_name] = typed_value(text, definition["type"], prop_name)
                 else:
                     attrs[prop_name] = text
             elif prop_name in EXCHANGE_PROPERTIES or prop_name in STRUCTURAL_KEYS:
@@ -512,7 +530,7 @@ def plan_import_archimate(model, pack, root: ET.Element, ns: str, label: str) ->
             for key, value in governed.items():
                 entry[key] = existing[key] if existing.get(key) is not None and core.attribute_value(existing[key], "; ") == core.attribute_value(value, "; ") else value
             entry["attributes"] = {k: kept_value(current.get(k), v) for k, v in attrs.items()}
-            changes = core.merge_fields(existing, entry, ("basis", "access") + tuple(k for k in GOVERNANCE_KEYS if k in governed and k != "basis") + ("attributes",))
+            changes = core.merge_fields(existing, entry, ("basis", "access") + tuple(k for k in KEPT_KEYS if k in governed and k != "basis") + ("attributes",))
             if changes:
                 layer = next(layer for layer, data in files.items() if isinstance(data, dict) and any(r is existing for r in data.get("relationships") or []))
                 plan["relationships_updated"].append({"relationship": text, "layer": layer, "changes": changes})

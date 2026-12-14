@@ -42,6 +42,23 @@ elements:
                            # error. Draft work passes the early checks and gates (preliminary, a, bcd); from Phases E
                            # and F on, `check --phase ef|g|h` warns `s2e-draft` and `gate-check` adds an
                            # `s2e-confirmed` warn item to the `ef` and `gh` gates for each draft element in scope.
+    # evidence: verified     # optional (v2.1), on any element or relationship: how the fact is known;
+                           # verified | inferred | assumed | unknown
+    # validation: confirmed  # optional (v2.1): where its review stands; pending | confirmed | rejected | expired
+    # evidence_as_of: 2026-03-31   # optional (v2.1): when the evidence was gathered, YYYY-MM-DD (a real calendar date)
+    # verified_by: Head of Onboarding  # optional (v2.1): who confirmed it, non-empty text
+    # verified_date: 2026-04-02    # optional (v2.1): when they confirmed it, YYYY-MM-DD
+                           # All five are optional and absent = as before: a model using none of them checks, gates
+                           # and exports exactly as v2.0 did. `source` is kept as it is when a fact is confirmed.
+                           # `check` reports: an invalid value or date (`schema`, error); `validation: confirmed`
+                           # with no `verified_by` (`evidence-accountability`, warning); `evidence: verified` with
+                           # `validation: rejected` (`evidence-contradiction`, error) and `evidence: unknown` with
+                           # `validation: confirmed` (`evidence-contradiction`, warning); `evidence_as_of` more than
+                           # manifest.yaml `max_evidence_age_days` (default 365) days ago (`evidence-stale`, warning).
+                           # Once any item uses them, `gate-check` adds an `evidence-provenance` item to the `ef`
+                           # gate: fail on `validation` rejected or expired; warn on `evidence: unknown`, `inferred`
+                           # still `pending`, or stale evidence; else pass. The ArchiMate® exchange round trip keeps
+                           # all five (pd-<key>; the two dates as `date` property definitions).
     # initiative: kyc-uplift   # optional, on any element, relationship or open question: the initiative it belongs to;
     # initiatives: [kyc-uplift, cloud-move]  # or several. Untagged items are shared enterprise content, in every
                            # initiative's scope. `--initiative <id>` on check, render, publish and handoff keeps the
@@ -211,6 +228,10 @@ open_questions:
 # checks are not run and the `a` gate's scope and charter item passes. Any other key, an unknown preset or an invalid
 # value is a schema error. `check`, `gate-check` and `handoff` print the resolved `tailoring` (with `excluded_domains`)
 # when one is configured.
+#
+# max_evidence_age_days: 365 # optional (v2.1): evidence (`evidence_as_of`) older than this many days is stale, an
+#                            # `evidence-stale` warning and a warn on the `ef` gate; exactly this old is still current.
+#                            # A positive whole number; default 365. Any other value is a schema error (365 is used).
 #
 # schema_version: "2.0"      # optional (v2.0): the manifest schema this repository is written to, as MAJOR.MINOR text
 #                            # (a bare number such as 2 or 2.0 is read as "2.0"). Absent, the repository is read as
