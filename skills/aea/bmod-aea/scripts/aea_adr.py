@@ -11,6 +11,7 @@ model as the elements they govern and the DSn dispensations they rely on (never 
   date, review_date   YYYY-MM-DD                                                    optional
   governs             element ids the decision governs                              optional
   principles          ids of Principle or Constraint elements it weighs             optional
+  conflicts_with      ids of Principle or Constraint elements it departs from        optional
   dispensation        the DS<n> label (or element id) of a dispensation it relies on  optional
   superseded_by       the ADR<n> that replaces it                                   optional
   options_considered  [{name, status: selected | rejected, rationale, trade_offs?}]  optional
@@ -19,7 +20,10 @@ model as the elements they govern and the DSn dispensations they rely on (never 
 A model with no `adrs:` (or an empty one) checks exactly as before. `ADR_TRANSITIONS` is the lifecycle state machine;
 `validate_adr_transition` judges one move and `transition_adr` applies it to a copy, appending to `history` without
 touching what is already there. `validate_adrs` returns the deterministic findings `aea_model.py check` reports (rules
-`schema`, `adr-broken-ref`, `adr-superseded-link`, `adr-options` and `adr-lifecycle`). Every function is pure: it reads
+`schema`, `adr-broken-ref`, `adr-superseded-link`, `adr-options`, `adr-lifecycle`, `adr-principle-conflict` and
+`adr-review-required`). `detect_material_changes` tells a material change to an element (type, gap, trust zone,
+lifecycle, sunset, its relationships, removal) from a cosmetic edit, and `flag_adrs_for_review` flags the accepted or
+reaffirmed ADRs a material change or an overdue `review_date` puts up for review (`diff` and `check`). Every function is pure: it reads
 what it is given and returns sorted data, never printing, exiting or writing.
 
 `core` is the aea_model namespace (its helper functions and constants), bound once by `bind` so this module never
@@ -50,7 +54,7 @@ ADR_DECIDED_STATUSES = ("accepted", "reaffirmed")  # options_considered must nam
 PRINCIPLE_TYPES = ("Principle", "Constraint")
 ADR_TEXT_FIELDS = ("decision", "context")
 ADR_DATE_FIELDS = ("date", "review_date")
-ADR_LIST_FIELDS = ("governs", "principles")
+ADR_LIST_FIELDS = ("governs", "principles", "conflicts_with")
 HISTORY_TEXT_FIELDS = ("by", "note")
 ADR_ID = re.compile(r"^ADR[1-9][0-9]*$")
 DS_LABEL = re.compile(r"\bDS-?(\d+)\b", re.IGNORECASE)
@@ -326,11 +330,15 @@ def validate_adrs(model, today=None) -> list[dict]:
     - adr-superseded-link (error): a `superseded` ADR without `superseded_by`, superseded by itself, by an ADR the model
       lacks, or by one not accepted, reaffirmed or under review; (warning) `superseded_by` on an ADR not superseded;
     - adr-options (error): an accepted or reaffirmed ADR whose `options_considered` selects no option;
-    - adr-lifecycle (error): a `history` entry recording a move ADR_TRANSITIONS refuses.
+    - adr-lifecycle (error): a `history` entry recording a move ADR_TRANSITIONS refuses;
+    - adr-principle-conflict (error): an active ADR (proposed, under_review, accepted, review_required, reaffirmed)
+      whose `conflicts_with` names a Principle or Constraint and that relies on no active, unexpired dispensation
+      (`dispensation` missing, unknown, expired before `today` or closed); `conflicts_with` ids are `adr-broken-ref`
+      checked like `principles`;
+    - adr-review-required (warning): an accepted or reaffirmed ADR whose `review_date` is before `today`.
 
-    A model with no `adrs` gets no finding. `today` (default the system date) is accepted for a stable signature with
-    the other v2.1 checks; no rule here depends on it yet."""
-    resolve_today(today)
+    A model with no `adrs` gets no finding. `today` defaults to the system date."""
+    today = resolve_today(today)
     adrs = adrs_of(model)
     if not adrs:
         return []
@@ -400,4 +408,247 @@ def validate_adrs(model, today=None) -> list[dict]:
             if not any(isinstance(o, dict) and o.get("status") == "selected" for o in options):
                 findings.append(_finding("error", "adr-options", f"{label}: an {status} ADR's `options_considered` selects no option; "
                                          "mark the chosen option `status: selected`", **where))
+    findings += principle_conflict_findings(records, elements, today)
+    findings += flag_adrs_for_review(model, None, today)  # the overdue review_date trigger; `diff` adds material change
+    return sorted(findings, key=_sort_key)
+
+
+# ---------------------------------------------------------------- v2.1 slice 3: principle conflicts, material change, review
+
+ADR_ACTIVE_STATUSES = ("proposed", "under_review", "accepted", "review_required", "reaffirmed")  # a conflict must be governed
+ADR_REVIEWABLE_STATUSES = ADR_DECIDED_STATUSES  # in force: a material change or an overdue review_date flags them
+MATERIAL_FIELDS = ("type", "gap", "trust_zone", "lifecycle", "sunset")  # tracked; description, notes, gap_note, source, evidence* are not
+MATERIAL_ALIASES = {"trust_zone": ("trust_zone", "zone"), "lifecycle": ("lifecycle",), "sunset": ("sunset",)}
+SNAPSHOT_FIELDS = ("type", "gap")  # what a pre-v2.1 `snapshot` holds without its `material` map
+DISPENSATION_EXPIRY_KEYS = ("expires", "expiry", "expiry_date", "until", "valid_until", "end", "end_date")
+DISPENSATION_CLOSED_WORDS = {"closed", "revoked", "withdrawn", "resolved", "rejected", "retired", "lifted", "superseded", "done", "complete", "completed"}
+
+
+def _attributes(item: dict) -> dict:
+    values = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
+    return {str(k): v for k, v in values.items() if v not in (None, "", [], {})}
+
+
+def _dispensation_state(element: dict, today: dt.date) -> tuple[str, dt.date | None]:
+    """(`active`, `expired` or `closed`, the expiry date if stated) for a dispensation element. Its fields are read from
+    the top level and `attributes` (which wins), as aea_model's dispensation check reads them."""
+    if core is not None and hasattr(core, "dispensation_fields"):
+        fields = core.dispensation_fields(element)
+    else:
+        fields = {**{k: v for k, v in element.items() if v not in (None, "", [], {})}, **_attributes(element)}
+    expires = None
+    for key in DISPENSATION_EXPIRY_KEYS:
+        value = fields.get(key)
+        if isinstance(value, dt.datetime):
+            value = value.date()
+        expires = parse_iso_date(value.strip()[:10] if isinstance(value, str) else value)
+        if expires is not None:
+            break
+    status = str(fields.get("status", "")).strip().lower()
+    if status in DISPENSATION_CLOSED_WORDS:
+        return "closed", expires
+    if status == "expired" or (expires is not None and expires < today):
+        return "expired", expires
+    return "active", expires
+
+
+def dispensations_cited(elements: dict, label: str) -> list[str]:
+    """Ids of the model's dispensations a `dispensation` value names: by element id, or by the `DS<n>` label in their source."""
+    wanted = _normalise_ds(label)
+    found = []
+    for eid, el in elements.items():
+        if not isinstance(el, dict):
+            continue
+        if eid == label.strip():
+            found.append(eid)
+            continue
+        is_dispensation = core.is_dispensation(el) if core is not None and hasattr(core, "is_dispensation") else bool(DS_LABEL.search(str(el.get("source", ""))))
+        if is_dispensation and wanted in {f"DS{int(m.group(1))}" for m in DS_LABEL.finditer(str(el.get("source", "")))}:
+            found.append(eid)
+    return sorted(found)
+
+
+def principle_conflict_findings(adrs_with_where, elements: dict, today: dt.date) -> list[dict]:
+    """`adr-broken-ref` for a `conflicts_with` id that is no Principle or Constraint of the model, and
+    `adr-principle-conflict` (error) for an active ADR that conflicts with a Principle or Constraint and relies on no
+    active, unexpired dispensation for it. Rejected, superseded and deprecated ADRs raise no conflict."""
+    findings = []
+    for label, adr, where in adrs_with_where:
+        conflicts = _as_ids(adr.get("conflicts_with")) or []
+        for eid in conflicts:
+            if eid not in elements:
+                findings.append(_finding("error", "adr-broken-ref", f"{label}: `conflicts_with` names {eid!r}, which is not an element in the model", **where))
+            elif (elements[eid] or {}).get("type") not in PRINCIPLE_TYPES:
+                findings.append(_finding("error", "adr-broken-ref", f"{label}: `conflicts_with` names {eid!r}, a {elements[eid].get('type')}, "
+                                         f"not a {' or '.join(PRINCIPLE_TYPES)}", **where))
+        if not conflicts or adr.get("status") not in ADR_ACTIVE_STATUSES:
+            continue
+        named = ", ".join(f"`{c}`" for c in sorted(conflicts))
+        dispensation = adr.get("dispensation")
+        if not _text(dispensation):
+            reason = "no `dispensation` covers it (missing)"
+        else:
+            cited = dispensations_cited(elements, dispensation)
+            states = [_dispensation_state(elements[c], today) for c in cited]
+            if any(state == "active" for state, _ in states):
+                continue  # the conflict is governed by a live dispensation
+            if not cited:
+                reason = f"its dispensation {dispensation!r} is not in the model (missing)"
+            elif any(state == "expired" for state, _ in states):
+                when = max((d for s, d in states if s == "expired" and d is not None), default=None)
+                reason = f"its dispensation {dispensation!r} is expired" + (f" (since {when.isoformat()})" if when else "")
+            else:
+                reason = f"its dispensation {dispensation!r} is closed (revoked or withdrawn), so missing"
+        findings.append(_finding("error", "adr-principle-conflict",
+                                 f"{label}: conflicts with {named} but {reason}; grant or renew a DS<n> dispensation "
+                                 "and cite it in `dispensation`, or change the decision", **where))
+    return findings
+
+
+def _relationships_of(model):
+    source = _source_of(model)
+    rels = source.get("relationships") if isinstance(source, dict) else getattr(source, "relationships", None)
+    return rels if isinstance(rels, list) else None
+
+
+def _is_snapshot(model) -> bool:
+    """A `snapshot` / `model_state` mapping: elements by id carrying `digest` or `layer` but no element `id`."""
+    if not isinstance(model, dict) or not isinstance(model.get("elements"), dict):
+        return False
+    return "material" in model or any(isinstance(v, dict) and ("digest" in v or "layer" in v) and "id" not in v for v in model["elements"].values())
+
+
+def _value_key(value):
+    if isinstance(value, dt.datetime):
+        return value.date().isoformat()
+    if isinstance(value, dt.date):
+        return value.isoformat()
+    if isinstance(value, str):
+        return " ".join(value.split())
+    return value
+
+
+def material_of(element: dict) -> dict:
+    """An element's material fields, read from the top level or its `attributes` (which wins): `type`, `gap`,
+    `trust_zone` (or `zone`), `lifecycle` and `sunset`, with dates as YYYY-MM-DD text; empty values left out."""
+    values = {}
+    attrs = _attributes(element)
+    for field in MATERIAL_FIELDS:
+        names = MATERIAL_ALIASES.get(field, (field,))
+        value = next((attrs[n] for n in names if n in attrs), None)
+        if value is None:
+            value = next((element[n] for n in names if element.get(n) not in (None, "", [], {})), None)
+        if value is not None:
+            values[field] = _value_key(value)
+    return values
+
+
+def material_state(model) -> dict:
+    """The `material` map a snapshot keeps beside its elements: each element's `trust_zone`, `lifecycle` and `sunset`
+    (its type and gap are already in the snapshot), so a later diff can tell material change from cosmetic edits."""
+    out = {}
+    for eid, el in sorted(elements_of(model).items()):
+        if isinstance(el, dict):
+            fields = {k: v for k, v in material_of(el).items() if k not in SNAPSHOT_FIELDS}
+            if fields:
+                out[eid] = fields
+    return out
+
+
+def _projection(model) -> tuple[dict, tuple, list | None]:
+    """(element id -> {name, material fields}, the fields this side tracks, its relationships or None if untracked)."""
+    rels = _relationships_of(model)
+    if _is_snapshot(model):
+        material = model.get("material")
+        tracked = MATERIAL_FIELDS if isinstance(material, dict) else SNAPSHOT_FIELDS
+        elements = {}
+        for eid, el in model["elements"].items():
+            if not isinstance(el, dict):
+                continue
+            fields = {k: _value_key(el[k]) for k in SNAPSHOT_FIELDS if el.get(k) not in (None, "")}
+            fields.update((material or {}).get(eid) or {})
+            elements[eid] = {"name": el.get("name"), **fields}
+        return elements, tracked, rels
+    elements = {eid: {"name": el.get("name"), **material_of(el)} for eid, el in elements_of(model).items() if isinstance(el, dict)}
+    return elements, MATERIAL_FIELDS, rels
+
+
+def _name_key(value) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
+def _incident(rels) -> dict:
+    """element id -> sorted (source, type, target) triples of the relationships it is an end of."""
+    out: dict[str, list] = {}
+    for r in rels or []:
+        if not isinstance(r, dict):
+            continue
+        triple = (str(r.get("source")), str(r.get("type")), str(r.get("target")))
+        for end in {triple[0], triple[2]}:
+            out.setdefault(end, []).append(triple)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def detect_material_changes(baseline_model, current_model) -> dict[str, list[str]]:
+    """Each element changed materially from `baseline_model` to `current_model`, mapped to its sorted reasons:
+    `removed`; `added` (only for an element an ADR of either model governs); `type`, `gap`, `trust_zone`, `lifecycle`,
+    `sunset` (top level or under `attributes`); `name` (a rename beyond capitalisation or whitespace); `relationships`
+    (one it is the source or target of was added, removed or changed type, source or target). Cosmetic edits
+    (description, notes, gap_note, source, evidence*, labels, comments and key order) are not material. Either side may
+    be a Model, a mapping, or a `snapshot` (`model_state`); a field is compared only when both sides record it, and
+    relationships only when both do. Sorted by element id."""
+    before, tracked_b, rels_b = _projection(baseline_model)
+    after, tracked_a, rels_a = _projection(current_model)
+    fields = [f for f in MATERIAL_FIELDS if f in tracked_b and f in tracked_a]
+    governed = {eid for m in (baseline_model, current_model) for a in adrs_of(m) if isinstance(a, dict) for eid in (_as_ids(a.get("governs")) or [])}
+    changes: dict[str, set] = {}
+    for eid in before.keys() - after.keys():
+        changes.setdefault(eid, set()).add("removed")
+    for eid in (after.keys() - before.keys()) & governed:
+        changes.setdefault(eid, set()).add("added")
+    for eid in before.keys() & after.keys():
+        b, a = before[eid], after[eid]
+        for field in fields:
+            if b.get(field) != a.get(field):
+                changes.setdefault(eid, set()).add(field)
+        if _name_key(b.get("name")) != _name_key(a.get("name")):
+            changes.setdefault(eid, set()).add("name")
+    if rels_b is not None and rels_a is not None:
+        inc_b, inc_a = _incident(rels_b), _incident(rels_a)
+        for eid in inc_b.keys() | inc_a.keys():
+            # an element in both models; an added one only when it is governed (a removed one is already `removed`)
+            if inc_b.get(eid, []) != inc_a.get(eid, []) and (eid in before and eid in after or eid in after and eid in governed):
+                changes.setdefault(eid, set()).add("relationships")
+    return {eid: sorted(changes[eid]) for eid in sorted(changes)}
+
+
+def flag_adrs_for_review(current_model, baseline_model=None, today=None) -> list[dict]:
+    """`adr-review-required` warnings for the accepted or reaffirmed ADRs of `current_model`: one when an element it
+    governs changed materially since `baseline_model` (with `changed_elements` and their `reasons`), and one when its
+    `review_date` is before `today` (default the system date). The ADR is flagged for review (`review_required`), never
+    marked invalid automatically. Sorted by ADR id, then message."""
+    today = resolve_today(today)
+    changes = detect_material_changes(baseline_model, current_model) if baseline_model is not None else {}
+    findings = []
+    for adr in adrs_of(current_model):
+        if not isinstance(adr, dict) or adr.get("status") not in ADR_REVIEWABLE_STATUSES:
+            continue
+        aid = adr.get("id")
+        where = {"file": adr.get("_file"), "adr": aid if isinstance(aid, str) else None}
+        label = aid if isinstance(aid, str) and aid else "ADR"
+        changed = sorted({e for e in (_as_ids(adr.get("governs")) or []) if e in changes})
+        if changed:
+            reasons = {e: changes[e] for e in changed}
+            detail = "; ".join(f"`{e}` ({', '.join(reasons[e])})" for e in changed)
+            findings.append(_finding("warning", "adr-review-required",
+                                     f"{label}: governed element{'s' if len(changed) != 1 else ''} changed materially: {detail}; the "
+                                     f"{adr['status']} decision requires review (move it to `review_required`, then reaffirm, "
+                                     "supersede or deprecate it); it is not invalidated automatically",
+                                     adr_id=aid, changed_elements=changed, reasons=reasons, trigger="material-change", **where))
+        due = parse_iso_date(adr.get("review_date"))
+        if due is not None and due < today:
+            findings.append(_finding("warning", "adr-review-required",
+                                     f"{label}: review_date {due.isoformat()} has passed; the {adr['status']} decision requires review "
+                                     "(move it to `review_required`, then reaffirm, supersede or deprecate it)",
+                                     adr_id=aid, review_date=due.isoformat(), trigger="review-date", **where))
     return sorted(findings, key=_sort_key)

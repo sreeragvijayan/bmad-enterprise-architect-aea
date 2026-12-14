@@ -180,7 +180,8 @@ class SchemaTest(unittest.TestCase):
 
     def test_dates(self):
         for good in ("2026-11-02", dt.date(2026, 11, 2), " 2026-11-02 "):
-            self.assertEqual(check(adr(date=good, review_date=good)), [], good)
+            # a valid date raises no schema finding; a review_date before TODAY is overdue (v2.1 slice 3)
+            self.assertEqual(rules(check(adr(date=good, review_date=good))), [("warning", "adr-review-required")], good)
         for bad in ("2026-02-30", "02/11/2026", "2026-13-01", "soon", dt.datetime(2026, 11, 2, 9, 0), 20261102):
             found = check(adr(date=bad))
             self.assertEqual(rules(found), [("error", "schema")], bad)

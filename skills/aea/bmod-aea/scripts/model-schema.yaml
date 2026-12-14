@@ -157,6 +157,8 @@ open_questions:
 #     review_date: 2027-11-02      # optional YYYY-MM-DD
 #     governs: [app-kyc-service]   # optional: element ids the decision governs; each must exist
 #     principles: [pr-cloud-first] # optional: Principle or Constraint element ids it weighs; each must exist and be one
+#     conflicts_with: [con-eu-data] # optional: Principle or Constraint ids the decision departs from (one id or a list);
+#                                  # each must exist and be one; an active ADR needs a live `dispensation` to cover it
 #     dispensation: DS3            # optional: the DS<n> label (or element id) of a dispensation it relies on
 #     superseded_by: ADR4          # only with status superseded: the ADR that replaces it
 #     options_considered:          # optional: the options and trade-offs weighed
@@ -183,6 +185,23 @@ open_questions:
 # itself, by a missing ADR or by one not accepted, reaffirmed or under_review, and (warning) `superseded_by` on an ADR
 # that is not superseded; `adr-options` (error) for an accepted or reaffirmed ADR whose `options_considered` selects no
 # option; `adr-lifecycle` (error) for a `history` entry recording a move the lifecycle refuses.
+#
+# Principle conflicts (v2.1): `adr-principle-conflict` (error) for an active ADR (proposed, under_review, accepted,
+# review_required or reaffirmed) whose `conflicts_with` is not empty and whose `dispensation` is missing, names no
+# dispensation in the model, or names one that is expired (its `expires`/`expiry` date, top level or under
+# `attributes`, is before today, or `status: expired`) or closed (revoked, withdrawn, ...). Rejected, superseded and
+# deprecated ADRs raise no conflict. A `conflicts_with` id the model lacks, or that is not a Principle or Constraint, is
+# `adr-broken-ref` (error).
+#
+# Review triggers (v2.1): `adr-review-required` (warning) flags an accepted or reaffirmed ADR for review; it never
+# changes its status or marks it invalid. `check` raises it when `review_date` is before today. `diff --since <snapshot>`
+# raises it (under `adrs_requiring_review`) when an element the ADR `governs` changed materially, and lists every
+# material change under `material_changes` (both keys appear only when the model has ADRs or something changed
+# materially). Material: the element removed (or added, when an ADR governs it), its `type`, `gap`, `trust_zone` (or
+# `zone`), `lifecycle` or `sunset` (top level or under `attributes`), a rename beyond capitalisation or whitespace, or a
+# relationship it is the source or target of added, removed or changed. Cosmetic, never material: `description`,
+# `notes`, `gap_note`, `source`, `evidence*`, relationship labels, YAML comments and key order. Snapshots written before
+# v2.1 hold no `material` map, so only type, gap, name and relationships are compared against them.
 
 # --- implementation.yaml (Phases E and F) -------------------------------------------------
 # Same shape; the elements plan the change Phases B-D assessed with `gap`. Prefixes: wp- Work
