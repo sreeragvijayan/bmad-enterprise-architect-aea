@@ -64,6 +64,17 @@ Commands, each printing one JSON object on stdout:
             merged into model/*.yaml with ids normalized or derived, duplicates by id or by type and name updated
             rather than added, and relationship ends resolved by id or name; the merged model must pass `check` or
             nothing is written. --dry-run prints the plan, a YAML diff and the check, and writes nothing
+  import-archimate  <path.xml> [--dry-run]: an Open Group ArchiMate® Model Exchange File (3.1 or 3.2 namespace), such as
+            `export --format archimate-xml` or Archi writes, merged into model/*.yaml like `ingest`: each element is routed
+            to the layer file of its TOGAF® entity (the `togaf_entity` property when the rule pack maps it to the element's
+            ArchiMate® type, else the first entity the pack maps to that type) and matched by id (an `id-` prefix dropped)
+            or by type and name; relationships are matched by source, type, target and name, their ends resolved by
+            exchange identifier, model id or unique name. The `source`, `gap`, `gap_note`, `basis` and business field
+            properties are restored as fields, other properties as `attributes` (a value `export` wrote for the model's
+            own list or number is kept as it is). Malformed XML or a missing `identifier`, `source`, `target` or `xsi:type`
+            exits 2; element types the pack cannot map, and relationships to them, are skipped and listed. The merged model
+            must pass `check` or nothing is written; model/ is archived to history/pre-import-archimate-<timestamp>/ first.
+            --dry-run prints the plan, a YAML diff and the check, and writes nothing
   ingest-decision  --source <file.json|file.yaml> [--dry-run]: a return receipt from Winston (sa), Sofia (po) or the
             review board (arb): ADRs and building block selections, waivers with expiries, work package status
             (planned -> in_progress -> completed) and closed open questions, written as Phase G governance records,
@@ -5113,6 +5124,299 @@ def run_ingest(args) -> int:
     return apply_intake(repository, pack, model, plan, args.dry_run, "pre-ingest", result)
 
 
+# ---------------------------------------------------------------- import-archimate
+
+
+ARCHIMATE_NAMESPACE = re.compile(r"^http://www\.opengroup\.org/xsd/archimate/3\.[0-9]/$")  # 3.0 and 3.1 use .../3.0/; some 3.2 tools write 3.1/ or 3.2/
+EXCHANGE_PROPERTIES = ("togaf_entity", "source", "gap", "gap_note", "basis")  # the properties `export` writes beside `attributes`
+ELEMENT_TOP_KEYS = ("togaf_entity", "source", "gap", "gap_note") + BUSINESS_FIELDS  # restored as top-level element fields
+STRUCTURAL_KEYS = ("id", "type", "name", "description", "label", "access", "order", "initiative", "initiatives", "attributes", "target")  # the XML carries these, or the exchange cannot
+
+
+def exchange_text(node, tag: str, ns: str) -> str | None:
+    """The text of a `name` or `documentation` child (several languages: the English one, else the first), stripped."""
+    children = node.findall(f"{{{ns}}}{tag}")
+    if not children:
+        return None
+    chosen = next((c for c in children if (c.get(XML_LANG) or "").lower().startswith("en")), children[0])
+    text = "".join(chosen.itertext()).strip()
+    return text or None
+
+
+def exchange_scalar(text: str):
+    """A property value as YAML would type it: true/false, a whole number without a leading zero, a decimal, else text."""
+    if text.lower() in ("true", "false"):
+        return text.lower() == "true"
+    if re.fullmatch(r"-?(?:0|[1-9]\d*)", text):
+        return int(text)
+    if re.fullmatch(r"-?(?:0|[1-9]\d*)\.\d+", text):
+        return float(text)
+    return text
+
+
+def kept_value(existing, text: str):
+    """The model's own value when the exchange text is what `export` writes for it (so a list or number survives a round
+    trip unchanged), else the text typed as YAML would type it."""
+    if existing is not None and attribute_value(existing, "; ") == text:
+        return existing
+    return exchange_scalar(text)
+
+
+def read_exchange(path: Path) -> tuple[ET.Element, str]:
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError as exc:
+        raise InputError(f"not found: {path}") from exc
+    except OSError as exc:
+        raise InputError(f"cannot read {path}: {exc}") from exc
+    if b"<!DOCTYPE" in raw or b"<!ENTITY" in raw:
+        raise InputError(f"{path}: a document type declaration is not allowed in an ArchiMate® exchange file")
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError as exc:
+        raise InputError(f"malformed XML in {path}: {exc}") from exc
+    ns, _, local = root.tag[1:].partition("}") if root.tag.startswith("{") else ("", "", root.tag)
+    if local != "model" or not ARCHIMATE_NAMESPACE.match(ns):
+        raise InputError(f"{path}: the root is {root.tag!r}, not an Open Group ArchiMate® Model Exchange <model> (namespace http://www.opengroup.org/xsd/archimate/3.x/)")
+    return root, ns
+
+
+def exchange_properties(node, ns: str, definitions: dict, at: str, problems: list) -> list[tuple[str, str]]:
+    """(property name, value text) for each <property> of an element or relationship, in document order."""
+    found = []
+    for i, prop in enumerate(node.findall(f"{{{ns}}}properties/{{{ns}}}property")):
+        ref = prop.get("propertyDefinitionRef")
+        if not ref:
+            problems.append(f"{at}: property {i + 1} lacks the required `propertyDefinitionRef` attribute")
+            continue
+        if ref not in definitions:
+            problems.append(f"{at}: property {i + 1} refers to property definition {ref!r}, which <propertyDefinitions> does not define")
+            continue
+        value = exchange_text(prop, "value", ns)
+        if value is not None:
+            found.append((definitions[ref], value))
+    return found
+
+
+def archimate_togaf(pack: RulePack) -> dict[str, str]:
+    """ArchiMate® element type (no spaces) -> the first TOGAF® entity mapped to it, in rule pack order."""
+    mapping = {}
+    for togaf, entry in pack.elements.items():
+        mapping.setdefault(str(entry["archimate"]).replace(" ", ""), togaf)
+    return mapping
+
+
+def plan_import_archimate(model: Model, pack: RulePack, root: ET.Element, ns: str, label: str) -> dict:
+    """The additions and updates an exchange file makes to the raw layer files (copied, never changed in place): elements
+    by id or (TOGAF® type, name), relationships by (source, type, target, label), properties restored as `export` wrote them."""
+    import copy
+    q = lambda tag: f"{{{ns}}}{tag}"
+    xsi_type = f"{{{XSI_NS}}}type"
+    problems: list[str] = []
+    definitions = {}
+    for i, definition in enumerate(root.findall(f"{q('propertyDefinitions')}/{q('propertyDefinition')}")):
+        identifier = definition.get("identifier")
+        if not identifier:
+            problems.append(f"propertyDefinitions[{i}]: lacks the required `identifier` attribute")
+            continue
+        definitions[identifier] = exchange_text(definition, "name", ns) or identifier
+    files = copy.deepcopy(model.files)
+    by_id, by_name = model_index(files)
+    plan = {"files": files, "changed": set(), "added": [], "updated": [], "unchanged": [], "normalized": [], "duplicates": [], "types_mapped": [],
+            "relationships_added": [], "relationships_updated": [], "relationships_skipped": [], "skipped": [], "ignored_properties": []}
+    to_togaf = archimate_togaf(pack)
+    default_source = f"ArchiMate® exchange import, {label}"
+    xml_ids: dict[str, str] = {}  # exchange identifier -> model element id
+    unsupported: set[str] = set()
+    for i, node in enumerate(root.findall(f"{q('elements')}/{q('element')}")):
+        identifier, raw_type = node.get("identifier"), node.get(xsi_type)
+        at = f"elements[{i}]" + (f" ({identifier})" if identifier else "")
+        missing = [a for a, v in (("identifier", identifier), ("xsi:type", raw_type)) if not v]
+        if missing:
+            problems.append(f"{at}: lacks the required {' and '.join(f'`{a}`' for a in missing)} attribute{'s' if len(missing) > 1 else ''}")
+            continue
+        if identifier in xml_ids or identifier in unsupported:
+            problems.append(f"{at}: identifier {identifier!r} is used twice")
+            continue
+        archimate = raw_type.rsplit(":", 1)[-1]
+        name = exchange_text(node, "name", ns)
+        props = exchange_properties(node, ns, definitions, at, problems)
+        values, attrs = {}, {}
+        for prop_name, text in props:
+            if prop_name.startswith("attributes."):
+                attrs[prop_name.split(".", 1)[1]] = text  # `export` names an attribute that shares a reserved name this way
+            elif prop_name in ELEMENT_TOP_KEYS:
+                values[prop_name] = text
+            elif prop_name in EXCHANGE_PROPERTIES or prop_name in STRUCTURAL_KEYS:
+                plan["ignored_properties"].append({"element": identifier, "property": prop_name, "reason": "not an element field the exchange file can set"})
+            else:
+                attrs[prop_name] = text
+        togaf = values.pop("togaf_entity", None)
+        if togaf not in pack.elements or str(pack.elements[togaf]["archimate"]).replace(" ", "") != archimate:
+            mapped = to_togaf.get(archimate)
+            if mapped is None:
+                unsupported.add(identifier)
+                plan["skipped"].append({"element": identifier, "type": archimate, "name": name, "reason": f"ArchiMate® {archimate} has no TOGAF® entity in the rule pack"})
+                continue
+            plan["types_mapped"].append({"element": identifier, "archimate": archimate, "togaf": mapped, **({"togaf_entity": togaf, "reason": "not a TOGAF® entity of this ArchiMate® type in the rule pack"} if togaf else {})})
+            togaf = mapped
+        base = identifier[3:] if identifier.startswith("id-") and ID_PATTERN.match(identifier[3:]) else identifier
+        eid = base if ID_PATTERN.match(base) else slug(base) or derived_id(togaf, name or "")
+        if eid != base:
+            plan["normalized"].append({"from": identifier, "to": eid})
+        existing = None
+        if eid in by_id:
+            if by_id[eid][1].get("type") != togaf:
+                problems.append(f"{at}: id {eid!r} is already a {by_id[eid][1].get('type')} in model/{by_id[eid][0]}.yaml, not a {togaf}")
+                continue
+            existing = eid
+        elif name and by_name.get((togaf, name.casefold())):
+            existing = by_name[(togaf, name.casefold())]
+            plan["duplicates"].append({"id": eid, "existing": existing, "reason": f"a {togaf} named {name!r} is already in the model"})
+        if existing in xml_ids.values():
+            problems.append(f"{at}: is the same model element as another exchange element ({existing!r})")
+            continue
+        xml_ids[identifier] = existing or eid
+        if existing:
+            layer, item = by_id[existing]
+            current = attributes_of(item)
+            entry = {"name": name, "description": exchange_text(node, "documentation", ns)}
+            for key, text in values.items():
+                if key in BUSINESS_FIELDS and item.get(key) in (None, "") and key in current:
+                    attrs.setdefault(key, text)  # the model keeps this business field under `attributes`; so does the import
+                else:
+                    entry[key] = kept_value(item.get(key), text) if key in BUSINESS_FIELDS else text
+            entry["attributes"] = {k: kept_value(current.get(k), v) for k, v in attrs.items()}
+            changes = merge_fields(item, entry, ("name", "description", "source", "gap", "gap_note") + BUSINESS_FIELDS + ("attributes",))
+            if changes:
+                plan["updated"].append({"id": existing, "type": togaf, "layer": layer, "changes": changes})
+                plan["changed"].add(layer)
+            else:
+                plan["unchanged"].append(existing)
+            continue
+        layer = pack.elements[togaf]["layer"]
+        if layer not in files:
+            files[layer] = yaml.safe_load(layer_file(layer, pack))
+        item = {"id": eid, "type": togaf, "name": name or eid}
+        description = exchange_text(node, "documentation", ns)
+        if description:
+            item["description"] = description
+        for key in ("gap", "gap_note"):
+            if values.get(key):
+                item[key] = values[key]
+        item["source"] = values.get("source") or default_source
+        for key in BUSINESS_FIELDS:
+            if values.get(key):
+                item[key] = exchange_scalar(values[key])
+        if attrs:
+            item["attributes"] = {k: exchange_scalar(v) for k, v in attrs.items()}
+        layer_data(files, layer)["elements"].append(item)
+        by_id[eid] = (layer, item)
+        by_name.setdefault((togaf, item["name"].casefold()), eid)
+        plan["added"].append({"id": eid, "type": togaf, "name": item["name"], "layer": layer})
+        plan["changed"].add(layer)
+    names = defaultdict(set)
+    for eid, (_, item) in by_id.items():
+        if isinstance(item.get("name"), str):
+            names[item["name"].strip().casefold()].add(eid)
+    resolve = Resolver(by_id, {}, {n: next(iter(ids)) for n, ids in names.items() if len(ids) == 1})
+    known = {}
+    for data in files.values():
+        for rel in (data.get("relationships") or []) if isinstance(data, dict) else []:
+            if isinstance(rel, dict):
+                known.setdefault(relationship_signature(rel), rel)
+    relationship_ids = {node.get("identifier") for node in root.findall(f"{q('relationships')}/{q('relationship')}")}
+    for i, node in enumerate(root.findall(f"{q('relationships')}/{q('relationship')}")):
+        identifier = node.get("identifier")
+        at = f"relationships[{i}]" + (f" ({identifier})" if identifier else "")
+        required = {"identifier": identifier, "source": node.get("source"), "target": node.get("target"), "xsi:type": node.get(xsi_type)}
+        missing = [a for a, v in required.items() if not v]
+        if missing:
+            problems.append(f"{at}: lacks the required {' and '.join(f'`{a}`' for a in missing)} attribute{'s' if len(missing) > 1 else ''}")
+            continue
+        typ = required["xsi:type"].rsplit(":", 1)[-1].lower()
+        if typ not in RELATIONSHIP_TYPES:
+            plan["relationships_skipped"].append({"relationship": identifier, "reason": f"{required['xsi:type']} is not a relationship type the model holds"})
+            continue
+        ends_found = {}
+        for end in ("source", "target"):
+            ref = required[end]
+            if ref in unsupported or ref in relationship_ids:
+                ends_found[end] = None
+                continue
+            found = xml_ids.get(ref) or resolve(ref[3:] if ref.startswith("id-") else ref) or resolve(ref)
+            if found is None:
+                problems.append(f"{at}: {end} {ref!r} is not an element in the exchange file, nor an element id or unique name in the model")
+            ends_found[end] = found or False
+        if False in ends_found.values():
+            continue
+        if None in ends_found.values():
+            plan["relationships_skipped"].append({"relationship": identifier, "reason": "an end is a relationship or an element the import skipped"})
+            continue
+        s, t = ends_found["source"], ends_found["target"]
+        rel = {"source": s, "type": typ, "target": t}
+        if exchange_text(node, "name", ns):
+            rel["label"] = exchange_text(node, "name", ns)
+        access = node.get("accessType")
+        if access is not None:
+            modes = {v: k for k, v in ACCESS_TYPES.items()}
+            if typ != "access" or access not in modes:
+                problems.append(f"{at}: accessType {access!r} applies only to an Access relationship, as one of {', '.join(modes)}")
+                continue
+            rel["access"] = modes[access]
+        attrs = {}
+        for prop_name, text in exchange_properties(node, ns, definitions, at, problems):
+            if prop_name == "basis":
+                rel["basis"] = text
+            elif prop_name.startswith("attributes."):
+                attrs[prop_name.split(".", 1)[1]] = text
+            elif prop_name in EXCHANGE_PROPERTIES or prop_name in STRUCTURAL_KEYS:
+                plan["ignored_properties"].append({"relationship": identifier, "property": prop_name, "reason": "not a relationship field the exchange file can set"})
+            else:
+                attrs[prop_name] = text
+        text = f"{s} -[{typ}{':' + rel['label'] if rel.get('label') else ''}]-> {t}"
+        existing = known.get(relationship_signature(rel))
+        if existing is not None:
+            current = attributes_of(existing)
+            entry = {k: rel[k] for k in ("basis", "access") if k in rel}
+            entry["attributes"] = {k: kept_value(current.get(k), v) for k, v in attrs.items()}
+            changes = merge_fields(existing, entry, ("basis", "access", "attributes"))
+            if changes:
+                layer = next(layer for layer, data in files.items() if isinstance(data, dict) and any(r is existing for r in data.get("relationships") or []))
+                plan["relationships_updated"].append({"relationship": text, "layer": layer, "changes": changes})
+                plan["changed"].add(layer)
+            else:
+                plan["relationships_skipped"].append({"relationship": text, "reason": "already in the model, unchanged"})
+            continue
+        if attrs:
+            rel["attributes"] = {k: exchange_scalar(v) for k, v in attrs.items()}
+        layer = by_id[s][0]
+        layer_data(files, layer)["relationships"].append(rel)
+        known[relationship_signature(rel)] = rel
+        plan["relationships_added"].append({"relationship": text, "layer": layer})
+        plan["changed"].add(layer)
+    if problems:
+        raise IntakeError(label, problems)
+    return plan
+
+
+def run_import_archimate(args) -> int:
+    repository, source = Path(args.repository), Path(args.source)
+    pack, model, findings = load(args.repository, args.rule_pack)
+    refusal = require_clean_model(repository, pack, model, findings, "import-archimate")
+    if refusal:
+        print(json.dumps(refusal, indent=2))
+        return 1
+    root, ns = read_exchange(source)
+    plan = plan_import_archimate(model, pack, root, ns, source.name)
+    lists = ("added", "updated", "unchanged", "duplicates", "normalized", "types_mapped", "skipped", "ignored_properties",
+             "relationships_added", "relationships_updated", "relationships_skipped")
+    result = {"ok": True, "dry_run": bool(args.dry_run), "source": str(source), "namespace": ns,
+              "summary": {("elements_" + k if k in ("added", "updated", "unchanged", "skipped") else k): len(plan[k]) for k in lists},
+              **{k: plan[k] for k in lists}}
+    return apply_intake(repository, pack, model, plan, args.dry_run, "pre-import-archimate", result)
+
+
 DECISION_ORIGINS = {"sa": "Winston (Solution Architect)", "po": "Sofia (Product Owner)", "arb": "Architecture Review Board"}
 DECISION_TOP_KEYS = {"from", "by", "date", "work_package", "summary", "decisions", "waivers", "change_requests", "work_packages", "questions_closed"}
 DECISION_SECTIONS = ("decisions", "waivers", "change_requests", "work_packages", "questions_closed")
@@ -5544,6 +5848,11 @@ def main(argv=None) -> int:
     ingest.add_argument("--rule-pack")
     ingest.add_argument("--source", required=True, help="JSON (or YAML) {source?, elements, relationships, open_questions}, or CSV with one record a row")
     ingest.add_argument("--dry-run", action="store_true", help="preview the additions, updates and duplicates with a YAML diff and the post-merge check; write nothing")
+    archimate_import = sub.add_parser("import-archimate", help="merge an Open Group ArchiMate® Model Exchange File (3.1 or 3.2) into model/*.yaml, checked against the rule pack")
+    archimate_import.add_argument("source", metavar="path.xml", help="the exchange file, such as one `export --format archimate-xml` or Archi wrote")
+    archimate_import.add_argument("--repository", required=True)
+    archimate_import.add_argument("--rule-pack")
+    archimate_import.add_argument("--dry-run", action="store_true", help="preview the additions and updates with a YAML diff and the post-merge check; write nothing")
     decision = sub.add_parser("ingest-decision", help="import a return receipt (ADRs, building block selections, waivers, change requests, work package status, closed questions) from Winston, Sofia or the review board")
     decision.add_argument("--repository", required=True)
     decision.add_argument("--rule-pack")
@@ -5578,7 +5887,7 @@ def main(argv=None) -> int:
     if args.command == "handoff" and args.target not in ("ba", "pm") and not (args.work_package or args.all or args.list):
         handoff.error("one of the arguments --work-package --all --list is required (or --target ba or --target pm)")
     commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff, "promote": run_promote, "gate-check": run_gate_check, "impact": run_impact,
-                "ingest": run_ingest, "ingest-decision": run_ingest_decision, "migrate-rules": run_migrate_rules}
+                "ingest": run_ingest, "import-archimate": run_import_archimate, "ingest-decision": run_ingest_decision, "migrate-rules": run_migrate_rules}
     try:
         return commands[args.command](args)
     except InputError as exc:

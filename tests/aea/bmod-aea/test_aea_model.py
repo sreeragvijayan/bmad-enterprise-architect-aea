@@ -950,5 +950,263 @@ class AeaModelTest(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
+class ImportArchimateTest(unittest.TestCase):
+    """`import-archimate`: Model Exchange XML merged into model/*.yaml, and the export -> import -> check round trip."""
+
+    write = AeaModelTest.write
+    run_cli = AeaModelTest.run_cli
+    NS = aea_model.ARCHIMATE_NS
+    XSI = aea_model.XSI_NS
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name) / "a"
+        self.repo.mkdir()
+        self.write(self.rich_model())
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def rich_model():
+        model = valid_model()
+        cap = model["strategy"]["elements"][0]
+        cap.update({"gap": "enhanced", "gap_note": "self-service", "cost_estimate": 1200000})
+        cap["attributes"] = {"source": "attribute named like a reserved property", "owner": "Jane Doe", "tags": ["digital", "retail"], "critical": True}
+        rel = model["business"]["relationships"][0]
+        rel.update({"basis": "inferred", "attributes": {"criticality": "high"}})
+        model["business"]["elements"][0]["attributes"] = {"readiness": "conditional"}  # a business field kept under `attributes`
+        return model
+
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = aea_model.main(list(argv))
+        text = out.getvalue() or err.getvalue()
+        return code, (json.loads(text) if text.strip() else None)
+
+    def export(self, repo=None) -> Path:
+        repo = repo or self.repo
+        code, result = self.run_cli("export", "--repository", str(repo), "--format", "archimate-xml")
+        self.assertEqual(code, 0, result)
+        return repo / "exports" / "archimate-model.xml"
+
+    def import_xml(self, xml, *extra, repo=None):
+        path = xml if isinstance(xml, Path) else Path(self.tmp.name) / "in.xml"
+        if not isinstance(xml, Path):
+            path.write_text(xml, encoding="utf-8")
+        return self.cli("import-archimate", str(path), "--repository", str(repo or self.repo), *extra)
+
+    def fresh_repo(self) -> Path:
+        repo = Path(self.tmp.name) / "b"
+        code, result = self.run_cli("init", "--repository", str(repo))
+        self.assertEqual(code, 0, result)
+        return repo
+
+    def layers(self, repo=None) -> dict:
+        return {p.stem: p.read_text(encoding="utf-8") for p in sorted(((repo or self.repo) / "model").glob("*.yaml"))}
+
+    def element(self, eid, repo=None) -> dict:
+        for p in ((repo or self.repo) / "model").glob("*.yaml"):
+            for el in (yaml.safe_load(p.read_text(encoding="utf-8")) or {}).get("elements") or []:
+                if el["id"] == eid:
+                    return el
+        return None
+
+    def exchange(self, elements="", relationships="", definitions="", ns=None) -> str:
+        return (f'<?xml version="1.0" encoding="utf-8"?>\n<model xmlns="{ns or self.NS}" xmlns:xsi="{self.XSI}" identifier="id-m">'
+                f"<name>m</name><elements>{elements}</elements><relationships>{relationships}</relationships>"
+                f"<propertyDefinitions>{definitions}</propertyDefinitions></model>")
+
+    # ------------------------------------------------------------ unit
+
+    def test_cli_is_wired(self):
+        code, result = self.import_xml(self.exchange(), "--dry-run")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["dry_run"])
+        self.assertEqual(result["summary"]["elements_added"], 0)
+        self.assertIs(aea_model.main.__globals__["run_import_archimate"], aea_model.run_import_archimate)
+
+    def test_malformed_xml_is_an_input_error(self):
+        code, result = self.import_xml("<model><elements>")
+        self.assertEqual(code, 2)
+        self.assertIn("malformed XML", result["error"])
+
+    def test_wrong_root_or_namespace_is_an_input_error(self):
+        code, result = self.import_xml(self.exchange(ns="http://example.com/not-archimate"))
+        self.assertEqual(code, 2)
+        self.assertIn("Model Exchange", result["error"])
+
+    def test_doctype_is_refused(self):
+        code, result = self.import_xml('<?xml version="1.0"?><!DOCTYPE model [<!ENTITY x "y">]>' + self.exchange()[self.exchange().index("<model"):])
+        self.assertEqual(code, 2)
+        self.assertIn("document type declaration", result["error"])
+
+    def test_missing_required_attributes_are_listed(self):
+        xml = self.exchange(
+            elements='<element xsi:type="Goal"><name>No id</name></element><element identifier="id-x"><name>No type</name></element>',
+            relationships='<relationship identifier="r1" xsi:type="Serving" target="id-cap-kyc"/><relationship source="id-cap-kyc" target="id-cap-kyc"/>')
+        before = self.layers()
+        code, result = self.import_xml(xml)
+        self.assertEqual(code, 2)
+        problems = "\n".join(result["problems"])
+        self.assertIn("elements[0]: lacks the required `identifier` attribute", problems)
+        self.assertIn("elements[1] (id-x): lacks the required `xsi:type` attribute", problems)
+        self.assertIn("relationships[0] (r1): lacks the required `source` attribute", problems)
+        self.assertIn("lacks the required `identifier` and `xsi:type` attributes", problems)
+        self.assertEqual(before, self.layers())
+
+    def test_unknown_property_definition_is_an_input_error(self):
+        xml = self.exchange(elements=f'<element identifier="id-goal-new" xsi:type="Goal"><name>G</name><properties><property propertyDefinitionRef="nope"><value>v</value></property></properties></element>')
+        code, result = self.import_xml(xml)
+        self.assertEqual(code, 2)
+        self.assertIn("'nope'", result["problems"][0])
+
+    def test_type_mapped_from_archimate_when_togaf_entity_missing_or_invalid(self):
+        defs = '<propertyDefinition identifier="p1" type="string"><name>togaf_entity</name></propertyDefinition>'
+        xml = self.exchange(definitions=defs, elements=(
+            '<element identifier="id-ou-risk" xsi:type="BusinessActor"><name>Risk</name></element>'
+            '<element identifier="id-ou-audit" xsi:type="BusinessActor"><name>Audit</name><properties>'
+            '<property propertyDefinitionRef="p1"><value>Goal</value></property></properties></element>'
+            '<element identifier="id-actor-clerk" xsi:type="BusinessActor"><name>Clerk</name><properties>'
+            '<property propertyDefinitionRef="p1"><value>Actor</value></property></properties></element>'))
+        code, result = self.import_xml(xml)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.element("ou-risk")["type"], "Organization Unit")  # first TOGAF® entity the pack maps to Business Actor
+        self.assertEqual(self.element("ou-audit")["type"], "Organization Unit")  # Goal is not a Business Actor: mapped instead
+        self.assertEqual(self.element("actor-clerk")["type"], "Actor")  # valid togaf_entity restored
+        mapped = {m["element"]: m for m in result["types_mapped"]}
+        self.assertEqual(set(mapped), {"id-ou-risk", "id-ou-audit"})
+        self.assertEqual(mapped["id-ou-audit"]["togaf_entity"], "Goal")
+        self.assertEqual(self.element("ou-risk")["source"], "ArchiMate® exchange import, in.xml")
+        self.assertTrue(all(a["layer"] == "business" for a in result["added"]))
+
+    def test_matched_by_type_and_name_and_relationships_by_name(self):
+        xml = self.exchange(
+            elements='<element identifier="id-9f1E" xsi:type="Capability"><name>identity verification</name><documentation>Checks who the customer is</documentation></element>',
+            relationships='<relationship identifier="r1" xsi:type="Association" source="Group Operations" target="id-9f1E"><name>owns</name></relationship>'
+                          '<relationship identifier="r2" xsi:type="Serving" source="id-9f1E" target="vs-acquire-apply"/>')
+        code, result = self.import_xml(xml)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["duplicates"][0]["existing"], "cap-kyc")
+        self.assertEqual(result["summary"]["elements_added"], 0)
+        self.assertEqual(result["updated"][0]["changes"]["description"]["to"], "Checks who the customer is")
+        self.assertEqual(result["relationships_skipped"][0]["reason"], "already in the model, unchanged")
+        self.assertEqual(result["relationships_added"], [{"relationship": "cap-kyc -[serving]-> vs-acquire-apply", "layer": "strategy"}])
+
+    def test_unsupported_types_are_skipped_with_their_relationships(self):
+        xml = self.exchange(
+            elements='<element identifier="j1" xsi:type="AndJunction"/>',
+            relationships='<relationship identifier="r1" xsi:type="Flow" source="j1" target="id-proc-check-id"/>'
+                          '<relationship identifier="r2" xsi:type="Association" source="r1" target="id-proc-check-id"/>')
+        code, result = self.import_xml(xml)
+        self.assertEqual(code, 0, result)
+        self.assertEqual([s["element"] for s in result["skipped"]], ["j1"])
+        self.assertEqual([s["relationship"] for s in result["relationships_skipped"]], ["r1", "r2"])
+
+    def test_dangling_relationship_end_is_an_input_error(self):
+        code, result = self.import_xml(self.exchange(relationships='<relationship identifier="r1" xsi:type="Flow" source="id-nowhere" target="id-cap-kyc"/>'))
+        self.assertEqual(code, 2)
+        self.assertIn("source 'id-nowhere'", result["problems"][0])
+
+    def test_merged_model_failing_check_writes_nothing(self):
+        before = self.layers()
+        xml = self.exchange(relationships='<relationship identifier="r1" xsi:type="Assignment" source="id-drv-churn" target="id-proc-check-id"/>')
+        code, result = self.import_xml(xml)
+        self.assertEqual(code, 1)
+        self.assertFalse(result["ok"])
+        self.assertIn("nothing was written", result["reason"])
+        self.assertIn("not-in-rule-pack", {f["rule"] for f in result["findings"]})
+        self.assertEqual(before, self.layers())
+        self.assertFalse((self.repo / "history").exists())
+
+    def test_refuses_a_model_that_already_fails_check(self):
+        model = self.rich_model()
+        model["business"]["elements"][0]["type"] = "Nonsense"
+        self.write(model)
+        code, result = self.import_xml(self.exchange())
+        self.assertEqual(code, 1)
+        self.assertIn("before import-archimate", result["reason"])
+
+    # ------------------------------------------------------------ round trip
+
+    def test_round_trip_into_the_same_repository_changes_nothing(self):
+        before = self.layers()
+        code, result = self.import_xml(self.export())
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["summary"]["elements_unchanged"], 12)
+        self.assertEqual((result["summary"]["elements_updated"], result["summary"]["relationships_updated"], result["summary"]["relationships_added"]), (0, 0, 0))
+        self.assertEqual(result["changed_files"], [])
+        self.assertIn("nothing to change", result["notice"])
+        self.assertEqual(before, self.layers())
+        self.assertFalse((self.repo / "history").exists())
+
+    def test_round_trip_into_a_fresh_repository_restores_fields_and_attributes(self):
+        xml = self.export()
+        fresh = self.fresh_repo()
+        code, result = self.import_xml(xml, repo=fresh)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["summary"]["elements_added"], 12)
+        self.assertEqual(result["summary"]["relationships_added"], 13)
+        self.assertTrue(result["check"]["ok"])
+        cap = self.element("cap-onboarding", fresh)
+        self.assertEqual((cap["type"], cap["source"], cap["gap"], cap["gap_note"], cap["cost_estimate"]),
+                         ("Business Capability", "vision 2.1", "enhanced", "self-service", 1200000))
+        self.assertEqual(cap["attributes"], {"source": "attribute named like a reserved property", "owner": "Jane Doe", "tags": "digital; retail", "critical": True})
+        self.assertEqual(self.element("ou-retail", fresh)["readiness"], "conditional")
+        rel = next(r for r in yaml.safe_load((fresh / "model" / "business.yaml").read_text(encoding="utf-8"))["relationships"] if r["source"] == "ou-retail" and r["target"] == "cap-onboarding")
+        self.assertEqual((rel["label"], rel["basis"], rel["attributes"]), ("owns", "inferred", {"criticality": "high"}))
+        code, check = self.run_cli("check", "--repository", str(fresh))
+        self.assertEqual(code, 0, check["findings"])
+        self.assertEqual(xml.read_bytes(), self.export(fresh).read_bytes())  # the import loses nothing the export carries
+        import xml.etree.ElementTree as ET
+        names = [d.findtext(f"{{{self.NS}}}name") for d in ET.parse(fresh / "exports" / "archimate-model.xml").getroot().iter(f"{{{self.NS}}}propertyDefinition")]
+        self.assertEqual(len(names), len(set(names)))  # no duplicate property definitions
+        self.assertIn("attributes.source", names)
+
+    def test_round_trip_dry_run_writes_nothing(self):
+        xml = self.export()
+        text = xml.read_text(encoding="utf-8").replace("<value xml:lang=\"en\">enhanced</value>", "<value xml:lang=\"en\">new</value>").replace("Jane Doe", "Sam Roe")
+        before = self.layers()
+        code, result = self.import_xml(text, "--dry-run")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["dry_run"])
+        changes = result["updated"][0]["changes"]
+        self.assertEqual(result["updated"][0]["id"], "cap-onboarding")
+        self.assertEqual(changes["gap"], {"from": "enhanced", "to": "new"})
+        self.assertEqual(changes["attributes.owner"], {"from": "Jane Doe", "to": "Sam Roe"})
+        self.assertNotIn("attributes.tags", changes)  # a list exported as "a; b" is the model's own value
+        self.assertEqual(result["changed_files"], ["model/strategy.yaml"])
+        self.assertIn("+      owner: Sam Roe", result["preview"]["model/strategy.yaml"])
+        self.assertEqual(result["check"], {"ok": True, "error": 0, "warning": 0, "info": 0})
+        self.assertEqual(before, self.layers())
+        self.assertFalse((self.repo / "history").exists())
+
+    def test_round_trip_apply_archives_then_writes_and_checks(self):
+        xml = self.export().read_text(encoding="utf-8")
+        defs_end = xml.index("</propertyDefinitions>")
+        xml = (xml[:defs_end] + '<propertyDefinition identifier="pd-x-lifecycle" type="string"><name>lifecycle</name></propertyDefinition>' + xml[defs_end:])
+        xml = xml.replace("http://www.opengroup.org/xsd/archimate/3.0/", "http://www.opengroup.org/xsd/archimate/3.1/")
+        xml = xml.replace("</elements>", '<element identifier="id-app-crm" xsi:type="ApplicationComponent"><name>CRM</name><properties>'
+                                         '<property propertyDefinitionRef="pd-togaf-entity"><value>Physical Application Component</value></property>'
+                                         '<property propertyDefinitionRef="pd-x-lifecycle"><value>retiring</value></property></properties></element></elements>')
+        xml = xml.replace("</relationships>", '<relationship identifier="r-new" xsi:type="Realization" source="id-app-crm" target="id-cap-kyc">'
+                                              '<properties><property propertyDefinitionRef="pd-x-lifecycle"><value>2027</value></property></properties></relationship></relationships>')
+        before = (self.repo / "model" / "strategy.yaml").read_text(encoding="utf-8")
+        code, result = self.import_xml(xml)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["namespace"], "http://www.opengroup.org/xsd/archimate/3.1/")
+        self.assertEqual(result["added"], [{"id": "app-crm", "type": "Physical Application Component", "name": "CRM", "layer": "application"}])
+        snapshot = Path(result["snapshot"])
+        self.assertTrue(snapshot.name.startswith("pre-import-archimate-"))
+        self.assertEqual((snapshot / "model" / "strategy.yaml").read_text(encoding="utf-8"), before)
+        self.assertFalse((snapshot / "model" / "application.yaml").exists())
+        self.assertEqual(self.element("app-crm")["attributes"], {"lifecycle": "retiring"})
+        rels = yaml.safe_load((self.repo / "model" / "application.yaml").read_text(encoding="utf-8"))["relationships"]
+        self.assertEqual(rels, [{"source": "app-crm", "type": "realization", "target": "cap-kyc", "attributes": {"lifecycle": 2027}}])
+        code, check = self.run_cli("check", "--repository", str(self.repo))
+        self.assertEqual(code, 0, check["findings"])
+
+
 if __name__ == "__main__":
     unittest.main()
