@@ -37,7 +37,9 @@ Commands, each printing one JSON object on stdout:
             --status unverified), --entities lists the TOGAF® entity types a model may use
   snapshot  saves the model's elements and open questions to --out, for a later diff
   diff      elements added, removed, renamed and changed, and open questions resolved, since --since;
-            with --phase, what was added or changed outside that phase's layers and types
+            with --phase, what was added or changed outside that phase's layers and types; with --phase h,
+            `change_attribution` splits those into change_ref-tagged (CR-attributed) items and unattributed
+            drift; --format json (default) | text | md, --out writes it to a file
   schema    prints the shape of a layer file (not JSON: the annotated YAML itself)
   publish   consolidated Word (.docx) packs from the model and its diagrams (aea_publish.py beside this script) to
             <repository>/publish/ or --out: `executive` (Architecture-Definition-and-Roadmap.docx, for the
@@ -125,6 +127,18 @@ Commands, each printing one JSON object on stdout:
             shortest path, the trust zones and channel tags of everything affected, and the Plateaus the affected Work
             Packages complete towards. --initiative scopes the model first; --format json (default), text or md;
             --out writes to a file. Reads the model as it is: no schema additions. An unknown id exits 2
+  audit     drift between the model and a codebase --workspace (default: the repository's parent folder):
+            `unmodeled-service` (services/* and apps/* folders, package.json, pyproject.toml, Cargo.toml, go.mod,
+            pom.xml, Dockerfile and docker-compose services matching no Application Component or Node by id, name
+            or alias attribute), `contract-drift` and `iac-drift` (ar-* references, aea_element names and trust-zone
+            declarations in OpenAPI/AsyncAPI contracts and .tf, .tfvars, compose and infra/, iac/, terraform/, k8s/,
+            deploy/ YAML or JSON that the model does not hold), `trust-zone-violation` (cardholder data indicators
+            outside a restricted or CDE zone, zones contradicting the model's, artifacts linking zones no modeled
+            relationship crosses; error when unencrypted or a restricted boundary is involved) and
+            `stale-work-package` (a planned Work Package whose new elements the workspace already implements, a
+            completed one whose eliminated elements are still there). Hidden folders, virtual environments,
+            node_modules, build output, history/ and views/ are skipped. --format json (default), text or md; --out
+            writes to a file. Exit 1 on error findings or a model with schema errors
 
 check, gate-check, impact, render, publish and handoff take --initiative <id>: the model cut to the shared enterprise elements (tagged with
 no `initiative` or `initiatives`) plus those tagged with <id>, an id from the `initiatives` registry in
@@ -158,7 +172,7 @@ script, with a `notice` and a structured warning ({code: legacy-rule-pack, sever
 reason, skipped, action}) on stderr and in the `warnings` of check, init, rules, gate-check, ingest and
 ingest-decision.
 
-Exit 0 on success (check: no errors; gate-check: no gate fails), 1 when check, gate-check, render, export, publish,
+Exit 0 on success (check and audit: no errors; gate-check: no gate fails), 1 when check, audit, gate-check, render, export, publish,
 handoff or trace finds problems, 2 on a usage or input error.
 """
 
@@ -168,8 +182,10 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import sys
+import tomllib
 from collections import Counter, defaultdict, deque
 from functools import lru_cache
 from pathlib import Path
@@ -1114,6 +1130,204 @@ def check_plateau_sequence(model: Model, pack: RulePack, findings: list):
                 hint=f"Move `{a}`'s Deliverables to Plateau `{pb}` or earlier, move `{b}` later, or drop the dependency if `{b}` does not need `{a}` first."))
 
 
+# Typed `flow` attributes: each typed key, then the aliases read when it is absent, first present wins.
+FLOW_ATTRIBUTE_ALIASES = {
+    "message_key": ("message_key", "message_type", "message", "topic"),
+    "contract_id": ("contract_id", "contract"),
+    "latency_budget": ("latency_budget", "latency_budget_ms", "hop_latency_ms", "hop_latency"),
+}
+HOP_LATENCY_KEYS = ("latency_ms", "hop_latency_ms", "hop_latency")  # a flow's own hop latency, first present wins
+BUDGET_KEYS = ("latency_budget_ms", "max_latency_ms", "target_latency_ms", "latency_budget")  # an end-to-end budget
+CONTRACT_PREFIX = "ar-"
+HOP_WALK_LIMIT = 20000  # path expansions per budget, so a dense flow graph cannot stall `check`
+_DURATION = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*(ms|s)?\s*$", re.IGNORECASE)
+
+
+def duration_ms(value) -> float | None:
+    """A latency as milliseconds: a number (taken as ms), or text such as `250`, `250ms`, `250 ms` or `1.5s`; None when
+    it does not parse (booleans, lists, other units)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        m = _DURATION.match(value)
+        if m:
+            return float(m.group(1)) * (1000.0 if (m.group(2) or "ms").lower() == "s" else 1.0)
+    return None
+
+
+def first_present(attrs: dict, keys: tuple):
+    """(key, value) for the first of `keys` set in `attrs`, else (None, None)."""
+    return next(((k, attrs[k]) for k in keys if k in attrs), (None, None))
+
+
+def flow_attributes(rel: dict) -> dict:
+    """A `flow` relationship's typed attributes, aliases resolved: `message_key` and `contract_id` as given, and
+    `latency_budget` in milliseconds (None when absent or unparseable). Empty for any other relationship type."""
+    if rel.get("type") != "flow":
+        return {}
+    attrs = attributes_of(rel)
+    typed = {}
+    for key in ("message_key", "contract_id"):
+        _, value = first_present(attrs, FLOW_ATTRIBUTE_ALIASES[key])
+        if value is not None:
+            typed[key] = value
+    _, budget = first_present(attrs, FLOW_ATTRIBUTE_ALIASES["latency_budget"])
+    if budget is not None:
+        typed["latency_budget"] = duration_ms(budget)
+    return typed
+
+
+def hop_ms(rel: dict) -> float:
+    """A flow's hop latency in milliseconds (`latency_ms`, else `hop_latency_ms` / `hop_latency`); 0 when not stated
+    or not a non-negative duration (the malformed value is reported by check_flow_relationships)."""
+    _, value = first_present(attributes_of(rel), HOP_LATENCY_KEYS)
+    ms = duration_ms(value) if value is not None else None
+    return ms if ms is not None and ms >= 0 else 0.0
+
+
+def budget_of(item: dict) -> tuple[str | None, float | None]:
+    """(key, milliseconds) of the end-to-end latency budget an element or flow states, first of BUDGET_KEYS; the
+    milliseconds are None when the value is not a positive duration."""
+    key, value = first_present(attributes_of(item), BUDGET_KEYS)
+    if key is None:
+        return None, None
+    ms = duration_ms(value)
+    return key, (ms if ms is not None and ms > 0 else None)
+
+
+def rel_label(rel: dict) -> str:
+    return f"{rel.get('source')} -[{rel.get('type')}]-> {rel.get('target')}"
+
+
+def known_identifiers(model: Model) -> set[str]:
+    """Every element id and every text element attribute value (lists flattened), lower-cased: what a flow's
+    `contract_id` may name."""
+    found = set()
+    def add(value):
+        if isinstance(value, (list, tuple, set)):
+            for v in value:
+                add(v)
+        elif isinstance(value, dict):
+            for v in value.values():
+                add(v)
+        elif isinstance(value, str) and value.strip():
+            found.add(value.strip().lower())
+    for eid, el in model.elements.items():
+        found.add(str(eid).strip().lower())
+        add(list(attributes_of(el).values()))
+    return found
+
+
+def longest_hop_chain(out_edges: dict, start: str, allowed: set | None = None, avoid: frozenset = frozenset()) -> tuple[float, list[dict]]:
+    """The slowest simple path of flows from `start` (summed hop_ms, the flows on it), each node visited at most once
+    per path so a cyclic flow graph ends; `allowed` limits the nodes a path may enter and `avoid` names nodes it may
+    never enter. Iterative, with a cap on path
+    expansions (HOP_WALK_LIMIT)."""
+    best: tuple[float, list[dict]] = (0.0, [])
+    stack = [(start, 0.0, [], frozenset([start]) | avoid)]
+    expansions = 0
+    while stack and expansions < HOP_WALK_LIMIT:
+        node, total, path, seen = stack.pop()
+        expansions += 1
+        if total > best[0]:
+            best = (total, path)
+        for rel in out_edges.get(node, ()):
+            nxt = rel["target"]
+            if nxt in seen or (allowed is not None and nxt not in allowed):
+                continue
+            stack.append((nxt, total + hop_ms(rel), path + [rel], seen | {nxt}))
+    return best
+
+
+def scope_members(model: Model, parent: str) -> set[str]:
+    """`parent` and everything it composes or aggregates, transitively (cycle-safe)."""
+    members, queue = {parent}, [parent]
+    while queue:
+        node = queue.pop()
+        for rel in model.relationships:
+            if rel.get("source") == node and rel.get("type") in ("composition", "aggregation") and rel.get("target") in model.elements and rel["target"] not in members:
+                members.add(rel["target"])
+                queue.append(rel["target"])
+    return members
+
+
+def check_flow_relationships(model: Model, findings: list):
+    """Typed `flow` attributes and hop budgets. Each latency attribute on a flow must be a positive duration
+    (`flow-latency`); a `contract_id` naming an `ar-` contract must match an element id or element attribute
+    (`flow-contract`); and a chain of flows whose summed hop latency (`latency_ms`) exceeds the budget its parent
+    element (over the flows among what it composes or aggregates, or downstream of it when it composes nothing) or
+    its first flow states is reported (`flow-hop-budget`). Flows without these attributes raise nothing."""
+    flows = [r for r in model.relationships if r.get("type") == "flow" and r.get("source") in model.elements and r.get("target") in model.elements]
+    if not flows:
+        return
+    identifiers = None
+    for rel in flows:
+        attrs, label, file = attributes_of(rel), rel_label(rel), rel.get("_file")
+        for key in dict.fromkeys(FLOW_ATTRIBUTE_ALIASES["latency_budget"] + BUDGET_KEYS + HOP_LATENCY_KEYS):
+            if key not in attrs:
+                continue
+            ms = duration_ms(attrs[key])
+            if ms is None or ms <= 0:
+                findings.append(finding(
+                    "warning", "flow-latency", f"{label}: `{key}` {attrs[key]!r} is not a positive duration",
+                    file=file, relationship=label,
+                    hint="Give a number of milliseconds greater than 0, or text such as `250ms` or `1.5s`."))
+        typed = flow_attributes(rel)
+        for key in ("message_key", "contract_id"):
+            if key in typed and not isinstance(typed[key], (str, int, float)):
+                findings.append(finding("warning", "flow-attribute", f"{label}: `{key}` should be a single identifier, not {type(typed[key]).__name__}", file=file, relationship=label))
+        contract = typed.get("contract_id")
+        if isinstance(contract, str) and contract.strip().lower().startswith(CONTRACT_PREFIX):
+            if identifiers is None:
+                identifiers = known_identifiers(model.full or model)
+            if contract.strip().lower() not in identifiers:
+                findings.append(finding(
+                    "warning", "flow-contract", f"{label}: contract `{contract}` is not modeled: no element id or element attribute names it",
+                    file=file, relationship=label,
+                    hint=f"Model the contract's element or record `{contract}` in its provider's attributes (say `ar_id`), or correct the id."))
+
+    out_edges: dict[str, list[dict]] = {}
+    for rel in flows:
+        out_edges.setdefault(rel["source"], []).append(rel)
+
+    def report(total, path, budget_key, budget, **where):
+        hops = " → ".join([path[0]["source"]] + [r["target"] for r in path])
+        findings.append(finding(
+            "warning", "flow-hop-budget",
+            f"{where.pop('subject')}: hop latency {total:g} ms along {hops} exceeds its `{budget_key}` of {budget:g} ms",
+            hop_latency_ms=total, budget_ms=budget, path=[rel_label(r) for r in path],
+            hint="Cut a hop's latency, drop a hop, or raise the budget if the target has changed.", **where))
+
+    for eid, el in model.elements.items():
+        key, budget = budget_of(el)
+        if key is not None and budget is None:
+            findings.append(finding(
+                "warning", "flow-latency", f"`{eid}`: `{key}` {attributes_of(el)[key]!r} is not a positive duration",
+                file=el["_file"], element=eid, hint="Give a number of milliseconds greater than 0, or text such as `250ms` or `1.5s`."))
+        if budget is None:
+            continue
+        members = scope_members(model, eid)
+        if len(members) > 1:
+            starts, allowed = sorted(n for n in members if n in out_edges), members
+        else:
+            starts, allowed = [eid], None
+        total, path = max((longest_hop_chain(out_edges, s, allowed) for s in starts), key=lambda r: r[0], default=(0.0, []))
+        if path and total > budget:
+            report(total, path, key, budget, subject=f"`{eid}`", file=el["_file"], element=eid)
+
+    for rel in flows:
+        key, budget = budget_of(rel)
+        if budget is None:
+            continue
+        rest, tail = longest_hop_chain(out_edges, rel["target"], None, frozenset([rel["source"]]))
+        total, path = hop_ms(rel) + rest, [rel] + tail
+        if total > budget:
+            label = rel_label(rel)
+            report(total, path, key, budget, subject=label, file=rel.get("_file"), relationship=label)
+
+
 def matches(element: dict, names, pack: RulePack) -> bool:
     """A rule pack type list names TOGAF entities (the model's `type`) or ArchiMate elements."""
     return element.get("type") in names or archimate_type(element, pack) in names
@@ -1333,6 +1547,8 @@ def run_checks(model: Model, pack: RulePack, phase: str | None, findings: list) 
     check_initiative_tags(model, findings)
     check_initiative_collisions(model, pack, findings)
     check_plateau_sequence(model, pack, findings)
+    check_flow_relationships(model, findings)
+    check_dispensations(model, findings)
     if not phase:
         return []
     check_completeness(model, pack, phase, findings)
@@ -3083,6 +3299,57 @@ def record_active(element: dict, today) -> bool:
     return not (words & RECORD_INACTIVE) and not (expires and expires < today)
 
 
+# First-class dispensations (v1.9.0): a DSn record may carry `principle`, `granted_by`, `conditions`, `expires` and `status`
+# (top level or under `attributes`). `check` warns when one has lapsed or was never ratified; a bare legacy record is left alone.
+DISPENSATION_FIELDS = ("principle", "principles", "granted_by", "conditions", "expires", "expiry", "status")
+DISPENSATION_APPROVER_KEYS = ("granted_by", "decided_by", "approved_by", "ratified_by")
+DISPENSATION_UNRATIFIED = {"unratified", "pending_ratification", "pending-ratification", "pending ratification", "requested", "pending", "proposed"}
+DISPENSATION_CLOSED = RECORD_INACTIVE - {"expired"}
+DISPENSATION_REF = re.compile(r"^DS-?\d+$", re.IGNORECASE)
+
+
+def is_dispensation(element: dict) -> bool:
+    """A Phase G or H dispensation or waiver (governance_kind), or any record whose source names a `DSn` label."""
+    if governance_kind(element) == "dispensation":
+        return True
+    return any(DISPENSATION_REF.match(p.strip()) for p in str(element.get("source", "")).split(","))
+
+
+def dispensation_fields(element: dict) -> dict:
+    """The dispensation's own fields, read from the top level and then `attributes` (which wins)."""
+    top = {k: element[k] for k in DISPENSATION_FIELDS + DISPENSATION_APPROVER_KEYS if element.get(k) not in (None, "", [], {})}
+    return {**top, **attributes_of(element)}
+
+
+def check_dispensations(model: Model, findings: list, today=None):
+    """`dispensation-expired` for a dispensation past its `expires` date or with status `expired`; `dispensation-unratified`
+    for a live one whose status awaits ratification or that names no approver (`granted_by`, or `decided_by`, `approved_by`,
+    `ratified_by`). Revoked or otherwise closed dispensations, and records carrying none of the dispensation fields, raise nothing."""
+    import datetime as dt
+    today = today or dt.date.today()
+    for eid, el in model.elements.items():
+        if not is_dispensation(el):
+            continue
+        fields = dispensation_fields(el)
+        if not any(k in fields for k in DISPENSATION_FIELDS + DISPENSATION_APPROVER_KEYS):
+            continue  # a legacy record with no dispensation metadata
+        status = str(fields.get("status", "")).strip().lower()
+        expires = record_expiry({"attributes": fields})
+        if status in DISPENSATION_CLOSED:
+            continue
+        if status == "expired" or (expires and expires < today):
+            when = f" on {expires.isoformat()}" if expires and expires < today else ""
+            findings.append(finding("warning", "dispensation-expired", f"Dispensation expired{when}" + (f" (status `{status}`)" if status else "")
+                                    + "; renew it through the Architecture Board, or revoke it and bring the work back into compliance",
+                                    file=el["_file"], element=eid))
+            continue
+        approver = next((fields[k] for k in DISPENSATION_APPROVER_KEYS if fields.get(k) not in (None, "")), None)
+        if status in DISPENSATION_UNRATIFIED or approver is None:
+            reason = f"its status is `{status}`" if status in DISPENSATION_UNRATIFIED else "it names no approver (`granted_by`)"
+            findings.append(finding("warning", "dispensation-unratified", f"Dispensation is not ratified: {reason}; record who granted it and set `status: active`",
+                                    file=el["_file"], element=eid))
+
+
 def gate_item(check: str, title: str, status: str, detail: str, elements=None) -> dict:
     item = {"check": check, "title": title, "status": status, "detail": detail}
     if elements:
@@ -3965,11 +4232,28 @@ def scoped_state(before: dict, model: Model) -> dict:
     return cut
 
 
+def change_ref_of(item: dict) -> str | None:
+    """The change request an element or relationship is attributed to: `change_ref` at the top level, else
+    `attributes.change_ref`; None when neither is stated."""
+    value = item.get("change_ref")
+    if value in (None, ""):
+        value = attributes_of(item).get("change_ref")
+    if value in (None, ""):
+        return None
+    return str(value).strip() or None
+
+
+def with_change_ref(entry: dict, item: dict) -> dict:
+    """`entry` with the item's `change_ref` added when it has one (snapshots without any stay as before)."""
+    ref = change_ref_of(item)
+    return {**entry, "change_ref": ref} if ref else entry
+
+
 def state_of(model: Model) -> dict:
     return {
-        "elements": {e: {"name": el.get("name", ""), "type": el["type"], "file": el["_file"], "layer": el["_layer"], "gap": el.get("gap"), "digest": element_digest(el)} for e, el in model.elements.items()},
+        "elements": {e: with_change_ref({"name": el.get("name", ""), "type": el["type"], "file": el["_file"], "layer": el["_layer"], "gap": el.get("gap"), "digest": element_digest(el)}, el) for e, el in model.elements.items()},
         "open_questions": [{"about": q["about"], "question": q["question"], "owner": q.get("owner")} for q in model.open_questions],
-        "relationships": sorted(({"source": r["source"], "type": r["type"], "target": r["target"], "label": r.get("label"), "access": r.get("access"), "layer": r["_layer"]} for r in model.relationships), key=relationship_key),
+        "relationships": sorted((with_change_ref({"source": r["source"], "type": r["type"], "target": r["target"], "label": r.get("label"), "access": r.get("access"), "layer": r["_layer"]}, r) for r in model.relationships), key=relationship_key),
     }
 
 
@@ -4518,7 +4802,7 @@ def run_diff(args) -> int:
         touched = sorted({e["id"] for e in result["removed"]} | {e["id"] for key in ("renamed", "retyped", "gap_changes", "changed") for e in result[key]})
         # Elements this phase may not edit: outside its layers or types, or in a layer it may only append to.
         result["changed_outside_phase"] = [
-            {"id": e, "type": (a.get(e) or b[e])["type"], "layer": (a.get(e) or b[e])["layer"], "removed": e not in a}
+            with_change_ref({"id": e, "type": (a.get(e) or b[e])["type"], "layer": (a.get(e) or b[e])["layer"], "removed": e not in a}, a.get(e) or b[e])
             for e in touched if layers and (outside(b.get(e) or a[e]) or (b.get(e) or a[e])["layer"] in append_only)
         ]
         if tracked:
@@ -4526,13 +4810,118 @@ def run_diff(args) -> int:
             # `append_relationships` allowance lets it add that kind; any removal in an append-only layer.
             allowed = lambda r: any(r["layer"] == x["layer"] and r["type"] == x["type"] and (x.get("label") is None or r.get("label") == x["label"]) for x in spec["append_relationships"])
             result["relationships_outside_phase"] = [
-                {"relationship": relationship_text(r), "layer": r["layer"], "removed": removed}
+                with_change_ref({"relationship": relationship_text(r), "layer": r["layer"], "removed": removed}, r)
                 for removed, keys, pool in ((False, sorted(rels_after.keys() - rels_before.keys()), rels_after), (True, sorted(rels_before.keys() - rels_after.keys()), rels_before))
                 for r in (pool[k] for k in keys)
                 if layers and ((r["layer"] not in layers and (removed or not allowed(r))) or (removed and r["layer"] in append_only))
             ]
-    print(json.dumps(result, indent=2))
+        if args.phase == "h":
+            result["change_attribution"] = change_attribution(result)
+    fmt = getattr(args, "format", None) or "json"
+    text = {"json": lambda r: json.dumps(r, indent=2) + "\n", "text": diff_text, "md": diff_markdown}[fmt](result)
+    out = getattr(args, "out", None)
+    if not out:
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+        sys.stdout.write(text)
+        return 0
+    try:
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        Path(out).write_text(text, encoding="utf-8", newline="\n")
+    except OSError as exc:
+        raise InputError(f"cannot write {out}: {exc}") from exc
+    summary = {"ok": True, "format": fmt, "out": out, "counts": diff_counts(result)}
+    if "change_attribution" in result:
+        summary["change_attribution"] = result["change_attribution"]["counts"]
+    print(json.dumps(summary, indent=2))
     return 0
+
+
+DIFF_FORMATS = ("json", "text", "md")
+DIFF_SECTIONS = ("added", "removed", "renamed", "retyped", "gap_changes", "changed", "relationships_added", "relationships_removed",
+                 "open_questions_new", "open_questions_resolved", "open_question_owner_changes")
+OUTSIDE_SECTIONS = (("added_outside_phase", "element", "added"), ("changed_outside_phase", "element", "changed"),
+                    ("relationships_outside_phase", "relationship", "added"))
+
+
+def change_attribution(result: dict) -> dict:
+    """Phase H: the items a diff finds outside the phase's scope, split into those a change request accounts for (a
+    `change_ref`) and unattributed drift, with counts and a tally per change request."""
+    attributed, drift = [], []
+    for section, kind, change in OUTSIDE_SECTIONS:
+        for item in result.get(section) or []:
+            entry = {"kind": kind, "change": "removed" if item.get("removed") else change,
+                     **({"id": item["id"]} if kind == "element" else {"relationship": item["relationship"]}), "layer": item.get("layer")}
+            if item.get("change_ref"):
+                attributed.append({**entry, "change_ref": item["change_ref"]})
+            else:
+                drift.append(entry)
+    by_ref = {}
+    for item in attributed:
+        by_ref[item["change_ref"]] = by_ref.get(item["change_ref"], 0) + 1
+    return {"counts": {"cr_attributed": len(attributed), "unattributed": len(drift), "by_change_ref": dict(sorted(by_ref.items()))},
+            "cr_attributed": attributed, "unattributed": drift}
+
+
+def diff_counts(result: dict) -> dict:
+    counts = {k: len(result[k]) for k in DIFF_SECTIONS if k in result}
+    counts.update({k: len(result[k]) for k, _, _ in OUTSIDE_SECTIONS if k in result})
+    return counts
+
+
+def diff_item_text(item: dict) -> str:
+    where = item.get("id") or item.get("relationship") or f"{item.get('about')}: {item.get('question')}"
+    extra = []
+    if "from" in item or "to" in item:
+        extra.append(f"{item.get('from')} -> {item.get('to')}")
+    if item.get("removed"):
+        extra.append("removed")
+    if item.get("change_ref"):
+        extra.append(f"change_ref {item['change_ref']}")
+    return where + (f" ({'; '.join(str(x) for x in extra)})" if extra else "")
+
+
+def diff_text(result: dict) -> str:
+    counts = diff_counts(result)
+    lines = ["Model diff since snapshot", "Counts: " + ", ".join(f"{k} {v}" for k, v in counts.items())]
+    for key in DIFF_SECTIONS + tuple(k for k, _, _ in OUTSIDE_SECTIONS):
+        if result.get(key):
+            lines += ["", f"{key.replace('_', ' ').capitalize()}:"] + [f"  - {diff_item_text(i)}" for i in result[key]]
+    attribution = result.get("change_attribution")
+    if attribution:
+        c = attribution["counts"]
+        lines += ["", f"Phase H change attribution: {c['cr_attributed']} attributed to a change request, {c['unattributed']} unattributed drift"]
+        lines += [f"  {ref}: {n}" for ref, n in c["by_change_ref"].items()]
+        if attribution["cr_attributed"]:
+            lines += ["CR-attributed:"] + [f"  - {i['kind']} {i.get('id') or i.get('relationship')} ({i['change']}) -> {i['change_ref']}" for i in attribution["cr_attributed"]]
+        if attribution["unattributed"]:
+            lines += ["Unattributed drift:"] + [f"  - {i['kind']} {i.get('id') or i.get('relationship')} ({i['change']})" for i in attribution["unattributed"]]
+    return "\n".join(lines) + "\n"
+
+
+def diff_markdown(result: dict) -> str:
+    counts = diff_counts(result)
+    lines = ["# Model diff", "", GENERATED_NOTE.format(command="diff"), "", "| Change | Count |", "|---|---|"]
+    lines += [f"| {k.replace('_', ' ')} | {v} |" for k, v in counts.items()]
+    for key in DIFF_SECTIONS + tuple(k for k, _, _ in OUTSIDE_SECTIONS):
+        if result.get(key):
+            lines += ["", f"## {key.replace('_', ' ').capitalize()}", ""] + [f"- {cell_text(diff_item_text(i))}" for i in result[key]]
+    attribution = result.get("change_attribution")
+    if attribution:
+        c = attribution["counts"]
+        lines += ["", "## Phase H change attribution", "",
+                  f"{c['cr_attributed']} item{'s' if c['cr_attributed'] != 1 else ''} outside Phase H scope carry a `change_ref`; "
+                  f"{c['unattributed']} {'are' if c['unattributed'] != 1 else 'is'} unattributed drift.", ""]
+        if attribution["cr_attributed"]:
+            lines += ["### CR-attributed", "", "| Kind | Item | Change | Change request |", "|---|---|---|---|"]
+            lines += [f"| {i['kind']} | `{cell_text(i.get('id') or i.get('relationship'))}` | {i['change']} | {cell_text(i['change_ref'])} |" for i in attribution["cr_attributed"]]
+            lines.append("")
+        if attribution["unattributed"]:
+            lines += ["### Unattributed drift", "", "| Kind | Item | Change |", "|---|---|---|"]
+            lines += [f"| {i['kind']} | `{cell_text(i.get('id') or i.get('relationship'))}` | {i['change']} |" for i in attribution["unattributed"]]
+    return "\n".join(lines).rstrip("\n") + "\n"
 
 
 def state_changes(before: dict, after: dict) -> dict:
@@ -4559,8 +4948,8 @@ def state_changes(before: dict, after: dict) -> dict:
     rels_before = {relationship_key(r): r for r in before.get("relationships", [])}
     rels_after = {relationship_key(r): r for r in after["relationships"]}
     if tracked:
-        result["relationships_added"] = [{"relationship": relationship_text(rels_after[k]), "layer": k[-1]} for k in sorted(rels_after.keys() - rels_before.keys())]
-        result["relationships_removed"] = [{"relationship": relationship_text(rels_before[k]), "layer": k[-1]} for k in sorted(rels_before.keys() - rels_after.keys())]
+        result["relationships_added"] = [with_change_ref({"relationship": relationship_text(rels_after[k]), "layer": k[-1]}, rels_after[k]) for k in sorted(rels_after.keys() - rels_before.keys())]
+        result["relationships_removed"] = [with_change_ref({"relationship": relationship_text(rels_before[k]), "layer": k[-1]}, rels_before[k]) for k in sorted(rels_before.keys() - rels_after.keys())]
     return result
 
 
@@ -6101,6 +6490,417 @@ def install_routing_rule(workspace: Path, repository: Path, which: str) -> dict:
     return done
 
 
+# ---------------------------------------------------------------- audit
+
+
+AUDIT_FORMATS = ("json", "text", "md")
+AUDIT_CATEGORIES = {  # in report order
+    "unmodeled-service": "Unmodeled services",
+    "contract-drift": "Contract drift",
+    "iac-drift": "Infrastructure-as-code drift",
+    "trust-zone-violation": "Trust-zone boundary violations",
+    "stale-work-package": "Stale work packages",
+}
+AUDIT_SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "history", "views", "dist", "build", "target", "site-packages"}
+AUDIT_MAX_BYTES = 2 * 1024 * 1024  # larger files are generated or data, not manifests or contracts
+SERVICE_MANIFESTS = ("package.json", "pyproject.toml", "Cargo.toml", "go.mod", "pom.xml", "Dockerfile")
+COMPOSE_FILE = re.compile(r"^(?:docker-)?compose[\w.-]*\.ya?ml$", re.I)
+SERVICE_ROOTS = ("services", "apps")
+CONTRACT_DIRS = ("contracts", "openapi", "asyncapi")
+IAC_DIRS = ("infra", "iac", "terraform", "k8s", "kubernetes", "helm", "deploy")
+IAC_SUFFIXES = (".tf", ".tfvars")
+DATA_SUFFIXES = (".yaml", ".yml", ".json")
+SERVICE_TYPES = ("Application Component", "Node")  # what a deployable service is modeled as
+SERVICE_SUFFIXES = ("-service", "-svc", "-api", "-app", "-server", "-worker")
+ELEMENT_PREFIX = re.compile(r"^(?:app|apc|ac|svc|srv|service|comp|tn|node|tech|sys)-")
+AUDIT_ALIAS_KEYS = ("service", "service_name", "services", "repo", "repository", "package", "alias", "aliases", "code", "deployment", "image", "path")
+AR_REF = re.compile(r"(?<![A-Za-z0-9_-])ar-[a-z0-9]+(?:-[a-z0-9]+)*(?![A-Za-z0-9_])")
+ELEMENT_REF = re.compile(r"""(?i)(?<![A-Za-z0-9])(?:x-)?aea[_-]?element["']?\s*[:=]\s*["']?([a-z0-9]+(?:-[a-z0-9]+)*)""")
+ZONE_DECL = re.compile(r"""(?im)(?:^|[\s{,"'./])(?:trust|security|network)[_-]?zone["']?\s*[:=]\s*["']?([A-Za-z0-9][A-Za-z0-9 ._-]*?)["']?\s*(?:[,}#\]]|$)""")
+CONTRACT_SNIFF = re.compile(r"""^\s*["']?(openapi|asyncapi|swagger)["']?\s*:""", re.M)
+PCI_WORDS = re.compile(r"(?i)(?<![A-Za-z0-9])(pan|pci(?:[-_ ]?dss)?|cardholder(?:[-_ ]?data)?|card[-_ ]?numbers?|primary[-_ ]?account[-_ ]?numbers?|cde)(?![A-Za-z0-9])")
+UNENCRYPTED = re.compile(r"""(?i)(?:encrypt(?:ed|ion)?|tls|mtls|ssl)["']?\s*[:=]\s*["']?(?:false|no|none|off|disabled|plaintext)\b|\bhttp://(?!localhost|127\.0\.0\.1)""")
+RESTRICTED_ZONE_WORDS = ("cde", "pci", "cardholder", "restricted")
+
+
+def audit_key(text) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-")
+
+
+def service_keys(text) -> set[str]:
+    """A service name's comparison keys: normalized, also without a trailing -service, -api... and as its last path segment."""
+    text = str(text).strip().rstrip("/")
+    keys = set()
+    for t in {text, text.rsplit("/", 1)[-1]}:
+        key = audit_key(t)
+        if key:
+            keys.add(key)
+            keys.update(key[: -len(s)] for s in SERVICE_SUFFIXES if key.endswith(s) and len(key) > len(s))
+    return keys
+
+
+def element_keys(el: dict) -> set[str]:
+    texts = [el.get("id", ""), el.get("name", ""), ELEMENT_PREFIX.sub("", audit_key(el.get("id", "")))]
+    values = attributes_of(el)
+    for key in AUDIT_ALIAS_KEYS:
+        value = values.get(key)
+        texts += [v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str)]
+    return set().union(*(service_keys(t) for t in texts if t))
+
+
+def attribute_strings(value) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [s for v in value for s in attribute_strings(v)]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in attribute_strings(v)]
+    return []
+
+
+def read_small(path: Path) -> str | None:
+    try:
+        if path.stat().st_size > AUDIT_MAX_BYTES:
+            return None
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def manifest_service_name(path: Path, text: str) -> str | None:
+    """The service a manifest names: package, project or module name, artifactId; a Dockerfile's folder."""
+    n = path.name
+    try:
+        if n == "package.json":
+            value = json.loads(text).get("name")
+            return value.rsplit("/", 1)[-1] if isinstance(value, str) else None
+        if n in ("pyproject.toml", "Cargo.toml"):
+            data = tomllib.loads(text)
+            value = (data.get("project") or {}).get("name") or ((data.get("tool") or {}).get("poetry") or {}).get("name") or (data.get("package") or {}).get("name")
+            return value if isinstance(value, str) else None
+        if n == "go.mod":
+            m = re.search(r"^module\s+(\S+)", text, re.M)
+            parts = m.group(1).rstrip("/").split("/") if m else []
+            while parts and re.fullmatch(r"v\d+", parts[-1]):
+                parts.pop()
+            return parts[-1] if parts else None
+        if n == "pom.xml":
+            m = re.search(r"<artifactId>\s*([^<\s]+)\s*</artifactId>", re.sub(r"(?s)<parent>.*?</parent>|<dependencies>.*", "", text))
+            return m.group(1) if m else None
+        if n == "Dockerfile":
+            return path.parent.name
+    except (ValueError, AttributeError):
+        return None
+    return None
+
+
+def compose_services(text: str) -> list[str]:
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return []
+    services = data.get("services") if isinstance(data, dict) else None
+    return [str(k) for k in services] if isinstance(services, dict) else []
+
+
+def scan_artifact(path: Path, rel: str, kind: str, text: str) -> dict:
+    zones = []
+    for m in ZONE_DECL.finditer(text):
+        value = m.group(1).strip()
+        if value and not re.match(r"(?i)(var|local|module|data|each)\.", value) and value not in zones:
+            zones.append(value)
+    pci = sorted({m.group(1).lower() for m in PCI_WORDS.finditer(text)})
+    return {"path": rel, "kind": kind, "refs": sorted(set(AR_REF.findall(text))), "element_refs": sorted({m.group(1).lower() for m in ELEMENT_REF.finditer(text)}),
+            "zones": zones, "pci": pci, "unencrypted": bool(UNENCRYPTED.search(text)), "services": []}
+
+
+def scan_workspace(workspace: Path, skip: set[Path]) -> dict:
+    """What the workspace holds: services (from services/* and apps/* folders, service manifests in subfolders and
+    compose files), contracts (OpenAPI, AsyncAPI and files under contracts/, openapi/, asyncapi/) and IaC files
+    (.tf, .tfvars, compose files, YAML and JSON under infra/, iac/, terraform/, k8s/, deploy/...). Hidden folders,
+    virtual environments, dependencies, build output, history/ and views/ are skipped; so is the repository itself."""
+    services: dict[str, dict] = {}
+    folders: dict[Path, str] = {}  # a service's folder -> its key, so manifests below it merge into it
+    artifacts: list[dict] = []
+    resolved_workspace = workspace.resolve()
+
+    def relative(path: Path) -> str:
+        try:
+            return path.resolve().relative_to(resolved_workspace).as_posix()
+        except ValueError:
+            return path.as_posix()
+
+    def add_service(name: str, path: Path, via: str, folder: Path | None = None) -> str | None:
+        key = None
+        probe = folder
+        while probe is not None and key is None and probe != resolved_workspace and resolved_workspace in probe.parents:
+            key, probe = folders.get(probe), probe.parent
+        key = key or audit_key(name)
+        if not key:
+            return None
+        entry = services.setdefault(key, {"name": name, "aliases": set(), "paths": [], "via": []})
+        entry["aliases"].add(name)
+        for field, value in (("paths", relative(path)), ("via", via)):
+            if value not in entry[field]:
+                entry[field].append(value)
+        if folder is not None:
+            folders.setdefault(folder, key)
+        return key
+
+    for root, dirs, files in os.walk(workspace):
+        here = Path(root).resolve()
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in AUDIT_SKIP_DIRS and (here / d).resolve() not in skip)
+        parts = set(Path(relative(here)).parts) if here != resolved_workspace else set()
+        if here.name in SERVICE_ROOTS and here != resolved_workspace:
+            for d in dirs:
+                add_service(d, here / d, "folder", here / d)
+        for f in sorted(files):
+            path = here / f
+            rel = relative(path)
+            suffix = path.suffix.lower()
+            if COMPOSE_FILE.match(f):
+                text = read_small(path)
+                if text is None:
+                    continue
+                artifact = scan_artifact(path, rel, "iac", text)
+                artifact["services"] = [k for k in (add_service(s, path, "compose") for s in compose_services(text)) if k]
+                artifacts.append(artifact)
+            elif f in SERVICE_MANIFESTS:
+                if here == resolved_workspace:
+                    continue  # a workspace root manifest is monorepo tooling, not a service
+                text = read_small(path)
+                if text is None:
+                    continue
+                key = add_service(manifest_service_name(path, text) or here.name, path, f, here)
+                artifact = scan_artifact(path, rel, "manifest", text)
+                artifact["services"] = [key] if key else []
+                artifacts.append(artifact)
+            elif suffix in IAC_SUFFIXES or (suffix in DATA_SUFFIXES and parts & set(IAC_DIRS)):
+                text = read_small(path)
+                if text is not None:
+                    artifacts.append(scan_artifact(path, rel, "iac", text))
+            elif suffix in DATA_SUFFIXES:
+                in_contracts = bool(parts & set(CONTRACT_DIRS)) or re.search(r"(?i)openapi|asyncapi|swagger", f)
+                text = read_small(path)
+                if text is not None and (in_contracts or CONTRACT_SNIFF.search(text[:4096])):
+                    artifacts.append(scan_artifact(path, rel, "contract", text))
+    return {"services": services, "artifacts": artifacts}
+
+
+def restricted_zone(zone: str, sensitive_zones: set[str]) -> bool:
+    key = audit_key(zone)
+    return key in sensitive_zones or any(w in key.split("-") for w in RESTRICTED_ZONE_WORDS)
+
+
+def audit_finding(severity: str, category: str, message: str, **where) -> dict:
+    return finding(severity, category, message, category=category, **where)
+
+
+def audit(model: Model, pack: RulePack, scan: dict) -> list[dict]:
+    """Drift between the model and the workspace: services nothing models, contract and IaC references and zones the
+    model does not hold, trust-zone boundaries the artifacts cross or contradict, and Work Packages whose status the
+    artifacts contradict. `model` may be scoped to an initiative: names, ids and zones are matched against the whole
+    repository (model.full), and only the scoped model's Work Packages are judged."""
+    whole = model.full or model
+    findings: list[dict] = []
+    kind = {e: archimate_type(el, pack) for e, el in whole.elements.items()}
+    # what the model holds: service keys, references (ids and attribute values) and trust zones
+    service_index: dict[str, set[str]] = defaultdict(set)
+    for eid, el in whole.elements.items():
+        if kind[eid] in SERVICE_TYPES:
+            for key in element_keys(el):
+                service_index[key].add(eid)
+    ref_index: dict[str, str] = {}
+    for eid, el in whole.elements.items():
+        ref_index.setdefault(eid, eid)
+        for value in attribute_strings(el.get("attributes")):
+            for ref in AR_REF.findall(value.lower()):
+                ref_index.setdefault(ref, eid)
+    zones = element_zones(whole, pack)
+    crossings = trust_zone_crossings(whole, pack)
+    zone_names = {audit_key(z) for z, _ in zones.values()} | {audit_key(z) for z in crossings["zones"]}
+    sensitive_zones = {audit_key(zones[e][0]) for e, el in whole.elements.items() if e in zones and PCI_WORDS.search(sensitivity([el]) or "")}
+    crossing_of = {}
+    for c in crossings["crossings"]:
+        crossing_of.setdefault(frozenset((c["source"], c["target"])), c)
+
+    def matched(service: dict) -> set[str]:
+        return set().union(*(service_index.get(k, set()) for a in service["aliases"] for k in service_keys(a)))
+
+    service_elements = {}
+    for key, service in sorted(scan["services"].items()):
+        service_elements[key] = matched(service)
+        if not service_elements[key]:
+            findings.append(audit_finding("warning", "unmodeled-service", f"service {service['name']!r} ({', '.join(service['via'])}) matches no modeled Application Component or Node",
+                                          path=service["paths"][0], service=service["name"]))
+
+    for art in scan["artifacts"]:
+        category = {"contract": "contract-drift", "iac": "iac-drift"}.get(art["kind"])
+        explicit = set()
+        if category:
+            for ref in art["refs"]:
+                if ref in ref_index:
+                    explicit.add(ref_index[ref])
+                else:
+                    findings.append(audit_finding("warning", category, f"{art['path']} references {ref}, which is no element id or attribute in the model", path=art["path"], ref=ref))
+            for ref in art["element_refs"]:
+                if ref in whole.elements:
+                    explicit.add(ref)
+                else:
+                    findings.append(audit_finding("warning", category, f"{art['path']} names element {ref!r}, which the model does not hold", path=art["path"], ref=ref))
+            for zone in art["zones"]:
+                if audit_key(zone) not in zone_names:
+                    findings.append(audit_finding("warning", category, f"{art['path']} declares trust zone {zone!r}, which no modeled element sits in"
+                                                  + (f" (the model's zones: {', '.join(sorted(crossings['zones']))})" if crossings["zones"] else ""), path=art["path"], zone=zone))
+        linked = explicit | set().union(*(service_elements.get(k, set()) for k in art["services"]))
+        modeled = {e: zones[e][0] for e in sorted(linked) if e in zones}
+        declared = {audit_key(z): z for z in art["zones"]}
+        here = set(art["zones"]) | set(modeled.values())
+        pci = bool(art["pci"])
+        # declared zone against the zone the model places a linked element in
+        if declared:
+            for eid, zone in modeled.items():
+                if audit_key(zone) not in declared:
+                    hot = restricted_zone(zone, sensitive_zones) or any(restricted_zone(z, sensitive_zones) for z in art["zones"])
+                    findings.append(audit_finding("error" if hot and (pci or restricted_zone(zone, sensitive_zones)) else "warning", "trust-zone-violation",
+                                                  f"{art['path']} places {name(whole, eid)} in {', '.join(art['zones'])}, but the model places it in {zone}",
+                                                  path=art["path"], element=eid, zone=zone))
+        # one artifact reaching elements in different zones: the model must hold that crossing
+        if art["kind"] != "manifest":
+            ids = sorted(e for e in explicit if e in zones)
+            for i, a in enumerate(ids):
+                for b in ids[i + 1:]:
+                    za, zb = zones[a][0], zones[b][0]
+                    if audit_key(za) == audit_key(zb):
+                        continue
+                    hot = restricted_zone(za, sensitive_zones) or restricted_zone(zb, sensitive_zones)
+                    crossing = crossing_of.get(frozenset((a, b)))
+                    if crossing is None:
+                        findings.append(audit_finding("error" if hot and (pci or art["unencrypted"]) else "warning", "trust-zone-violation",
+                                                      f"{art['path']} links {name(whole, a)} ({za}) and {name(whole, b)} ({zb}), but no modeled relationship crosses that boundary",
+                                                      path=art["path"], element=a, zone=f"{za} / {zb}"))
+                    elif crossing["encryption"] == "no" or (hot and art["unencrypted"]):
+                        findings.append(audit_finding("error", "trust-zone-violation",
+                                                      f"{art['path']} links {name(whole, a)} ({za}) and {name(whole, b)} ({zb}) across a boundary the model or the artifact leaves unencrypted",
+                                                      path=art["path"], element=a, zone=f"{za} / {zb}"))
+        # cardholder data outside a restricted (CDE) zone, or unencrypted at one
+        if pci:
+            words = ", ".join(art["pci"])
+            if not any(restricted_zone(z, sensitive_zones) for z in here):
+                findings.append(audit_finding("error" if (art["unencrypted"] or here) else "warning", "trust-zone-violation",
+                                              f"{art['path']} carries cardholder data indicators ({words}) " + (f"in {', '.join(sorted(here))}, not a restricted (CDE) zone" if here else "but sits in no restricted (CDE) zone the model or the file names")
+                                              + ("; encryption is disabled" if art["unencrypted"] else ""), path=art["path"]))
+            elif art["unencrypted"]:
+                findings.append(audit_finding("error", "trust-zone-violation", f"{art['path']} carries cardholder data indicators ({words}) at a restricted zone with encryption disabled", path=art["path"]))
+
+    # Work Package status against what the workspace already holds
+    evidence: dict[str, list[str]] = defaultdict(list)
+    for key, eids in service_elements.items():
+        for eid in eids:
+            evidence[eid].append(scan["services"][key]["paths"][0])
+    for art in scan["artifacts"]:
+        for ref in art["refs"] + art["element_refs"]:
+            eid = ref_index.get(ref) or (ref if ref in whole.elements else None)
+            if eid and art["path"] not in evidence[eid]:
+                evidence[eid].append(art["path"])
+    for wp in sorted(e for e in model.elements if kind.get(e) == "Work Package"):
+        status = status_word(attributes_of(model.elements[wp]).get("status", ""))
+        reached = sorted({e for e, _ in realized_by_work_package(whole, pack, wp)})
+        if status == "planned":
+            built = [e for e in reached if whole.elements[e].get("gap") == "new" and evidence.get(e)]
+            seen = sorted({p for e in [wp] + built for p in evidence.get(e, [])})
+            if seen:
+                what = ", ".join(name(whole, e) for e in built) or name(whole, wp)
+                findings.append(audit_finding("warning", "stale-work-package", f"{name(whole, wp)} is planned, but the workspace already implements {what} ({', '.join(seen[:4])})",
+                                              path=seen[0], element=wp))
+        elif status == "completed":
+            for e in reached:
+                if whole.elements[e].get("gap") == "eliminated" and evidence.get(e):
+                    findings.append(audit_finding("warning", "stale-work-package", f"{name(whole, wp)} is completed, but {name(whole, e)}, which it eliminates, is still in the workspace ({evidence[e][0]})",
+                                                  path=evidence[e][0], element=wp))
+    order = {c: i for i, c in enumerate(AUDIT_CATEGORIES)}
+    unique = {json.dumps(f, sort_keys=True): f for f in findings}
+    return sorted(unique.values(), key=lambda f: (order[f["category"]], f["severity"] != "error", f.get("path", ""), f["message"]))
+
+
+def audit_markdown(result: dict) -> str:
+    c = result["counts"]
+    lines = ["# Architecture drift audit", "", GENERATED_NOTE.format(command="audit"), "",
+             f"- Repository: `{result['repository']}`", f"- Workspace: `{result['workspace']}`"]
+    if result.get("initiative"):
+        lines.append(f"- Initiative: {initiative_label(result['initiative'])}")
+    lines += [f"- Scanned: {c['services']} services, {c['contracts']} contracts, {c['iac_files']} IaC files, {c['manifests']} service manifests",
+              f"- Findings: {c['findings']} ({c['error']} errors, {c['warning']} warnings)", ""]
+    if not result["findings"]:
+        return "\n".join(lines + ["No drift found: the workspace matches the model.", ""])
+    lines += ["## Summary", "", "| Category | Errors | Warnings | Total |", "|---|---|---|---|"]
+    lines += [f"| {s['title']} | {s['error']} | {s['warning']} | {s['count']} |" for s in result["summary"]]
+    for s in result["summary"]:
+        items = [f for f in result["findings"] if f["category"] == s["category"]]
+        if not items:
+            continue
+        lines += ["", f"## {s['title']} ({len(items)})", "", "| Severity | Path | Element | Finding |", "|---|---|---|---|"]
+        lines += [f"| {f['severity']} | `{f.get('path', '')}` | {f.get('element', '')} | {cell_text(f['message'])} |" for f in items]
+    return "\n".join(lines) + "\n"
+
+
+def audit_text(result: dict) -> str:
+    c = result["counts"]
+    lines = [f"Architecture drift audit: {result['repository']}", f"Workspace: {result['workspace']}"]
+    if result.get("initiative"):
+        lines.append(f"Initiative: {initiative_label(result['initiative'])}")
+    lines += [f"Scanned: {c['services']} services, {c['contracts']} contracts, {c['iac_files']} IaC files, {c['manifests']} service manifests",
+              f"Findings: {c['findings']} ({c['error']} errors, {c['warning']} warnings)"]
+    if not result["findings"]:
+        return "\n".join(lines + ["", "No drift found: the workspace matches the model."]) + "\n"
+    for s in result["summary"]:
+        items = [f for f in result["findings"] if f["category"] == s["category"]]
+        if items:
+            lines += ["", f"{s['title']} ({len(items)}):"]
+            lines += [f"  [{f['severity']}] {f['message']}" for f in items]
+    return "\n".join(lines) + "\n"
+
+
+def run_audit(args) -> int:
+    repository = Path(args.repository)
+    if not repository.is_dir():
+        raise InputError(f"no repository folder at {repository}")
+    workspace = Path(args.workspace) if args.workspace else repository.resolve().parent
+    if not workspace.is_dir():
+        raise InputError(f"no workspace folder at {workspace}")
+    pack, model, findings = scoped_load(args, require_clean=True)
+    errors = [f for f in findings if f["severity"] == "error"]
+    if errors:
+        print(json.dumps({"ok": False, "reason": "the model has schema errors; fix them before an audit", "findings": errors}, indent=2))
+        return 1
+    scan = scan_workspace(workspace, {repository.resolve()})
+    found = audit(model, pack, scan)
+    kinds = Counter(a["kind"] for a in scan["artifacts"])
+    summary = [{"category": cat, "title": title, "count": sum(1 for f in found if f["category"] == cat),
+                **{s: sum(1 for f in found if f["category"] == cat and f["severity"] == s) for s in ("error", "warning")}} for cat, title in AUDIT_CATEGORIES.items()]
+    counts = {"findings": len(found), **{s: sum(1 for f in found if f["severity"] == s) for s in ("error", "warning", "info")},
+              **{s["category"]: s["count"] for s in summary}, "services": len(scan["services"]), "contracts": kinds["contract"],
+              "iac_files": kinds["iac"], "manifests": kinds["manifest"], "work_packages": sum(1 for el in model.elements.values() if archimate_type(el, pack) == "Work Package")}
+    result = {"ok": counts["error"] == 0, "repository": str(model.repository), "workspace": str(workspace),
+              **({"initiative": model.initiative} if model.initiative else {}), "counts": counts, "summary": summary, "findings": found}
+    code = 0 if result["ok"] else 1
+    text = {"json": lambda r: json.dumps(r, indent=2, default=str) + "\n", "text": audit_text, "md": audit_markdown}[args.format](result)
+    if not args.out:
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+        sys.stdout.write(text)
+        return code
+    try:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(text, encoding="utf-8", newline="\n")
+    except OSError as exc:
+        raise InputError(f"cannot write {args.out}: {exc}") from exc
+    print(json.dumps({"ok": result["ok"], "format": args.format, "out": args.out, "counts": counts}, indent=2))
+    return code
+
+
 INITIATIVE_HELP = "scope to one initiative: the shared enterprise elements (tagged with no initiative) plus those tagged with this id; an id from the `initiatives` registry in manifest.yaml when there is one"
 
 
@@ -6198,7 +6998,10 @@ def main(argv=None) -> int:
     diff.add_argument("--repository", required=True)
     diff.add_argument("--rule-pack")
     diff.add_argument("--since", required=True, help="snapshot JSON written by `snapshot`")
-    diff.add_argument("--phase", help="also list elements added or changed outside this phase's layers and types (any phase in the rule pack)")
+    diff.add_argument("--phase", help="also list elements added or changed outside this phase's layers and types (any phase in the rule pack); "
+                      "with h, split them into change_ref-tagged (CR-attributed) items and unattributed drift")
+    diff.add_argument("--format", default="json", choices=list(DIFF_FORMATS), help="json (the default), text or md")
+    diff.add_argument("--out", help="write the result to this file; stdout then carries a short JSON summary")
     impact = sub.add_parser("impact", help="what a change to one element touches: upstream and downstream elements, by operating model category")
     impact.add_argument("element", help="the element id")
     impact.add_argument("--repository", required=True)
@@ -6207,6 +7010,13 @@ def main(argv=None) -> int:
     impact.add_argument("--depth", type=int, help="follow at most this many relationships out from the element (default: no limit)")
     impact.add_argument("--format", default="json", choices=list(IMPACT_FORMATS), help="json (the default), text or md")
     impact.add_argument("--out", help="write the result to this file; stdout then carries a short JSON summary")
+    audit = sub.add_parser("audit", help="drift between the model and a codebase workspace: unmodeled services, contract and IaC drift, trust-zone boundary violations, stale work packages")
+    audit.add_argument("--repository", required=True, help="architecture repository folder holding model/")
+    audit.add_argument("--workspace", help="codebase folder to scan (default: the repository's parent folder)")
+    audit.add_argument("--rule-pack")
+    audit.add_argument("--initiative", help=INITIATIVE_HELP + "; names and zones are still matched against the whole repository")
+    audit.add_argument("--format", default="json", choices=list(AUDIT_FORMATS), help="json (the default), text or md")
+    audit.add_argument("--out", help="write the report to this file; stdout then carries a short JSON summary")
     promote = sub.add_parser("promote", help="make delivered target elements the new baseline: clear `gap: new | enhanced`, remove `gap: eliminated` elements and their relationships, after archiving the model")
     promote.add_argument("--repository", required=True)
     promote.add_argument("--rule-pack")
@@ -6218,7 +7028,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.command == "handoff" and args.target not in ("ba", "pm") and not (args.work_package or args.all or args.list):
         handoff.error("one of the arguments --work-package --all --list is required (or --target ba or --target pm)")
-    commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff, "promote": run_promote, "gate-check": run_gate_check, "impact": run_impact,
+    commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff, "promote": run_promote, "gate-check": run_gate_check, "impact": run_impact, "audit": run_audit,
                 "ingest": run_ingest, "import-archimate": run_import_archimate, "ingest-decision": run_ingest_decision, "migrate-rules": run_migrate_rules}
     try:
         return commands[args.command](args)

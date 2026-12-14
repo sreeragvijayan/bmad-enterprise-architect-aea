@@ -49,6 +49,22 @@ relationships:
                            # absent means the mode is not stated (exported without accessType)
     # attributes: {}       # optional free map, as on an element: on a `flow`, say,
                            # {key: node_id, contract: inventory-events-v1, latency_budget_ms: 500}.
+                           # Typed `flow` keys `check` reads (each alias read only when the key is absent):
+                           #   message_key     (aliases message_type, message, topic): the message or event carried
+                           #   contract_id     (alias contract): an `ar-` id must match an element id or an element
+                           #                   attribute value, else a `flow-contract` warning
+                           #   latency_budget  (aliases latency_budget_ms, hop_latency_ms, hop_latency): milliseconds,
+                           #                   a number or text such as `250ms` / `1.5s`; must be > 0 (`flow-latency`)
+                           #   latency_ms      the hop's measured or designed latency (else hop_latency_ms / hop_latency)
+                           # Hop budget (`flow-hop-budget` warning): an element stating latency_budget_ms, max_latency_ms,
+                           # target_latency_ms or latency_budget bounds the slowest chain of flows among what it composes
+                           # or aggregates (or downstream of it when it composes nothing); a flow stating one bounds the
+                           # slowest chain starting with it. The chain's summed `latency_ms` must not exceed the budget.
+                           # Cyclic flows are walked once per path. Flows without these keys are unaffected.
+                           # change_ref: CR-3  (top level or under attributes, on any element or relationship): the change
+                           # request that accounts for it. `snapshot` keeps it and `diff --phase h` splits what
+                           # changed outside Phase H scope into change_ref-tagged (CR-attributed) items and
+                           # unattributed drift (`change_attribution`). Optional; absent changes nothing.
                            # On a link that crosses trust zones, `encrypted` and `security_review` (true or false, or
                            # text) rate its risk in portfolio-time.md; a `replaces` label between two applications
                            # names the successor for the TIME disposition.
@@ -78,6 +94,21 @@ open_questions:
 # questions to close. Anything but `none` needs the item's status to be approved, rejected or implemented. In
 # `questions_closed`, `about` alone (no `question`) closes the one open question about it, and is refused when none or
 # several are open about it.
+
+# --- dispensations (Phases G and H, DS<n>) ------------------------------------------------
+# A dispensation is a Constraint cited `Implementation Governance, Dispensations, DS<n>` (or `Change Management,
+# Dispensations, ...`, or any source naming a `DS<n>` label). Its fields, top level or under attributes (which win):
+#
+#   attributes:
+#     principle: pr-cloud-first    # the principle (or `principles`) it waives
+#     granted_by: Architecture Review Board   # the approver; decided_by, approved_by or ratified_by also count
+#     conditions: Manual fallback logged and reviewed monthly
+#     expires: 2027-06-30          # YYYY-MM-DD; absent means no expiry
+#     status: active               # active | expired | revoked | unratified | pending_ratification
+#
+# `check` warns `dispensation-expired` when `expires` has passed or status is `expired`, and `dispensation-unratified`
+# when a live one is unratified, pending_ratification (or requested) or names no approver. Revoked (or otherwise
+# closed) dispensations raise nothing, and so does a record that carries none of these fields.
 
 # --- implementation.yaml (Phases E and F) -------------------------------------------------
 # Same shape; the elements plan the change Phases B-D assessed with `gap`. Prefixes: wp- Work

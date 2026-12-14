@@ -78,8 +78,11 @@ class GateCheckTest(GateTestCase):
             self.assertIn(g["status"], ("pass", "warn", "fail"))
             self.assertEqual(g["status"], "fail" if g["counts"]["fail"] else "warn" if g["counts"]["warn"] else "pass")
             self.assertEqual(any(i["check"] == "rule-check" for i in g["items"]), g["gate"] == "gh", g["gate"])
-        self.assertEqual(item(result, "gh", "rule-check")["status"], "pass")
+        # v1.9.0: con-ig-ds2 has expired and con-ig-ds1 names no approver, so `check` warns (no error)
+        self.assertEqual(item(result, "gh", "rule-check")["status"], "warn")
         self.assertIn("check --phase h", item(result, "gh", "rule-check")["detail"])
+        self.assertIn("dispensation-expired", item(result, "gh", "rule-check")["detail"])
+        self.assertIn("dispensation-unratified", item(result, "gh", "rule-check")["detail"])
         self.assertEqual(result["summary"]["fail"], 0)
 
     def test_gh_gate_reads_dispensations_compliance_and_change_requests(self):

@@ -469,14 +469,30 @@ class ReleaseDocsTest(unittest.TestCase):
         readme, changelog = read("README.md"), read("CHANGELOG.md")
         self.assertIn("## 1.6.0 - 2026-12-14", changelog)  # kept below the newer releases
         self.assertIn("## 1.7.0 - 2026-12-14", changelog)
-        self.assertIn("## 1.8.0 - 2026-12-13", changelog)
-        self.assertEqual(base.MODULE_VERSION, "1.8.0")
-        self.assertIn('version = "1.8.0"', read("skills", "aea", "bmod-aea", "bmod.toml"))
+        self.assertIn("## 1.8.0 - 2026-12-14", changelog)
+        self.assertIn("## 1.9.0 - 2026-12-14", changelog)
+        self.assertLess(changelog.index("## 1.9.0"), changelog.index("## 1.8.0"))  # newest release first
+        self.assertEqual(base.MODULE_VERSION, "1.9.0")
+        self.assertIn('version = "1.9.0"', read("skills", "aea", "bmod-aea", "bmod.toml"))
+        self.assertIn("Known limits (v1.9.0)", readme)
+        self.assertIn("The suite holds 776 tests.", readme)
         for text, where in ((readme, "README"), (changelog, "CHANGELOG"), (aea_model.__doc__, "aea_model docstring")):
             for phrase in ("change_requests" if where != "aea_model docstring" else "change requests", "under_review", "legacy-rule-pack", "migrate-rules"):
                 self.assertIn(phrase, text, (where, phrase))
+        # v1.9.0: audit, typed flow attributes and hop budgets, first-class dispensations, change_ref and diff --phase h
+        for text, where in ((readme, "README"), (changelog, "CHANGELOG")):
+            for phrase in ("`audit", "unmodeled-service", "trust-zone-violation", "stale-work-package", "message_key", "contract_id",
+                           "latency_budget", "flow-hop-budget", "DSn", "dispensation-expired", "dispensation-unratified", "change_ref",
+                           "diff --phase h", "change_attribution"):
+                self.assertIn(phrase, text, (where, phrase))
+        for phrase in ("audit", "change_attribution", "change_ref"):
+            self.assertIn(phrase, aea_model.__doc__, ("aea_model docstring", phrase))
         for skill in ("aea-agent-chief-architect", "aea-phase-h-change-mgmt"):
             self.assertIn("change_requests", read("skills", "aea", skill, "SKILL.md"), skill)
+        for skill in ("aea-agent-chief-architect", "aea-phase-g-governance", "aea-phase-h-change-mgmt"):
+            text = read("skills", "aea", skill, "SKILL.md")
+            for phrase in ("audit", "flow-hop-budget", "dispensation-expired", "change_ref", "diff --phase h"):
+                self.assertIn(phrase, text, (skill, phrase))
 
 
 if __name__ == "__main__":
