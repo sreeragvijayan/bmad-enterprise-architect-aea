@@ -1208,5 +1208,85 @@ class ImportArchimateTest(unittest.TestCase):
         self.assertEqual(code, 0, check["findings"])
 
 
+# ---------------------------------------------------------------- open / active change requests in the guardrails pack
+
+
+def change_request_model():
+    """The valid model with four Phase H change requests: CR1 raised and CR4 deferred (both open), CR2 implemented and CR3
+    rejected (both closed, in upper case to prove the match ignores case)."""
+    model = valid_model()
+    cm = "Change Management, Change requests"
+    model["motivation"]["elements"] += [
+        {"id": "req-cr-open", "type": "Requirement", "name": "Add sanctions screening", "source": f"{cm}, CR1", "attributes": {"status": "raised", "kind": "incremental"}},
+        {"id": "req-cr-done", "type": "Requirement", "name": "Retire paper forms", "source": f"{cm}, CR2", "attributes": {"status": "Implemented"}},
+        {"id": "req-cr-no", "type": "Requirement", "name": "Rebuild everything", "source": f"{cm}, CR3", "attributes": {"status": "REJECTED"}},
+        {"id": "req-cr-later", "type": "Requirement", "name": "Second identity provider", "source": f"{cm}, CR4",
+         "attributes": {"status": "deferred", "applies_to": ["cap-onboarding"]}},
+    ]
+    model["motivation"]["relationships"] += [
+        {"source": "req-cr-open", "type": "association", "target": "drv-churn", "label": "driven by"},
+        {"source": "req-cr-open", "type": "association", "target": "cap-kyc", "label": "applies to"},
+        {"source": "req-cr-done", "type": "association", "target": "cap-kyc", "label": "applies to"},
+        {"source": "req-cr-no", "type": "association", "target": "cap-kyc", "label": "applies to"},
+    ]
+    return model
+
+
+class ChangeRequestGuardrailsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name)
+
+    write = AeaModelTest.write
+
+    def loaded(self, model):
+        self.write(model)
+        pack, loaded, findings = aea_model.load(str(self.repo), None)
+        self.assertFalse([f for f in findings if f["severity"] == "error"], findings)
+        return pack, loaded
+
+    def test_change_requests_read_status_kind_and_links(self):
+        _, model = self.loaded(change_request_model())
+        crs = {c["id"]: c for c in aea_model.change_requests(model)}
+        self.assertEqual(list(crs), ["req-cr-open", "req-cr-done", "req-cr-no", "req-cr-later"])  # in CR order
+        self.assertEqual((crs["req-cr-open"]["ref"], crs["req-cr-open"]["status"], crs["req-cr-open"]["kind"]), ("CR1", "raised", "incremental"))
+        self.assertEqual(crs["req-cr-open"]["drivers"], ["drv-churn"])
+        self.assertEqual(crs["req-cr-open"]["applies_to"], ["cap-kyc"])
+        self.assertEqual(crs["req-cr-later"]["applies_to"], ["cap-onboarding"])  # from the attribute
+        self.assertEqual({e: c["open"] for e, c in crs.items()}, {"req-cr-open": True, "req-cr-done": False, "req-cr-no": False, "req-cr-later": True})
+        self.assertEqual([c["id"] for c in aea_model.change_requests(model, open_only=True)], ["req-cr-open", "req-cr-later"])
+
+    def test_cr_label_in_source_marks_a_change_request(self):
+        self.assertTrue(aea_model.is_change_request({"source": "Implementation Governance, Change requests, CR7"}))
+        self.assertTrue(aea_model.is_change_request({"source": "Change Management, Change requests"}))
+        self.assertFalse(aea_model.is_change_request({"source": "Change Management, Change requirements, HR1"}))
+        self.assertFalse(aea_model.is_change_request({"source": "vision 2.1"}))
+
+    def test_guardrails_markdown_lists_only_open_change_requests(self):
+        pack, model = self.loaded(change_request_model())
+        g = aea_model.guardrails(model, pack)
+        self.assertEqual([c["id"] for c in g["change_requests"]], ["req-cr-open", "req-cr-later"])
+        text = aea_model.guardrails_markdown(model, g, "ba", "test model")
+        section = text.split("## Open / active change requests", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("| CR1 | Add sanctions screening `req-cr-open` | incremental | raised | Customer churn `drv-churn` |  | Identity Verification `cap-kyc` |", section)
+        self.assertIn("| CR4 | Second identity provider `req-cr-later` |  | deferred |", section)
+        for closed in ("req-cr-done", "req-cr-no"):
+            self.assertNotIn(closed, text)
+        self.assertLess(text.index("## Open / active change requests"), text.index("## Boundary"))
+        self.assertIn("change_requests: [req-cr-open, req-cr-later]", text.split("## Guardrail manifest", 1)[1])
+
+    def test_guardrails_markdown_has_no_section_without_open_change_requests(self):
+        model = change_request_model()
+        model["motivation"]["elements"] = [e for e in model["motivation"]["elements"] if e["id"] not in ("req-cr-open", "req-cr-later")]
+        model["motivation"]["relationships"] = [r for r in model["motivation"]["relationships"] if r["source"] != "req-cr-open"]
+        pack, loaded = self.loaded(model)
+        g = aea_model.guardrails(loaded, pack)
+        self.assertEqual(g["change_requests"], [])
+        text = aea_model.guardrails_markdown(loaded, g, "pm", "test model")
+        self.assertNotIn("## Open / active change requests", text)
+        self.assertNotIn("change_requests:", text)  # the manifest stays as it was
+
+
 if __name__ == "__main__":
     unittest.main()

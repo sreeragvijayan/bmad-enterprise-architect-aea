@@ -1437,6 +1437,7 @@ class Scope:
     carried_by: list[str]
     questions: list[dict]
     relationships: list[dict]
+    change_requests: list[dict] = field(default_factory=list)  # open/active Phase H change requests linked to it, with `via`
 
     @property
     def ids(self) -> list[str]:
@@ -1492,10 +1493,38 @@ def work_package_scope(r: Reader, wp: str) -> Scope:
     successors = [e for e in core.targets(model, pack, wp, ("triggering",), "out") if r.kind(e) == "Work Package"]
     carried_by = core.targets(model, pack, wp, ("assignment",), "in")
     scope = Scope(wp, plateau, deliverables, core_ids, gaps, context, motivation, principles, governance, events, predecessors, successors, carried_by, [], [])
+    scope.change_requests = scoped_change_requests(r, scope)
+    scope.governance += [c["id"] for c in scope.change_requests if c["id"] not in scope.governance]
     ids = set(scope.ids)
     scope.questions = [q for q in model.open_questions if q["about"] in ids]
     scope.relationships = [x for x in r.ctx.rels if x["source"] in ids and x["target"] in ids]
     return scope
+
+
+def scoped_change_requests(r: Reader, scope: Scope) -> list[dict]:
+    """The open/active change requests tied to the work package: directly (`implemented by`, a realization from it, or its
+    `work_package` attribute), or through an element in its scope that the change request `applies to`. Each carries `via`,
+    the ids that tie it."""
+    in_scope = {e for e in scope.ids if e not in r.records}
+    found = []
+    for c in r.core.change_requests(r.model, open_only=True):
+        via = [scope.wp] if scope.wp in c["work_packages"] else [e for e in c["applies_to"] if e in in_scope]
+        if via:
+            found.append({**c, "via": via, "direct": scope.wp in c["work_packages"]})
+    return found
+
+
+def change_request_section(doc: Doc, r: Reader, scope: Scope):
+    doc.h(1, "Open / active change requests")
+    if not scope.change_requests:
+        doc.note("No open or active change request is tied to this work package.")
+        return
+    doc.p("Phase H change requests not yet implemented or rejected that this work package implements, or that apply to something in its scope. "
+          "The design must allow for them; raise any conflict with the chief enterprise architect before building past them.")
+    doc.table(["Ref", "Change request", "Kind", "Status", "Driven by", "Tied by", "Applies to"],
+              [[c["ref"] or "", r.ref(c["id"]), c["kind"] or "", c["status"] or "not stated", r.refs(c["drivers"]),
+                "implemented by this work package" if c["direct"] else "applies to " + r.refs(c["via"]), r.refs(c["applies_to"])]
+               for c in scope.change_requests])
 
 
 def scoped_model(model, scope: Scope):
@@ -1625,6 +1654,7 @@ def handoff_doc(r: Reader, scope: Scope, by_slug: dict, meta: list[tuple[str, st
     lapsed = [g for g in scope.governance if g not in gov_active]
     if lapsed:
         doc.note("Dispensations no longer active, listed for history only: " + r.refs(lapsed) + ".")
+    change_request_section(doc, r, scope)
     decisions_section(doc, r, scope.questions, heading="Open decisions in scope")
     elements, rels = r.assumptions(scope.ids)
     doc.h(1, "Assumptions to confirm")
@@ -1659,6 +1689,8 @@ def scope_manifest(r: Reader, scope: Scope) -> str:
     for key in ("deliverables", "realized", "gaps", "context", "motivation", "principles", "governance", "events", "predecessors", "successors", "carried_by"):
         values = getattr(scope, key)
         lines.append(f"{key}: [{', '.join(values)}]")
+    if scope.change_requests:
+        lines.append(f"change_requests: [{', '.join(c['id'] for c in scope.change_requests)}]")
     lines.append(f"open_questions: {len(scope.questions)}")
     lines.append(f"relationships: {len(scope.relationships)}")
     return "\n".join(lines) + "\n"
@@ -1773,7 +1805,8 @@ def handoff(model, pack, core, diagrams, out: Path, wp_ids: list[str], model_nam
             written.append(str(path))
         result["written"] += written
         result["handoffs"][wp] = {"folder": str(folder), "elements": len(scope.ids), "relationships": len(scope.relationships),
-                                  "open_questions": len(scope.questions), "governance": scope.governance, "diagrams": [d.slug for d in built]}
+                                  "open_questions": len(scope.questions), "governance": scope.governance, "diagrams": [d.slug for d in built],
+                                  "change_requests": [c["id"] for c in scope.change_requests]}
         if checklist is not None:
             result["handoffs"][wp]["conformance"] = {"items": len(checklist), **{key: sum(1 for i in checklist if i["area"] == area) for area, key in CONFORMANCE_AREAS.items()}}
     pdfs, converter, notice = make_pdfs([(d, d.with_suffix(".pdf")) for d in docs], pdf if docx else "never")

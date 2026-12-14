@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_aea_model as base  # noqa: E402
 from test_aea_handoff_ingest import IntakeMixin, element_on_disk, model_bytes, on_disk, principled_model, stderr_json  # noqa: E402
 from test_aea_model_v11 import RepoTest  # noqa: E402
-from test_aea_publish import PublishTestCase  # noqa: E402
+from test_aea_publish import PublishTestCase, docx_text, needs_docx, publisher  # noqa: E402
 
 aea_model = base.aea_model
 PACK = aea_model.DEFAULT_RULE_PACK
@@ -173,6 +173,74 @@ class ChangeRequestIntakeTest(IntakeMixin, PublishTestCase):
 
     def test_empty_receipt_names_change_requests(self):
         self.assertIn("change_requests", self.refuse({"from": "arb"}))
+
+
+# ---------------------------------------------------------------- open / active change requests in work-package handoffs
+
+
+def handoff_change_request_model() -> dict:
+    """The principled model (less its fixture CR1) with five Phase H change requests: tied to wp-kyc directly (`implemented by`)
+    and open or implemented; tied through `applies to` the KYC Engine in its scope and open or rejected; and one open but tied
+    only to the platform work package."""
+    model = without_recorded_change_requests(principled_model())
+    cm = "Change Management, Change requests"
+    model["motivation"]["elements"] += [
+        {"id": "cr-direct", "type": "Requirement", "name": "Add sanctions screening", "source": f"{cm}, CR1", "attributes": {"status": "approved", "kind": "incremental"}},
+        {"id": "cr-direct-done", "type": "Requirement", "name": "Drop the fax channel", "source": f"{cm}, CR2", "attributes": {"status": "implemented"}},
+        {"id": "cr-applies", "type": "Requirement", "name": "Score fraud in the engine", "source": f"{cm}, CR3", "attributes": {"status": "under_review"}},
+        {"id": "cr-applies-no", "type": "Requirement", "name": "Replace the engine", "source": f"{cm}, CR4", "attributes": {"status": "Rejected"}},
+        {"id": "cr-elsewhere", "type": "Requirement", "name": "Patch the base image", "source": f"{cm}, CR5", "attributes": {"status": "raised"}},
+    ]
+    model["motivation"]["relationships"] += [
+        {"source": "cr-direct", "type": "association", "target": "drv-churn", "label": "driven by"},
+        {"source": "cr-direct", "type": "association", "target": "wp-kyc", "label": "implemented by"},
+        {"source": "cr-direct-done", "type": "association", "target": "wp-kyc", "label": "implemented by"},
+        {"source": "cr-applies", "type": "association", "target": "app-kyc", "label": "applies to"},
+        {"source": "cr-applies-no", "type": "association", "target": "app-kyc", "label": "applies to"},
+        {"source": "cr-elsewhere", "type": "association", "target": "wp-platform", "label": "implemented by"},
+    ]
+    return model
+
+
+class HandoffChangeRequestTest(PublishTestCase):
+    def test_scope_holds_open_change_requests_tied_directly_or_through_applies_to(self):
+        r = self.reader(handoff_change_request_model())
+        scope = publisher.work_package_scope(r, "wp-kyc")
+        crs = {c["id"]: c for c in scope.change_requests}
+        self.assertEqual(list(crs), ["cr-direct", "cr-applies"])
+        self.assertTrue(crs["cr-direct"]["direct"])
+        self.assertEqual((crs["cr-applies"]["direct"], crs["cr-applies"]["via"]), (False, ["app-kyc"]))
+        self.assertIn("cr-applies", scope.governance)
+        platform = [c["id"] for c in publisher.work_package_scope(r, "wp-platform").change_requests]
+        self.assertIn("cr-elsewhere", platform)
+        self.assertNotIn("cr-direct", platform)  # implemented by wp-kyc, and applies to nothing
+
+    def test_handoff_markdown_lists_open_change_requests_only(self):
+        result = self.handoff("--work-package", "wp-kyc", "--markdown-only", model=handoff_change_request_model())
+        self.assertEqual(result["handoffs"]["wp-kyc"]["change_requests"], ["cr-direct", "cr-applies"])
+        text = (self.repo / "handoff" / "wp-kyc" / "Handoff-wp-kyc.md").read_text(encoding="utf-8")
+        section = text.split("## Open / active change requests", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("| CR1 | Add sanctions screening `cr-direct` | incremental | approved | Customer churn `drv-churn` | implemented by this work package |", section)
+        self.assertIn("| CR3 | Score fraud in the engine `cr-applies` |  | under_review |  | applies to KYC Engine `app-kyc` |", section)
+        for closed in ("cr-direct-done", "cr-applies-no", "cr-elsewhere"):
+            self.assertNotIn(closed, section)
+        self.assertIn("change_requests: [cr-direct, cr-applies]", text.split("## Scope manifest", 1)[1])
+
+    def test_handoff_without_open_change_requests_says_so(self):
+        model = without_recorded_change_requests(principled_model())
+        result = self.handoff("--work-package", "wp-kyc", "--markdown-only", model=model)
+        self.assertEqual(result["handoffs"]["wp-kyc"]["change_requests"], [])
+        text = (self.repo / "handoff" / "wp-kyc" / "Handoff-wp-kyc.md").read_text(encoding="utf-8")
+        self.assertIn("No open or active change request is tied to this work package.", text)
+        self.assertNotIn("change_requests:", text.split("## Scope manifest", 1)[1])
+
+    @needs_docx
+    def test_handoff_docx_carries_the_change_requests(self):
+        self.handoff("--work-package", "wp-kyc", model=handoff_change_request_model())
+        text = docx_text(self.repo / "handoff" / "wp-kyc" / "Handoff-wp-kyc.docx")
+        self.assertIn("Open / active change requests", text)
+        self.assertIn("implemented by this work package", text)
+        self.assertIn("applies to KYC Engine app-kyc", text)
 
 
 # ---------------------------------------------------------------- legacy rule pack fallback

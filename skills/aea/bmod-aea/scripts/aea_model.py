@@ -4534,6 +4534,64 @@ def governance_kind(element: dict) -> str | None:
     return "dispensation" if found[1].startswith(("dispensation", "waiver")) else "record"
 
 
+CHANGE_REQUEST_CLOSED = ("implemented", "rejected")
+CHANGE_REQUEST_LABEL = re.compile(r"^CR-?\d+$", re.IGNORECASE)
+CHANGE_REQUEST_STATUS_KEYS = ("status", "state", "decision", "outcome", "triage")
+CHANGE_REQUEST_LINKS = {"driven by": "drivers", "implemented by": "work_packages", "applies to": "applies_to"}
+CHANGE_REQUEST_FIELDS = {"drivers": ("driver", "drivers"), "work_packages": ("work_package", "work_packages"), "applies_to": ("applies_to",)}
+
+
+def change_request_ref(element: dict) -> str | None:
+    """The `CR<n>` label in an element's `source`, when it has one."""
+    return next((p.strip() for p in str(element.get("source", "")).split(",") if CHANGE_REQUEST_LABEL.match(p.strip())), None)
+
+
+def is_change_request(element: dict) -> bool:
+    """A Phase H change request: a Change Management record in the `Change requests` section, or any record cited `CR<n>`."""
+    return governance_section(element) == ("h", "change requests") or change_request_ref(element) is not None
+
+
+def change_requests(model: Model, open_only: bool = False) -> list[dict]:
+    """Every change request in the model, in CR order: {id, name, ref, status, kind, drivers, work_packages, applies_to, open}.
+    Drivers, work packages and the elements it applies to come from its `driven by`, `implemented by` and `applies to`
+    associations (either direction), a Work Package that realizes it, and its `driver`, `work_package` and `applies_to`
+    attributes. A change request is open (active) unless its status is `implemented` or `rejected`."""
+    el = model.elements
+    found = [e for e, x in el.items() if is_change_request(x)]
+    links = {e: {key: [] for key in CHANGE_REQUEST_FIELDS} for e in found}
+    for rel in model.relationships:
+        s, t = rel.get("source"), rel.get("target")
+        key = CHANGE_REQUEST_LINKS.get(str(rel.get("label") or "").strip().lower())
+        if key and s in links and t in el:
+            links[s][key].append(t)
+        elif key and t in links and s in el:
+            links[t][key].append(s)
+        elif t in links and rel.get("type") == "realization" and el.get(s, {}).get("type") == "Work Package":
+            links[t]["work_packages"].append(s)
+    rows = []
+    for e in found:
+        values = attributes_of(el[e])
+        for key, fields in CHANGE_REQUEST_FIELDS.items():
+            for f in fields:
+                links[e][key] += [str(v) for v in as_list(values.get(f) or []) if str(v).strip()]
+        status = next((status_word(values[k]) for k in CHANGE_REQUEST_STATUS_KEYS if values.get(k) not in (None, "")), None)
+        kind = values.get("kind")
+        rows.append({"id": e, "name": name(model, e), "ref": change_request_ref(el[e]), "status": status, "kind": str(kind) if kind else None,
+                     **{key: list(dict.fromkeys(v)) for key, v in links[e].items()}, "open": status not in CHANGE_REQUEST_CLOSED})
+    number = lambda c: int(re.sub(r"\D", "", c["ref"])) if c["ref"] else float("inf")
+    rows.sort(key=lambda c: (number(c), c["name"].casefold(), c["id"]))
+    return [c for c in rows if c["open"]] if open_only else rows
+
+
+def change_request_rows(model: Model, crs: list[dict]) -> list[str]:
+    """A Markdown table of change requests, as the guardrails pack prints them."""
+    ref = lambda e: f"{cell_text(name(model, e))} `{e}`" if e in model.elements else f"`{e}`"
+    lines = ["| Ref | Change request | Kind | Status | Driven by | Implemented by | Applies to |", "|---|---|---|---|---|---|---|"]
+    lines += [f"| {c['ref'] or ''} | {ref(c['id'])} | {c['kind'] or ''} | {c['status'] or 'not stated'} | {', '.join(ref(x) for x in c['drivers'])} | "
+              f"{', '.join(ref(x) for x in c['work_packages'])} | {', '.join(ref(x) for x in c['applies_to'])} |" for c in crs]
+    return lines
+
+
 def ordered_by_name(model: Model, ids) -> list[str]:
     return sorted(ids, key=lambda e: (name(model, e).casefold(), e))
 
@@ -4577,7 +4635,7 @@ def guardrails(model: Model, pack: RulePack, today=None) -> dict:
         "strategic_intent": case.get("strategic_intent"), "case_outcomes": [str(o) for o in as_list(case.get("outcomes") or [])],
         "capabilities": capabilities, "gaps": ids_of_types(model, ("Gap",)), "value_streams": streams,
         "principles": ids_of_types(model, ("Principle",)), "constraints": constraints, "dispensations": dispensations,
-        "open_questions": model.open_questions,
+        "open_questions": model.open_questions, "change_requests": change_requests(model, open_only=True),
     }
 
 
@@ -4632,6 +4690,11 @@ def guardrails_markdown(model: Model, g: dict, target: str, label: str, initiati
         lines += [f"- {ref(d['id'])}, " + (f"expires {d['expires']}" if d["expires"] else "no expiry stated") for d in g["dispensations"]]
     lines += ["", "## Open decisions", ""]
     lines += [f"- `{q['about']}`: {cell_text(q['question'])}" + (f" (owner: {cell_text(q['owner'])})" if q.get("owner") else " (no owner yet)") for q in g["open_questions"]] or ["None."]
+    crs = g.get("change_requests") or []
+    if crs:
+        lines += ["", "## Open / active change requests", "",
+                  "Phase H change requests not yet implemented or rejected: the architecture they touch may still change, so plan around them "
+                  "and check with Vijay before committing scope that depends on it.", ""] + change_request_rows(model, crs)
     lines += ["", "## Boundary", "",
               "The capability map, value streams, principles and constraints stay with the enterprise model and Vijay, the Chief Enterprise Architect "
               "(`aea-agent-chief-architect`). Product scope inside them is yours. Anything that adds, splits or drops a capability, changes a value stream, "
@@ -4642,7 +4705,9 @@ def guardrails_markdown(model: Model, g: dict, target: str, label: str, initiati
     manifest = {"drivers": g["drivers"], "outcomes": g["outcomes"], "capabilities": [c["id"] for c in g["capabilities"]], "gaps": g["gaps"],
                 "value_streams": [v["id"] for v in g["value_streams"]], "principles": g["principles"], "constraints": g["constraints"],
                 "dispensations": [d["id"] for d in g["dispensations"]]}
-    lines += [f"{k}: [{', '.join(v)}]" for k, v in manifest.items()] + [f"open_questions: {len(g['open_questions'])}", "```"]
+    if crs:
+        manifest["change_requests"] = [c["id"] for c in crs]
+    lines +=[f"{k}: [{', '.join(v)}]" for k, v in manifest.items()] + [f"open_questions: {len(g['open_questions'])}", "```"]
     return "\n".join(lines) + "\n"
 
 
@@ -4674,7 +4739,8 @@ def run_guardrails(args) -> int:
     result = {"ok": True, "target": args.target, "for": {"agent": who, "skill": skill}, "written": [str(path)],
               "counts": {"drivers": len(g["drivers"]), "outcomes": len(g["outcomes"]), "capabilities": len(g["capabilities"]), "gaps": len(g["gaps"]),
                          "value_streams": len(g["value_streams"]), "principles": len(g["principles"]), "constraints": len(g["constraints"]),
-                         "dispensations": len(g["dispensations"]), "open_questions": len(g["open_questions"])}}
+                         "dispensations": len(g["dispensations"]), "open_questions": len(g["open_questions"]),
+                         "change_requests": len(g["change_requests"])}}
     if model.initiative:
         result["initiative"] = model.initiative
     print(json.dumps(result, indent=2))
