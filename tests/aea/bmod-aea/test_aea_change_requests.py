@@ -467,9 +467,10 @@ class ReleaseDocsTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[3]
         read = lambda *parts: (root.joinpath(*parts)).read_text(encoding="utf-8")
         readme, changelog = read("README.md"), read("CHANGELOG.md")
-        self.assertIn("## 1.6.0 - 2026-12-14", changelog)
-        self.assertEqual(base.MODULE_VERSION, "1.6.0")
-        self.assertIn('version = "1.6.0"', read("skills", "aea", "bmod-aea", "bmod.toml"))
+        self.assertIn("## 1.6.0 - 2026-12-14", changelog)  # kept below the newer releases
+        self.assertIn("## 1.7.0 - 2026-12-14", changelog)
+        self.assertEqual(base.MODULE_VERSION, "1.7.0")
+        self.assertIn('version = "1.7.0"', read("skills", "aea", "bmod-aea", "bmod.toml"))
         for text, where in ((readme, "README"), (changelog, "CHANGELOG"), (aea_model.__doc__, "aea_model docstring")):
             for phrase in ("change_requests" if where != "aea_model docstring" else "change requests", "under_review", "legacy-rule-pack", "migrate-rules"):
                 self.assertIn(phrase, text, (where, phrase))

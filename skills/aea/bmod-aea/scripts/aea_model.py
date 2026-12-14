@@ -53,13 +53,15 @@ Commands, each printing one JSON object on stdout:
             installed, and otherwise writes the .docx only, with a `notice` saying so
   handoff   --work-package <id>, --all or --list: a scoped context package for one Work Package, holding only
             the model elements, relationships, requirements, constraints, principles, open questions,
-            dispensations and diagrams tied to it, as Handoff-<id>.md (for language models and review) and
+            dispensations, open change requests and diagrams tied to it, as Handoff-<id>.md (for language models and review) and
             Handoff-<id>.docx (and .pdf as for publish) in <repository>/handoff/<id>/ or --out. --target sa adds the
             Phase G must-pass conformance checklist (principles, constraints in scope, trust-zone boundaries crossed,
             non-functional attributes, dispensation expiries); --target ba or pm writes the EA Guardrails & Capability
             Context Pack, ea-guardrails.md, for Mary or John instead (drivers and outcomes, capability boundaries and
-            gaps, value streams, principles, active constraints and dispensations, open decisions), to --out as a .md
-            file or folder, default <repository>/handoff/
+            gaps, value streams, principles, active constraints and dispensations, open decisions, open change
+            requests), to --out as a .md file or folder, default <repository>/handoff/. A Phase H change request
+            (CR<n>) is open unless its status is implemented or rejected; a work package's handoff lists those it
+            implements (`implemented by`) or that apply to (`applies to`) an element in its scope
   ingest    --source <file.json|file.csv> [--dry-run]: discovery findings (elements, relationships, open questions)
             merged into model/*.yaml with ids normalized or derived, duplicates by id or by type and name updated
             rather than added, and relationship ends resolved by id or name; the merged model must pass `check` or
