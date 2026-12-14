@@ -24,6 +24,13 @@
                                 plateau, open questions, tied change requests with their questions and answers).
                                 An `out` ending in .md names the Markdown file of a single work package
 
+The executive pack adds decision viewpoints, presets of aea_diagrams' three declarative layout engines (heatmap,
+trace_matrix, swimlane), when the model carries their optional attributes (`criticality` and CMMI maturity, `code`,
+`applicability`); handoffs never carry them. An optional <repository>/templates/ folder supplies the organization's
+reference .docx (`reference.docx`, else the first .docx there) and its own viewpoints (`viewpoints.yaml`, `views/*.yaml`
+or `views/*.md`), each a `table`, `heatmap`, `trace_matrix` or `swimlane` layout or a `preset`, filled from model/*.yaml
+into the packs it names; without it the packs are written as before.
+
 Every document is built once as a list of blocks (`Doc`) and written as Markdown, Word or both, so the two never
 disagree. Diagrams come from aea_diagrams.py, scoped to the slice for a handoff, and are embedded in Word as PNG
 pictures: SVG is rasterized by the first of cairosvg, a headless Edge or Chrome browser, or svglib (with a
@@ -301,21 +308,52 @@ def landscape_fits_better(size_px: tuple, portrait: tuple[float, float], landsca
     return scale(landscape) > scale(portrait)
 
 
-def write_docx(doc: Doc, path: Path, pictures: dict[str, Path | None], svg_files: dict[str, str]) -> int:
-    """Writes `doc` to `path`; returns how many diagrams were embedded as pictures. `pictures` maps a diagram slug
-    to its PNG (None when it could not be rasterized), `svg_files` to the SVG path named in its place."""
+REQUIRED_STYLES = ("Normal", "Title", "Subtitle", "Heading 1", "Heading 2", "Heading 3", "List Bullet", "Table Grid")
+
+
+def open_document(template: Path | None = None):
+    """A new python-docx Document: from an organization's reference template when one is given and readable (its body
+    emptied, its styles, page setup, headers and footers kept, and any style the writer needs but the template lacks
+    copied in from python-docx's default), else python-docx's default. Returns (document, used_template, notice)."""
+    import copy
     from docx import Document
+    from docx.oxml.ns import qn
+    if template is None:
+        return Document(), False, None
+    try:
+        document = Document(str(template))
+        body = document.element.body
+        for child in list(body):
+            if child.tag != qn("w:sectPr"):
+                body.remove(child)
+        default = None
+        for name in REQUIRED_STYLES:
+            try:
+                document.styles[name]
+            except KeyError:
+                default = default or Document()
+                document.styles.element.append(copy.deepcopy(default.styles[name].element))
+        return document, True, None
+    except Exception as exc:  # a corrupt, locked or non-Word file: fall back to the default look
+        return Document(), False, f"the organization template {Path(template).name} could not be read ({type(exc).__name__}); used the default styles"
+
+
+def write_docx(doc: Doc, path: Path, pictures: dict[str, Path | None], svg_files: dict[str, str], template: Path | None = None) -> int:
+    """Writes `doc` to `path`; returns how many diagrams were embedded as pictures. `pictures` maps a diagram slug
+    to its PNG (None when it could not be rasterized), `svg_files` to the SVG path named in its place. `template`, an
+    organization's reference .docx, supplies the styles and page setup when it opens (see `open_document`)."""
     from docx.enum.section import WD_ORIENT, WD_SECTION
     from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
     from docx.shared import Inches
 
-    document = Document()
-    style_document(document)
+    document, templated, _ = open_document(template)
     section = document.sections[0]
-    for side in ("left_margin", "right_margin"):
-        setattr(section, side, Inches(0.8))
-    section.top_margin = section.bottom_margin = Inches(0.8)
+    if not templated:  # an organization template keeps its own fonts, colours and margins
+        style_document(document)
+        for side in ("left_margin", "right_margin"):
+            setattr(section, side, Inches(0.8))
+        section.top_margin = section.bottom_margin = Inches(0.8)
     def page_box(sec) -> tuple[float, float]:  # usable width, and height left for a picture under its caption, in inches
         return ((sec.page_width - sec.left_margin - sec.right_margin) / 914400, (sec.page_height - sec.top_margin - sec.bottom_margin) / 914400 - 1.2)
 
@@ -903,7 +941,7 @@ def business_case_section(doc: Doc, r: Reader):
         doc.note("No risk or readiness concern is recorded.")
 
 
-def executive_pack(r: Reader, by_slug: dict, check: dict, meta: list[tuple[str, str]]) -> Doc:
+def executive_pack(r: Reader, by_slug: dict, check: dict, meta: list[tuple[str, str]], extra=()) -> Doc:
     doc = Doc("Architecture Definition and Roadmap", "Executive and architecture review board pack", meta, EXECUTIVE_FILE)
     el, core, pack, model = r.el, r.core, r.pack, r.model
     errors, warnings = check["counts"]["error"], check["counts"]["warning"]
@@ -1057,6 +1095,9 @@ def executive_pack(r: Reader, by_slug: dict, check: dict, meta: list[tuple[str, 
               f"The governance and change log (`{GOVERNANCE_FILE}.docx`) gives the full detail and drift summary.")
         doc.table(["Ref", "Kind", "Record", "Status", "Applies to"], register_rows(r, sorted(r.records, key=lambda e: record_key(r, e))))
         add_diagrams(doc, by_slug, SECTION_DIAGRAMS["governance"])
+
+    for section in extra:  # decision viewpoints and organization viewpoints, when the model or its templates ask for them
+        section(doc)
 
     # appendices
     doc.pagebreak()
@@ -1430,6 +1471,245 @@ def governance_pack(r: Reader, by_slug: dict, drift: dict | None, meta: list[tup
                       heading="Open decisions on governance records")
     add_diagrams(doc, by_slug, SECTION_DIAGRAMS["governance"])
     return doc
+
+
+# ---------------------------------------------------------------- declarative viewpoints and organization templates
+
+
+TEMPLATES_FOLDER = "templates"
+REFERENCE_DOCX = "reference.docx"
+VIEWPOINTS_FILE = "viewpoints.yaml"
+VIEWPOINT_LIMIT = 100  # rows per table viewpoint before "and N more"
+VIEWPOINT_COLUMNS = ("name", "type", "owner")
+VIEWPOINT_PACKS = ("executive",)
+BUILTIN_HEADERS = {"id": "Id", "code": "Code", "name": "Element", "type": "Type", "layer": "Layer", "gap": "Gap", "owner": "Owner", "description": "Description"}
+
+
+@dataclass
+class Templates:
+    """What an organization keeps under <repository>/templates/: a reference .docx and viewpoint definitions."""
+    folder: Path | None = None
+    docx: Path | None = None
+    viewpoints: list[dict] = field(default_factory=list)
+    builtin: object = None  # None: the presets the model opts into; "all"; or a list of preset names or ids
+    node_cap: int | None = None
+    notices: list[str] = field(default_factory=list)
+
+
+def find_docx_template(folder: Path) -> Path | None:
+    """templates/reference.docx, else the first .docx in templates/ by name (Word's ~$ lock files skipped)."""
+    if (folder / REFERENCE_DOCX).is_file():
+        return folder / REFERENCE_DOCX
+    found = sorted(p for p in folder.glob("*.docx") if p.is_file() and not p.name.startswith("~$"))
+    return found[0] if found else None
+
+
+def front_matter(text: str) -> tuple[str, str]:
+    """The YAML front matter of a Markdown file (between `---` lines) and the body after it."""
+    match = re.match(r"\A﻿?---\s*\n(.*?)\n---\s*(?:\n|\Z)(.*)\Z", text, re.S)
+    return (match.group(1), match.group(2).strip()) if match else ("", text.strip())
+
+
+def strip_attr(key: str) -> str:
+    return key[5:] if key.startswith("attr:") else key
+
+
+def viewpoint_definition(raw, origin: str, diagrams, body: str = "") -> tuple[dict | None, str | None]:
+    """A viewpoint definition, normalized: {id, title, description, layout, packs, file} plus, for `layout: table` (the
+    default), {filter, columns, group_by, sort_by, limit}, and for heatmap, trace_matrix and swimlane the checked `spec`
+    (aea_diagrams.viewpoint_spec, `preset` merged in); or a notice saying why it was skipped."""
+    spec, error = diagrams.viewpoint_spec(raw, origin)
+    if error:
+        return None, error
+    packs = spec.get("packs") or spec.get("pack") or list(VIEWPOINT_PACKS)
+    packs = [str(p).strip().lower() for p in (packs if isinstance(packs, list) else [packs])]
+    base = {"id": spec["id"], "title": spec["title"], "description": str(spec.get("description") or body or "").strip(), "layout": spec["layout"],
+            "packs": packs, "file": origin}
+    if spec["layout"] != "table":
+        return {**base, "spec": spec}, None
+    columns = []
+    for c in spec.get("columns") or VIEWPOINT_COLUMNS:
+        if isinstance(c, dict):
+            key = str(c.get("key") or c.get("field") or "").strip()
+            header = str(c.get("header") or "").strip()
+        else:
+            key, header = str(c).strip(), ""
+        key = strip_attr(key)
+        if key:
+            columns.append((key, header or BUILTIN_HEADERS.get(key) or key.replace("_", " ").capitalize()))
+    if not columns:
+        return None, f"{origin}: viewpoint {spec['id']!r} has no usable `columns`; skipped"
+    flt = dict(spec.get("filter")) if isinstance(spec.get("filter"), dict) else {}
+    for key in ("layer", "type"):  # a selector at the top level reads as part of the filter
+        if spec.get(key) and not flt.get(key):
+            flt[key] = spec[key]
+    try:
+        limit = max(int(spec.get("limit") or VIEWPOINT_LIMIT), 1)
+    except (TypeError, ValueError):
+        limit = VIEWPOINT_LIMIT
+    return {**base, "filter": flt, "columns": columns, "group_by": strip_attr(str(spec.get("group_by") or "").strip()),
+            "sort_by": strip_attr(str(spec.get("sort_by") or "").strip()), "limit": limit}, None
+
+
+def organization_templates(repository, core, diagrams) -> Templates:
+    """The optional <repository>/templates/ folder: `reference.docx` (or the first .docx) for the Word packs; and
+    viewpoints from `viewpoints.yaml` (`viewpoints:` list, plus `builtin:` presets and `node_cap:` for preset swimlanes)
+    and `views/*.yaml`, `views/*.yml` or `views/*.md` (YAML front matter, the body as the description), each a `table`,
+    `heatmap`, `trace_matrix` or `swimlane` layout or a `preset`. Absent or unreadable parts are skipped with a notice;
+    with no folder at all, nothing changes."""
+    found = Templates()
+    if repository is None:
+        return found
+    folder = Path(repository) / TEMPLATES_FOLDER
+    if not folder.is_dir():
+        return found
+    found.folder, found.docx = folder, find_docx_template(folder)
+    load = getattr(getattr(core, "yaml", None), "safe_load", None)
+    if load is None:
+        found.notices.append("PyYAML is not available; the viewpoints in templates/ were not read")
+        return found
+    sources = []
+    if (folder / VIEWPOINTS_FILE).is_file():
+        sources.append(folder / VIEWPOINTS_FILE)
+    views = folder / "views"
+    if views.is_dir():
+        sources += sorted(p for p in views.iterdir() if p.is_file() and p.suffix.lower() in (".yaml", ".yml", ".md"))
+    seen = set()
+    for path in sources:
+        origin = f"{TEMPLATES_FOLDER}/{path.relative_to(folder).as_posix()}"
+        body = ""
+        try:
+            text = path.read_text(encoding="utf-8")
+            if path.suffix.lower() == ".md":
+                text, body = front_matter(text)
+            data = load(text) if text.strip() else None
+        except (OSError, UnicodeDecodeError) as exc:
+            found.notices.append(f"{origin}: cannot be read ({exc}); skipped")
+            continue
+        except Exception as exc:  # yaml.YAMLError, without importing yaml here
+            found.notices.append(f"{origin}: invalid YAML ({type(exc).__name__}); skipped")
+            continue
+        if data is None:
+            continue
+        if path.name == VIEWPOINTS_FILE and path.parent == folder and isinstance(data, dict):
+            builtin = data.get("builtin", data.get("decision_viewpoints"))
+            if builtin is not None:
+                found.builtin = "all" if builtin in ("all", True) else [] if builtin in ("none", False) else [str(b) for b in (builtin if isinstance(builtin, list) else [builtin])]
+            if isinstance(data.get("node_cap"), int) and data["node_cap"] > 0:
+                found.node_cap = data["node_cap"]
+        entries = data.get("viewpoints") if isinstance(data, dict) and "viewpoints" in data else data if isinstance(data, list) else [data] if path.parent == views else []
+        for raw in entries or []:
+            definition, notice = viewpoint_definition(raw, origin, diagrams, body)
+            if notice:
+                found.notices.append(notice)
+            elif definition["id"] in seen:
+                found.notices.append(f"{origin}: viewpoint {definition['id']!r} is defined twice; the first one is used")
+            else:
+                seen.add(definition["id"])
+                found.viewpoints.append(definition)
+    return found
+
+
+def preset_definitions(r: Reader, templates: Templates) -> list[dict]:
+    """The preset viewpoints the model opts into, or that templates/viewpoints.yaml names under `builtin:`, as definitions;
+    a preset the organization redefines under its own id is left to that definition."""
+    taken = {d["id"] for d in templates.viewpoints}
+    return [{"id": s["id"], "title": s["title"], "description": s.get("description", ""), "layout": s["layout"], "packs": list(VIEWPOINT_PACKS),
+             "file": "preset", "spec": s} for s in r.diagrams.preset_specs(r.ctx, templates.builtin, templates.node_cap) if s["id"] not in taken]
+
+
+def viewpoint_value(r: Reader, eid: str, key: str) -> str:
+    return r.diagrams.value_of(r.ctx, eid, key)
+
+
+def custom_viewpoint_rows(r: Reader, definition: dict) -> list[tuple[str, list[str]]]:
+    """(group, row) for every element a table viewpoint selects, in a deterministic order: group, sort key, name, id."""
+    picked = [e for e in r.el if e not in r.records and r.diagrams.matches(r.ctx, e, {"filter": definition["filter"]})]
+    sort, group = definition["sort_by"] or "name", definition["group_by"]
+    picked.sort(key=lambda e: (viewpoint_value(r, e, group).lower() if group else "", viewpoint_value(r, e, sort).lower(), r.name(e).lower(), e))
+    return [(viewpoint_value(r, e, group) if group else "", [viewpoint_value(r, e, k) for k, _ in definition["columns"]]) for e in picked]
+
+
+def table_viewpoint(doc: Doc, r: Reader, d: dict, level: int) -> int:
+    rows = custom_viewpoint_rows(r, d)
+    headers = [h for _, h in d["columns"]]
+    shown = rows[:d["limit"]]
+    if not rows:
+        doc.note("No element in the model matches this viewpoint yet.")
+    elif d["group_by"]:
+        for group in dict.fromkeys(g for g, _ in shown):
+            doc.h(level + 1, group or "Not stated")
+            doc.table(headers, [row for g, row in shown if g == group])
+    else:
+        doc.table(headers, [row for _, row in shown])
+    if len(rows) > len(shown):
+        doc.note(f"And {len(rows) - len(shown)} more; raise the viewpoint's `limit` to list them.")
+    return len(rows)
+
+
+def heatmap_viewpoint(doc: Doc, view):
+    grid, spec = view.data, view.spec
+    unrated = str(spec.get("unrated_label") or "Not rated")
+    doc.p("; ".join(f"{t}: {n}" for t, n in grid["tiers"].items() if n or t != unrated) + ".")
+    doc.table([grid["row_title"]] + [c["label"] for c in grid["cols"]],
+              [[row["label"]] + [", ".join(i["name"] for i in grid["cells"][(row["value"], c["value"])]) for c in grid["cols"]] for row in grid["rows"]])
+    rank = {t: i for i, t in enumerate(grid["tiers"])}
+    labels = lambda axis: {a["value"]: a["label"] for a in grid[axis]}
+    rows, cols = labels("rows"), labels("cols")
+    tiered = sorted((i for i in grid["items"] if i["tier"] and i["tier"] != unrated), key=lambda i: (rank.get(i["tier"], len(rank)), i["name"]))
+    doc.table(["Element", grid["row_title"], grid["col_title"], "Tier", "Owner"],
+              [[i["name"], rows.get(i["row"], ""), cols.get(i["col"], ""), i["tier"], i["owner"] or "no owner"] for i in tiered])
+
+
+def trace_viewpoint(doc: Doc, r: Reader, view):
+    data, dg = view.data, r.diagrams
+    name = lambda ids, columns: ", ".join(dg.display(r.ctx, e, columns) for e in ids)
+    doc.table([data["root_label"]] + data["labels"],
+              [[dg.display(r.ctx, row["root"], data["root_columns"])] + [name(ids, data["hop_columns"][i]) for i, ids in enumerate(row["hops"])] for row in data["rows"]])
+
+
+def swimlane_viewpoint(doc: Doc, r: Reader, view):
+    data, dg = view.data, r.diagrams
+    grouped = any(g["container"] for g in data["groups"])
+    rows = []
+    for g in data["groups"]:
+        for s in g["stages"]:
+            tags = "; ".join(dg.tag_lines(r.ctx, s["element"], view.spec)) if s["element"] else ""
+            rows.append(([r.name(g["container"])] if grouped else []) + [s["label"], tags] + [", ".join(dg.coded_name(r.ctx, e) for e in cell) for cell in s["cells"]])
+    doc.table((["Group"] if grouped else []) + ["Stage", "Tags"] + data["lanes"], rows)
+
+
+def viewpoints_section(doc: Doc, r: Reader, items: list[tuple[dict, object]], heading: str, intro: str, level: int = 1, pagebreak: bool = False) -> list[dict]:
+    """Viewpoints, each as its tables and pictures by layout: `items` are (definition, aea_diagrams.Viewpoint or None).
+    Returns what each held."""
+    if not items:
+        return []
+    if pagebreak:
+        doc.pagebreak()
+    doc.h(level, heading)
+    doc.p(intro)
+    held = []
+    for d, view in items:
+        doc.h(level + 1, d["title"])
+        doc.p(d["description"])
+        if d["layout"] == "table":
+            count = table_viewpoint(doc, r, d, level + 1)
+        elif view is None:
+            doc.note("No element in the model matches this viewpoint yet.")
+            count = 0
+        else:
+            {"heatmap": lambda: heatmap_viewpoint(doc, view), "trace_matrix": lambda: trace_viewpoint(doc, r, view),
+             "swimlane": lambda: swimlane_viewpoint(doc, r, view)}[d["layout"]]()
+            for diagram in view.diagrams:
+                doc.diagram(diagram)
+            count = view.count
+        held.append({"id": d["id"], "title": d["title"], "layout": d["layout"], "rows": count, "file": d["file"],
+                     "diagrams": [x.slug for x in view.diagrams] if view else []})
+    return held
+
+
+DECISION_INTRO = "Bounded views for the review board, drawn from the optional `criticality`, CMMI maturity, `code` and `applicability` attributes in the model."
+ORGANIZATION_INTRO = "Viewpoints this organization defines in its `templates/` folder, filled from `model/*.yaml` each time the pack is published."
 
 
 # ---------------------------------------------------------------- work package handoff
@@ -1806,27 +2086,58 @@ def publish(model, pack, core, diagrams, out: Path, packs: tuple, check: dict, d
     r = Reader(model, pack, core, diagrams, today)
     r.initiative = initiative
     built = diagrams.build_diagrams(model, pack, core)
+    templates = organization_templates(getattr(model, "repository", None), core, diagrams) if hasattr(diagrams, "viewpoint_spec") else Templates()
+    presets = preset_definitions(r, templates) if hasattr(diagrams, "preset_specs") else []
+    rendered = {}  # viewpoint id -> aea_diagrams.Viewpoint (None when it selects nothing), for every layout viewpoint a chosen pack shows
+    for d in [p for p in presets if "executive" in packs] + [d for d in templates.viewpoints if set(d["packs"]) & set(packs)]:
+        if d["layout"] != "table":
+            rendered[d["id"]] = diagrams.render_viewpoint(r.ctx, d["spec"])
+    viewpoints = [x for view in rendered.values() if view for x in view.diagrams]
     raster = Rasterizer(rasterizer)
-    pngs, svgs = write_pictures(built, out / "diagrams", raster)
+    pngs, svgs = write_pictures(built + viewpoints, out / "diagrams", raster)
     by_slug = {d.slug: d for d in built}
     meta = cover_meta(model_name, model.repository, r.today, [("ADM phase reached", PHASE_NAMES.get(check.get("phase"), "none"))], r)
     result = {"ok": True, "written": [], "packs": {}, "diagrams": [d.slug for d in built], "embedded": sum(1 for p in pngs.values() if p)}
+    if viewpoints:
+        result["viewpoints"] = [d.slug for d in viewpoints]
+    template = None
+    if templates.docx is not None:
+        _, used, notice = open_document(templates.docx)
+        if used:
+            template = templates.docx
+            result["template"] = f"{TEMPLATES_FOLDER}/{templates.docx.name}"
+        else:
+            templates.notices.append(notice)
+    custom = []
     docs = []
+    organization = lambda doc, pack_name: viewpoints_section(doc, r, [(d, rendered.get(d["id"])) for d in templates.viewpoints if pack_name in d["packs"]],
+                                                             "Organization viewpoints", ORGANIZATION_INTRO)
     for name in packs:
         if name == "governance" and len(packs) > 1 and not (r.records or any(r.kind(e) in core.IMPLEMENTATION_TYPES for e in r.el)):
             result.setdefault("notices", []).append("no implementation or governance records in the model yet; the governance pack was not written")
             continue
+        held = []
         if name == "executive":
-            doc = executive_pack(r, by_slug, check, meta)
+            decision = [(d, rendered[d["id"]]) for d in presets if rendered.get(d["id"])]
+            extra = (lambda doc: viewpoints_section(doc, r, decision, "Decision viewpoints", DECISION_INTRO, pagebreak=True),
+                     lambda doc: held.extend(organization(doc, "executive")))
+            doc = executive_pack(r, by_slug, check, meta, extra)
         elif name == "brief":
             doc = brief_pack(r, by_slug, check, brief_meta(model_name, r.today, check.get("phase"), r))
+            held = organization(doc, "brief")
         else:
             doc = governance_pack(r, by_slug, drift, meta, check.get("gates"))
+            held = organization(doc, "governance")
+        custom += [{**h, "pack": name} for h in held]
         path = out / f"{doc.file_stem}.docx"
-        write_docx(doc, path, pngs, svgs)
+        write_docx(doc, path, pngs, svgs, template)
         docs.append(path)
         result["written"].append(str(path))
         result["packs"][name] = {"file": str(path), "sections": doc.headings(1)}
+    if custom:
+        result["custom_viewpoints"] = custom
+    if templates.notices:
+        result.setdefault("notices", []).extend(templates.notices)
     pdfs, converter, notice = make_pdfs([(d, d.with_suffix(".pdf")) for d in docs], pdf)
     result["written"] += pdfs
     result["pdf"] = converter
@@ -1835,6 +2146,12 @@ def publish(model, pack, core, diagrams, out: Path, packs: tuple, check: dict, d
         if text:
             result.setdefault("notices", []).append(text)
     return result
+
+
+def board_only(slug: str, diagrams) -> bool:
+    """Whether a diagram is not one of aea_diagrams' phase diagrams (SLUGS): a preset or organization viewpoint drawn for
+    the review board's packs, which a work-package handoff never carries."""
+    return slug not in diagrams.SLUGS
 
 
 def handoff(model, pack, core, diagrams, out: Path, wp_ids: list[str], model_name: str, rasterizer: str = "auto", pdf: str = "auto",
@@ -1858,7 +2175,8 @@ def handoff(model, pack, core, diagrams, out: Path, wp_ids: list[str], model_nam
     for wp in wp_ids:
         scope = work_package_scope(r, wp)
         sliced = scoped_model(model, scope)
-        built = [d for d in diagrams.build_diagrams(sliced, pack, core) if d.slug != "governance-and-drift" or scope.governance]
+        # Zero agent bloat: only the slice's own phase diagrams, never the board's decision viewpoints or organization views
+        built = [d for d in diagrams.build_diagrams(sliced, pack, core) if (d.slug != "governance-and-drift" or scope.governance) and not board_only(d.slug, diagrams)]
         folder = out.parent if as_file else out / wp
         folder.mkdir(parents=True, exist_ok=True)
         meta = cover_meta(model_name, model.repository, r.today, [("Work package", f"{r.name(wp)} (`{wp}`)")], r)

@@ -15,6 +15,11 @@ elements for, Mermaid source (`views/diagrams/<slug>.mmd`) and a self-contained 
     Phases E and F            transition plateaus; migration roadmap (a Gantt chart when Work Packages carry dates)
     Phases G and H            governance and drift
 
+Declarative viewpoints for the publish packs only (never `render` or a handoff) come from three layout engines that an
+organization configures in YAML: `heatmap` (a 2D attribute grid with tier rules), `trace_matrix` (a root element type
+followed across relationships hop by hop) and `swimlane` (stages by lanes, capped at `max_nodes` cards). PRESETS
+configure them as a capability risk heat map, a capability to enabler, L4 process and team matrix, and operating cycles.
+
 Labels are display names; ids appear only as tooltips. `core` is the aea_model namespace (its helper
 functions and constants), passed in so this module never imports aea_model and stays testable on its own.
 """
@@ -1310,6 +1315,673 @@ def build_diagrams(model, pack, core) -> list[Diagram]:
     """Every diagram the model holds the elements for, in ADM phase order."""
     ctx = Context(model, pack, core)
     return [d for d in (build(ctx) for build in BUILDERS) if d is not None]
+
+
+# ---------------------------------------------------------------- declarative viewpoints (board packs only)
+
+# Three generic layout engines, configured in YAML (an organization's templates/viewpoints.yaml or templates/views/*.yaml)
+# and filled from the model: `heatmap` (elements on a 2D grid of two attributes, cells badged by tier rules), `trace_matrix`
+# (a root element type followed hop by hop across relationships) and `swimlane` (stages left to right by lanes of element
+# types, capped at `max_nodes` cards). PRESETS are thin configurations of them. None is part of `build_diagrams`, so
+# `render` and the work-package `handoff` slices never carry them.
+LAYOUTS = ("table", "heatmap", "trace_matrix", "swimlane")
+ENABLER_KINDS = ("Application Component", "Technology Service", "System Software")
+PROCESS_KINDS = ("Business Process", "Application Process", "Technology Process")
+TRACE_CAP = 12  # root elements drawn in a trace matrix picture; its table lists them all
+SWIMLANE_CAP = 14  # element cards per swimlane diagram; the rest are summarized as "+N more"
+CELL_NAMES = 4  # element names listed in one heat map cell before "+N more"
+STYLES = {  # named tier styles: fill, stroke
+    "red": ("#f9c0c0", "#c43c3c"), "orange": ("#ffd8a8", "#e0782b"), "amber": ("#fff0b3", "#c9a400"), "yellow": ("#fff7c7", "#b89400"),
+    "green": ("#d3f0dc", "#2f9e5b"), "blue": ("#dbeefc", "#2f80c2"), "purple": ("#efe3fb", "#8e5cc4"), "grey": ("#eef0f3", "#9aa5b1"),
+    "gray": ("#eef0f3", "#9aa5b1"),
+}
+FILLED, UNRATED = ("#eef4fb", "#5b8db8"), ("#eef0f3", "#9aa5b1")  # a populated cell when no tier rule applies; an unrated one
+PRESETS = {
+    "capability-heatmap": {
+        "id": "capability-risk-heatmap", "layout": "heatmap", "title": "Capability risk heat map", "phase": "Phase B",
+        "description": "Capabilities by criticality (rows) and CMMI maturity (columns), badged by the risk tier the two put them in.",
+        "type": ["Capability"],
+        "row_attr": ["criticality", "business_criticality", "importance"], "row_title": "Criticality",
+        "rows": ["critical", "high", "medium", "low"],
+        "row_aliases": {"very high": "critical", "mission critical": "critical", "mission-critical": "critical", "tier 1": "critical", "1": "critical",
+                        "tier 2": "high", "2": "high", "moderate": "medium", "tier 3": "medium", "3": "medium", "tier 4": "low", "4": "low"},
+        "col_attr": ["cmmi_maturity", "maturity", "current_maturity", "baseline_maturity"], "col_title": "CMMI maturity",
+        "cols": [{"value": 1, "label": "1. Initial"}, {"value": 2, "label": "2. Managed"}, {"value": 3, "label": "3. Defined"},
+                 {"value": 4, "label": "4. Quantitatively managed"}, {"value": 5, "label": "5. Optimizing"}],
+        "aliases": {"initial": 1, "managed": 2, "repeatable": 2, "defined": 3, "quantitatively managed": 4, "quantitatively-managed": 4, "measured": 4,
+                    "optimizing": 5, "optimising": 5, "optimized": 5, "optimised": 5},
+        "tier_rules": [
+            {"label": "High risk", "style": "red", "when": {"row": ["critical", "high"], "col": [1, 2]}},
+            {"label": "At risk", "style": "orange", "when": {"row": ["critical", "high"], "col": [3]}},
+            {"label": "At risk", "style": "orange", "when": {"row": ["medium"], "col": [1, 2]}},
+            {"label": "Fit for purpose", "style": "green", "when": {"row": ["critical", "high", "medium"]}},
+            {"label": "Maintain", "style": "blue", "when": {"row": ["low"]}},
+        ],
+    },
+    "capability-enabler-matrix": {
+        "id": "capability-enabler-matrix", "layout": "trace_matrix", "title": "Capability to enabler, process and team matrix", "phase": "Phases B to D",
+        "description": "Each capability traced to the L4 processes (by `code`) that realize it, the technical enablers that support it or its processes, and the teams that own them.",
+        "root": {"type": ["Capability"], "label": "Capabilities"},
+        "hops": [
+            {"label": "L4 processes", "types": list(PROCESS_KINDS)},
+            {"label": "Technical enablers", "types": list(ENABLER_KINDS), "via_hops": True},
+            {"label": "Owning teams", "types": ["Business Actor", "Business Role"], "from": ["root", "L4 processes"], "owners": True},
+        ],
+    },
+    "operating-cycle": {
+        "id": "operating-cycle-swimlanes", "layout": "swimlane", "title": "Operating cycle", "phase": "Phases B to D",
+        "description": "Each value stream's stages left to right, with a lane for the capabilities and processes and a lane for the systems that enable each stage.",
+        "group_by": "Value Stream", "stage_type": "Value Stream",
+        "lanes": [{"label": "Capabilities and processes", "types": ["Capability"] + list(PROCESS_KINDS)},
+                  {"label": "Systems and enablers", "types": list(ENABLER_KINDS), "via_lanes": True}],
+        "tag_attrs": [{"attr": "applicability", "label": "applies to"}],
+    },
+}
+PRESET_IDS = {p["id"]: name for name, p in PRESETS.items()}
+VIEWPOINT_SLUGS = tuple(p["id"] for p in PRESETS.values())
+
+
+def norm(value) -> str:
+    return " ".join(str(value).strip().lower().replace("_", " ").split())
+
+
+def listed(value) -> list:
+    if value is None:
+        return []
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def field_value(ctx: Context, eid: str, keys):
+    """The first of `keys` an element carries, top level first, then in its `attributes`."""
+    el = ctx.el[eid]
+    values = ctx.attrs(el)
+    for key in listed(keys):
+        key = str(key)[5:] if str(key).startswith("attr:") else str(key)
+        if not key.startswith("_") and el.get(key) not in (None, "", [], {}):
+            return el[key]
+        if key in values:
+            return values[key]
+    return None
+
+
+def element_code(ctx: Context, eid: str) -> str:
+    """The optional business `code` of an element (CAP-01, PRC-4.2.1), beside its kebab-case id."""
+    value = field_value(ctx, eid, ("code",))
+    return str(value).strip() if value not in (None, "") else ""
+
+
+def coded_name(ctx: Context, eid: str) -> str:
+    code = element_code(ctx, eid)
+    return f"{code} {ctx.name(eid)}" if code else ctx.name(eid)
+
+
+def value_of(ctx: Context, eid: str, key: str) -> str:
+    """One column of an element as text: id, code, name, type, layer, gap, owner, description, or any attribute."""
+    key = key[5:] if key.startswith("attr:") else key
+    el = ctx.el[eid]
+    if key == "id":
+        return eid
+    if key == "name":
+        return ctx.name(eid)
+    if key == "layer":
+        return el.get("_layer", "")
+    if key == "code":
+        return element_code(ctx, eid)
+    if key == "owner":
+        owners = ctx.owned.get(eid) or []
+        if owners:
+            return ", ".join(ctx.name(o) for o in owners)
+    value = field_value(ctx, eid, (key,))
+    return "" if value in (None, "", [], {}) else ctx.core.attribute_value(value)
+
+
+def display(ctx: Context, eid: str, columns=None) -> str:
+    return " ".join(v for v in (value_of(ctx, eid, str(c)) for c in (columns or ("code", "name"))) if v)
+
+
+def tags_of(ctx: Context, eid: str, key: str) -> list[str]:
+    value = field_value(ctx, eid, (key,))
+    if value is None:
+        return []
+    items = value if isinstance(value, list) else re.split(r"[,;]", str(value))
+    return [s for s in (str(i).strip() for i in items) if s]
+
+
+def applicability_of(ctx: Context, eid: str) -> list[str]:
+    return tags_of(ctx, eid, "applicability")
+
+
+def of_types(ctx: Context, eid: str, types) -> bool:
+    """Whether an element is of one of `types`: its TOGAF® entity type or ArchiMate® element type, any case."""
+    wanted = {norm(t) for t in listed(types)}
+    return not wanted or bool({norm(ctx.el[eid].get("type", "")), norm(ctx.kind.get(eid) or "")} & wanted)
+
+
+def matches(ctx: Context, eid: str, spec: dict) -> bool:
+    """Whether an element passes a selector: `layer`, `type` and `filter` (`{attributes: {key: value | [values] | "*" | false}}`
+    or the attributes mapping itself), all case-insensitive."""
+    el = ctx.el[eid]
+    layers = {norm(v) for v in listed(spec.get("layer"))}
+    if layers and norm(el.get("_layer", "")) not in layers:
+        return False
+    if not of_types(ctx, eid, spec.get("type") or spec.get("types")):
+        return False
+    flt = spec.get("filter") if isinstance(spec.get("filter"), dict) else {}
+    if flt.get("layer") or flt.get("type"):
+        if not matches(ctx, eid, {"layer": flt.get("layer"), "type": flt.get("type")}):
+            return False
+    attributes = flt.get("attributes") if isinstance(flt.get("attributes"), dict) else {k: v for k, v in flt.items() if k not in ("layer", "type")}
+    for key, wanted in attributes.items():
+        have = value_of(ctx, eid, str(key))
+        if wanted is False or wanted is None:
+            if have:
+                return False
+        elif wanted in ("*", True):
+            if not have:
+                return False
+        elif not have or not ({norm(v) for v in re.split(r",\s*", have)} & {norm(v) for v in listed(wanted)}):
+            return False
+    return True
+
+
+def select(ctx: Context, spec: dict) -> list[str]:
+    """The elements a selector picks, by code, then name, then id."""
+    return sorted((e for e in ctx.el if matches(ctx, e, spec)), key=lambda e: (element_code(ctx, e) or "~", ctx.name(e), e))
+
+
+def neighbours(ctx: Context, eid: str, types=None, relationships=None) -> list[tuple[str, str]]:
+    """(element, relationship type) one relationship away, either direction, of the given types."""
+    found = {}
+    for rel in ctx.rels:
+        if relationships and rel["type"] not in relationships:
+            continue
+        for near, far in ((rel["source"], rel["target"]), (rel["target"], rel["source"])):
+            if near == eid and far != eid and of_types(ctx, far, types):
+                found.setdefault(far, rel["type"])
+    return sorted(found.items(), key=lambda kv: (element_code(ctx, kv[0]) or "~", ctx.name(kv[0]), kv[0]))
+
+
+def style_of(style, fallback=FILLED) -> tuple[str, str]:
+    """A tier style: a name from STYLES, a #rrggbb fill, or {fill, stroke}."""
+    if isinstance(style, dict) and style.get("fill"):
+        return str(style["fill"]), str(style.get("stroke") or style["fill"])
+    if isinstance(style, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", style.strip()):
+        return style.strip(), style.strip()
+    return STYLES.get(norm(style or ""), fallback)
+
+
+# ---------------------------------------------------------------- viewpoint specs and presets
+
+
+def viewpoint_spec(raw, origin: str = "") -> tuple[dict | None, str | None]:
+    """A layout viewpoint, `preset` merged under it, checked: (spec, None), or (None, why it was skipped). A spec without
+    a heatmap, trace_matrix or swimlane `layout` (after its preset) is a table and returned as given."""
+    where = f"{origin}: " if origin else ""
+    if not isinstance(raw, dict):
+        return None, f"{where}a viewpoint must be a mapping; skipped"
+    preset = raw.get("preset")
+    if preset is not None:
+        name = PRESET_IDS.get(str(preset), str(preset))
+        if name not in PRESETS:
+            return None, f"{where}unknown preset {preset!r}; use {', '.join(PRESETS)}; skipped"
+        raw = {**PRESETS[name], **{k: v for k, v in raw.items() if k != "preset"}}
+    layout = norm(raw.get("layout") or "table").replace(" ", "_")
+    if layout not in LAYOUTS:
+        return None, f"{where}unknown layout {raw.get('layout')!r}; use {', '.join(LAYOUTS)}; skipped"
+    spec = {**raw, "layout": layout}
+    title = str(spec.get("title") or spec.get("name") or "").strip()
+    spec["id"] = str(spec.get("id") or "").strip() or re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+    if not title or not spec["id"]:
+        return None, f"{where}a viewpoint needs a `title`; skipped"
+    spec["title"] = title
+    if spec["id"] in SLUGS:
+        return None, f"{where}viewpoint id {spec['id']!r} is a phase diagram's; choose another; skipped"
+    missing = {"heatmap": [k for k in ("row_attr", "col_attr") if not spec.get(k)],
+               "trace_matrix": [k for k in ("root", "hops") if not spec.get(k)],
+               "swimlane": (["lanes"] if not spec.get("lanes") else []) + (["stage_type or stage_attr"] if not (spec.get("stage_type") or spec.get("stage_attr")) else [])}.get(layout, [])
+    if missing:
+        return None, f"{where}{layout} viewpoint {spec['id']!r} needs {', '.join(f'`{m}`' for m in missing)}; skipped"
+    for key in ("max_nodes",):
+        if key in spec:
+            try:
+                spec[key] = max(int(spec[key]), 1)
+            except (TypeError, ValueError):
+                return None, f"{where}viewpoint {spec['id']!r}: `{key}` must be a whole number; skipped"
+    return spec, None
+
+
+def preset_spec(name: str, **overrides) -> dict:
+    spec, error = viewpoint_spec({"preset": name, **overrides})
+    if error:
+        raise ValueError(error)
+    return spec
+
+
+def viewpoint_signals(ctx: Context) -> list[str]:
+    """The presets the model opts into by carrying their optional attributes: `criticality` for the heat map, a `code` for
+    the matrix and the operating cycle, `applicability` for the operating cycle."""
+    found = []
+    caps = select(ctx, {"type": PRESETS["capability-heatmap"]["type"]})
+    if any(field_value(ctx, c, PRESETS["capability-heatmap"]["row_attr"]) is not None for c in caps):
+        found.append("capability-heatmap")
+    coded = any(element_code(ctx, e) for e in ctx.el)
+    if coded:
+        found.append("capability-enabler-matrix")
+    if coded or any(applicability_of(ctx, e) for e in ctx.el):
+        found.append("operating-cycle")
+    return found
+
+
+# ---------------------------------------------------------------- layout: heatmap
+
+
+@dataclass
+class Viewpoint:
+    """One layout viewpoint filled from the model: its diagrams and the data its tables are drawn from."""
+    spec: dict
+    diagrams: list
+    data: dict
+    count: int
+
+
+def axis(spec: dict, key: str, attr_key: str, items_values: list) -> list[dict]:
+    """An ordered axis: [{value, label}], from `rows`/`cols` (values or {value, label}); else the distinct values found."""
+    given = spec.get(key)
+    if not given:
+        found = sorted({v for v in items_values if v is not None}, key=lambda v: (number(v) is None, number(v) or 0, norm(v)))
+        given = found
+    out = []
+    for entry in listed(given):
+        if isinstance(entry, dict):
+            value = entry.get("value", entry.get("label"))
+            out.append({"value": value, "label": str(entry.get("label") if entry.get("label") is not None else value)})
+        else:
+            out.append({"value": entry, "label": str(entry).capitalize() if isinstance(entry, str) else str(entry)})
+    return out
+
+
+def axis_key(raw, values: list[dict], aliases: dict):
+    """The axis value an attribute value lands on: the same text, then an alias, then (for a numeric axis) the whole
+    number below it, clamped to the axis; None when it lands nowhere."""
+    if raw is None:
+        return None
+    raw = raw[0] if isinstance(raw, list) and raw else raw
+    text = norm(raw)
+    for v in values:
+        if norm(v["value"]) == text:
+            return v["value"]
+    alias = {norm(k): t for k, t in (aliases or {}).items()}
+    if text in alias:
+        for v in values:
+            if norm(v["value"]) == norm(alias[text]):
+                return v["value"]
+    n = number(raw)
+    numeric = [(number(v["value"]), v["value"]) for v in values if not isinstance(v["value"], bool) and number(v["value"]) is not None and re.fullmatch(r"-?\d+(\.\d+)?", str(v["value"]).strip())]
+    if n is not None and numeric:
+        low, high = min(k for k, _ in numeric), max(k for k, _ in numeric)
+        target = min(max(float(int(n)), low), high)
+        for k, v in numeric:
+            if k == target:
+                return v
+    return None
+
+
+def tier_of(spec: dict, row, col) -> tuple[str, tuple[str, str]]:
+    """The tier label and style a cell takes: the first `tier_rules` entry whose `when` rows and columns hold it."""
+    unrated = str(spec.get("unrated_label") or "Not rated")
+    if row is None or col is None:
+        return unrated, UNRATED
+    for rule in listed(spec.get("tier_rules")):
+        if not isinstance(rule, dict):
+            continue
+        when = rule.get("when") if isinstance(rule.get("when"), dict) else {}
+        if when.get("row") is not None and norm(row) not in {norm(v) for v in listed(when["row"])}:
+            continue
+        if when.get("col") is not None and norm(col) not in {norm(v) for v in listed(when["col"])}:
+            continue
+        return str(rule.get("label") or ""), style_of(rule.get("style"))
+    return str(spec.get("default_tier") or ""), FILLED
+
+
+def heatmap_grid(ctx: Context, spec: dict) -> dict:
+    """Elements a heatmap selects, placed on its row by column grid, each with its tier. Rows and columns run in the
+    order the spec gives, with an unrated row and column (key None) only when something lands outside them."""
+    ids = select(ctx, spec)
+    raw = {e: (field_value(ctx, e, spec["row_attr"]), field_value(ctx, e, spec["col_attr"])) for e in ids}
+    rows = axis(spec, "rows", "row_attr", [r for r, _ in raw.values()])
+    cols = axis(spec, "cols", "col_attr", [c for _, c in raw.values()])
+    items = []
+    for e in ids:
+        row = axis_key(raw[e][0], rows, spec.get("row_aliases"))
+        col = axis_key(raw[e][1], cols, spec.get("aliases") or spec.get("col_aliases"))
+        tier, style = tier_of(spec, row, col)
+        items.append({"id": e, "name": display(ctx, e, spec.get("columns")), "row": row, "col": col, "tier": tier, "style": style,
+                      "owner": value_of(ctx, e, "owner")})
+    unrated = str(spec.get("unrated_label") or "Not rated")
+    if any(i["row"] is None for i in items):
+        rows = rows + [{"value": None, "label": unrated}]
+    if any(i["col"] is None for i in items):
+        cols = cols + [{"value": None, "label": unrated}]
+    cells = {(r["value"], c["value"]): [i for i in items if i["row"] == r["value"] and i["col"] == c["value"]] for r in rows for c in cols}
+    order = list(dict.fromkeys([str(rule.get("label") or "") for rule in listed(spec.get("tier_rules")) if isinstance(rule, dict)] + [unrated]))
+    counts = Counter(i["tier"] for i in items)
+    tiers = {t: counts.get(t, 0) for t in order if t}
+    tiers.update({t: n for t, n in sorted(counts.items()) if t and t not in tiers})
+    styles = {}
+    for i in items:
+        styles.setdefault(i["tier"], i["style"])
+    for rule in listed(spec.get("tier_rules")):
+        if isinstance(rule, dict):
+            styles.setdefault(str(rule.get("label") or ""), style_of(rule.get("style")))
+    styles.setdefault(unrated, UNRATED)
+    return {"items": items, "rows": rows, "cols": cols, "cells": cells, "tiers": tiers, "styles": styles,
+            "row_title": str(spec.get("row_title") or spec_label(spec["row_attr"])), "col_title": str(spec.get("col_title") or spec_label(spec["col_attr"]))}
+
+
+def spec_label(keys) -> str:
+    return str(listed(keys)[0]).replace("attr:", "").replace("_", " ").capitalize()
+
+
+def grid_part(grid: dict, spec: dict) -> Part:
+    label_w, cell_w, head_h, line_h = 120, 150, 40, 14
+    cols, rows = grid["cols"], grid["rows"]
+    heights = []
+    for r in rows:
+        most = max(min(len(grid["cells"][(r["value"], c["value"])]), CELL_NAMES) + (1 if len(grid["cells"][(r["value"], c["value"])]) > CELL_NAMES else 0) for c in cols)
+        heights.append(max(46, 22 + most * line_h * 2))
+    out, y = [], head_h
+    out.append(f'<text class="s i" x="6" y="14">{x(clip(grid["row_title"], 18))} ↓</text><text class="s i" x="6" y="28">{x(clip(grid["col_title"], 18))} →</text>')
+    for j, c in enumerate(cols):
+        cx = label_w + j * cell_w
+        for k, line in enumerate(wrap(c["label"], 20, 2)):
+            out.append(f'<text class="h" x="{cx + cell_w // 2}" y="{14 + 15 * k}" text-anchor="middle">{x(line)}</text>')
+    for r, h in zip(rows, heights):
+        for k, line in enumerate(wrap(r["label"], 16, 2)):
+            out.append(f'<text class="h" x="6" y="{y + 20 + 15 * k}">{x(line)}</text>')
+        for j, c in enumerate(cols):
+            cx, members = label_w + j * cell_w, grid["cells"][(r["value"], c["value"])]
+            tier, (fill, stroke) = tier_of(spec, r["value"], c["value"])
+            names = ", ".join(i["name"] for i in members) or "none"
+            out.append(f'<g><title>{x(tier or "cell")}: {x(names)}</title><rect x="{cx + 2}" y="{y + 2}" width="{cell_w - 4}" height="{h - 4}" rx="5" '
+                       f'fill="{fill if members else "#ffffff"}" stroke="{stroke}" stroke-width="{1.4 if members else 0.8}"/></g>')
+            ly = y + 18
+            for i in members[:CELL_NAMES]:
+                for line in wrap(i["name"], 22, 2):
+                    out.append(f'<text class="s" x="{cx + 10}" y="{ly}">{x(line)}</text>')
+                    ly += line_h
+            if len(members) > CELL_NAMES:
+                out.append(f'<text class="s i" x="{cx + 10}" y="{ly}">+{len(members) - CELL_NAMES} more</text>')
+        y += h
+    return Part(label_w + len(cols) * cell_w, y + 4, "".join(out))
+
+
+def mid_of(text) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "_", slugify(str(text)) or "none")
+
+
+def build_heatmap(ctx: Context, spec: dict) -> Viewpoint | None:
+    grid = heatmap_grid(ctx, spec)
+    if not grid["items"]:
+        return None
+    slug, title = spec["id"], spec["title"]
+    unrated = str(spec.get("unrated_label") or "Not rated")
+    rated = sum(1 for i in grid["items"] if i["row"] is not None and i["col"] is not None)
+    tiles = [(str(n), f"{t.lower()}", grid["styles"].get(t, FILLED)[1]) for t, n in grid["tiers"].items() if n or t != unrated][:6]
+    summary = (f"{len(grid['items'])} elements on {grid['row_title'].lower()} rows by {grid['col_title'].lower()} columns, {rated} rated"
+               + ("; each cell coloured by its tier." if spec.get("tier_rules") else ".")) if rated else \
+        f"No element carries both a {grid['row_title'].lower()} and a {grid['col_title'].lower()} the grid recognizes yet: every one sits in the {unrated} cells."
+    mermaid, ids, classes = ["flowchart TB"], MermaidIds(), {}
+    labels = {c["value"]: c["label"] for c in grid["cols"]}
+    for r in grid["rows"]:
+        members = [i for c in grid["cols"] for i in grid["cells"][(r["value"], c["value"])]]
+        group = f"row_{mid_of(r['label'])}"
+        mermaid += [f'    subgraph {group}["{mtext(r["label"])}"]', "        direction LR"]
+        for i in members:
+            mid = ids.place(i["id"])
+            mermaid.append(f'        {mid}["{mtext(i["name"])}<br/>{mtext(labels[i["col"]])}{" · " + mtext(i["tier"]) if i["tier"] else ""}"]')
+            classes.setdefault((i["style"], False), []).append(mid)
+        if not members:
+            mermaid.append(f"        {group}_empty[\"none\"]")
+        mermaid.append("    end")
+    mermaid += mermaid_classes(classes)
+    legend = [(t, *grid["styles"].get(t, FILLED), False) for t, n in grid["tiers"].items() if n or t != unrated]
+    parts = ([tiles_part(tiles)] if tiles else []) + [grid_part(grid, spec)]
+    diagram = Diagram(slug, title, str(spec.get("phase") or "Viewpoint"), summary, "\n".join(mermaid), svg_document(slug, title, summary, parts, legend))
+    return Viewpoint(spec, [diagram], grid, len(grid["items"]))
+
+
+# ---------------------------------------------------------------- layout: trace_matrix
+
+
+def trace_rows(ctx: Context, spec: dict) -> list[dict]:
+    """One row per root element: for each hop, the elements of its `types` one relationship (of its `relationships`, when
+    given) from its sources: the previous hop's elements; the root and every earlier hop's with `via_hops`; or the hops
+    named in `from` ("root" for the root). `owners: true` adds the sources' owners. Each row keeps its edges."""
+    root = spec["root"] if isinstance(spec["root"], dict) else {"type": spec["root"]}
+    hops = [h for h in listed(spec["hops"]) if isinstance(h, dict)]
+    labels = [str(h.get("label") or ", ".join(listed(h.get("types"))) or f"Hop {i + 1}") for i, h in enumerate(hops)]
+    rows = []
+    for r in select(ctx, root):
+        found, edges = [], []
+        for i, hop in enumerate(hops):
+            if hop.get("from") is not None:
+                names = {norm(n) for n in listed(hop["from"])}
+                sources = ([r] if "root" in names else []) + [e for j in range(i) if norm(labels[j]) in names for e in found[j]]
+            elif hop.get("via_hops"):
+                sources = [r] + [e for j in range(i) for e in found[j]]
+            else:
+                sources = found[i - 1] if i else [r]
+            reached = {}
+            for s in dict.fromkeys(sources):
+                for e, kind in neighbours(ctx, s, hop.get("types"), listed(hop.get("relationships")) or None):
+                    if e != r and (not hop.get("layer") or matches(ctx, e, {"layer": hop["layer"]})) and (not hop.get("filter") or matches(ctx, e, {"filter": hop["filter"]})):
+                        reached.setdefault(e, (s, kind))
+                if hop.get("owners"):
+                    for o in ctx.owned.get(s) or []:
+                        if o != r and of_types(ctx, o, hop.get("types")):
+                            reached.setdefault(o, (s, "assignment"))
+            ordered = sorted(reached, key=lambda e: (element_code(ctx, e) or "~", ctx.name(e), e))
+            found.append(ordered)
+            edges += [Edge(reached[e][0], e, reached[e][1]) for e in ordered]
+        if any(found) or spec.get("include_empty"):
+            rows.append({"root": r, "hops": found, "edges": edges})
+    return rows
+
+
+def build_trace_matrix(ctx: Context, spec: dict) -> Viewpoint | None:
+    root = spec["root"] if isinstance(spec["root"], dict) else {"type": spec["root"]}
+    hops = [h for h in listed(spec["hops"]) if isinstance(h, dict)]
+    rows = trace_rows(ctx, spec)
+    if not any(any(r["hops"]) for r in rows):
+        return None
+    cap = int(spec.get("max_nodes") or TRACE_CAP)
+    slug, title = spec["id"], spec["title"]
+    shown, hidden = rows[:cap], rows[cap:]
+    root_label = str(root.get("label") or ", ".join(listed(root.get("type"))) or "Elements")
+    labels = [str(h.get("label") or ", ".join(listed(h.get("types"))) or f"Hop {i + 1}") for i, h in enumerate(hops)]
+
+    def card(e, columns):
+        return Node(e, display(ctx, e, columns), [ctx.el[e].get("type", "")], ctx.layer_style(e), tooltip=f"{ctx.name(e)} ({ctx.el[e].get('type', '')}, id {e})")
+
+    columns = [Column(root_label, [card(r["root"], root.get("columns")) for r in shown]
+                      + ([Node(f"{slug}--more", f"+{len(hidden)} more", ["see the matrix table"], ("#ffffff", "#cbd2d9"), True,
+                               tooltip=", ".join(ctx.name(r["root"]) for r in hidden))] if hidden else []))]
+    keys = [r["root"] for r in shown]
+    for i, hop in enumerate(hops):
+        members = sorted({e for r in shown for e in r["hops"][i]}, key=lambda e: (element_code(ctx, e) or "~", ctx.name(e), e))
+        columns.append(Column(labels[i], [card(e, hop.get("columns")) for e in members]))
+        keys += members
+    seen, edges = set(), []
+    for r in shown:
+        for e in r["edges"]:
+            if (e.source, e.target) not in seen:
+                seen.add((e.source, e.target))
+                edges.append(e)
+    summary = (f"{len(rows)} {root_label.lower()} traced through {', '.join(l.lower() for l in labels)}"
+               + (f"; the first {cap} are drawn, the table lists all." if hidden else "."))
+    diagram = board_diagram(slug, title, str(spec.get("phase") or "Viewpoint"), summary, [Board(columns, edges)],
+                            legend_for_layers(ctx, keys) + legend_for_edges(edges))
+    data = {"root_label": root_label, "labels": labels, "rows": rows, "root_columns": root.get("columns"), "hop_columns": [h.get("columns") for h in hops]}
+    return Viewpoint(spec, [diagram], data, len(rows))
+
+
+# ---------------------------------------------------------------- layout: swimlane
+
+
+def ordered(ctx: Context, ids) -> list[str]:
+    return sorted(dict.fromkeys(ids), key=lambda s: (ctx.el[s].get("order") if isinstance(ctx.el[s].get("order"), int) else 10**6, element_code(ctx, s) or "~", ctx.name(s), s))
+
+
+def contents(ctx: Context, container: str, types=None) -> list[str]:
+    """What a container holds: the targets of its composition and aggregation relationships, of the given types."""
+    return ordered(ctx, [r["target"] for r in ctx.rels if r["source"] == container and r["type"] in ("composition", "aggregation")
+                         and r["target"] != container and of_types(ctx, r["target"], types)])
+
+
+def in_lane(ctx: Context, eid: str, lane: dict) -> bool:
+    return matches(ctx, eid, {"type": lane.get("types") or lane.get("type"), "layer": lane.get("layer"), "filter": lane.get("filter")})
+
+
+def swimlane_groups(ctx: Context, spec: dict) -> list[dict]:
+    """Each diagram of a swimlane viewpoint: {container, stages: [{key, label, element, cells: [[ids] per lane]}]}. With
+    `group_by` one per container of that type (its stages, or the members it holds staged by `stage_attr`); without, one
+    for the whole model. Stages run in `order`, then code and name; attribute stages in the `stages` order given."""
+    lanes = [l for l in listed(spec["lanes"]) if isinstance(l, dict)]
+    stage_type, stage_attr = spec.get("stage_type"), spec.get("stage_attr")
+    containers = [None]
+    if spec.get("group_by"):
+        containers = select(ctx, {"type": spec["group_by"], "layer": spec.get("group_layer")})
+    groups = []
+    for container in containers:
+        stages = []
+        if stage_type:
+            pool = contents(ctx, container, stage_type) if container else ordered(ctx, select(ctx, {"type": stage_type}))
+            for stage in pool:
+                cells, earlier = [], []
+                for lane in lanes:
+                    sources = [stage] + (earlier if lane.get("via_lanes") else [])
+                    cell = list(dict.fromkeys(e for s in sources for e, _ in neighbours(ctx, s) if e != stage and e != container and in_lane(ctx, e, lane)))
+                    cell = sorted(cell, key=lambda e: (element_code(ctx, e) or "~", ctx.name(e), e))
+                    cells.append(cell)
+                    earlier += cell
+                label = f"{ctx.el[stage].get('order')}. {ctx.name(stage)}" if isinstance(ctx.el[stage].get("order"), int) else ctx.name(stage)
+                stages.append({"key": stage, "label": label, "element": stage, "cells": cells})
+        else:
+            members = contents(ctx, container) if container else select(ctx, {})
+            values = defaultdict(list)
+            for e in members:
+                for v in (tags_of(ctx, e, stage_attr) or [None]):
+                    values[v].append(e)
+            order = [str(v) for v in listed(spec.get("stages"))]
+            keys = [v for v in order if v in values] + sorted((v for v in values if v is not None and v not in order), key=norm)
+            keys += [None] if values.get(None) and spec.get("unstaged_label", "Not staged") else []
+            for i, v in enumerate(keys, 1):
+                cells = [sorted((e for e in values[v] if in_lane(ctx, e, lane)), key=lambda e: (element_code(ctx, e) or "~", ctx.name(e), e)) for lane in lanes]
+                label = f"{i}. {v}" if v is not None else str(spec.get("unstaged_label") or "Not staged")
+                stages.append({"key": f"stage-{slugify(str(v)) or 'none'}", "label": label, "element": None, "cells": cells})
+        if any(any(s["cells"]) for s in stages):
+            groups.append({"container": container, "stages": stages})
+    return groups
+
+
+def budget(cells: list[list[str]], cap: int) -> list[list[str]]:
+    """Up to `cap` items across the cells, one per cell in turn, so every cell shows something before any shows more."""
+    picked, left, depth = [[] for _ in cells], cap, 0
+    while left > 0 and any(len(c) > depth for c in cells):
+        for i, cell in enumerate(cells):
+            if left and len(cell) > depth:
+                picked[i].append(cell[depth])
+                left -= 1
+        depth += 1
+    return picked
+
+
+def tag_specs(spec: dict) -> list[tuple[str, str]]:
+    out = []
+    for t in listed(spec.get("tag_attrs")):
+        if isinstance(t, dict) and t.get("attr"):
+            out.append((str(t["attr"]), str(t.get("label") or str(t["attr"]).replace("_", " "))))
+        elif isinstance(t, str):
+            out.append((t, t.replace("_", " ")))
+    return out
+
+
+def tag_lines(ctx: Context, eid: str, spec: dict) -> list[str]:
+    return [f"{label}: {', '.join(tags)}" for attr, label in tag_specs(spec) for tags in [tags_of(ctx, eid, attr)] if tags]
+
+
+def build_swimlanes(ctx: Context, spec: dict) -> Viewpoint | None:
+    groups = swimlane_groups(ctx, spec)
+    if not groups:
+        return None
+    lanes = [l for l in listed(spec["lanes"]) if isinstance(l, dict)]
+    lane_labels = [str(l.get("label") or ", ".join(listed(l.get("types") or l.get("layer"))) or f"Lane {i + 1}") for i, l in enumerate(lanes)]
+    cap = int(spec.get("max_nodes") or SWIMLANE_CAP)
+    diagrams, total_all = [], 0
+    for group in groups:
+        container, stages = group["container"], group["stages"]
+        slug = spec["id"] + (f"-{slugify(container)}" if container and len(groups) > 1 else "")
+        cells = [cell for s in stages for cell in s["cells"]]
+        picked = budget(cells, cap)
+        shown, total = sum(len(p) for p in picked), sum(len(c) for c in cells)
+        total_all += total
+
+        def card(e):
+            node = ctx.node(e, [ctx.el[e].get("type", "")] + tag_lines(ctx, e, spec))
+            node.title = coded_name(ctx, e)
+            return node
+
+        boards = []
+        for li, label in enumerate(lane_labels):
+            columns = []
+            for si, stage in enumerate(stages):
+                full, chosen = cells[si * len(lanes) + li], picked[si * len(lanes) + li]
+                nodes = [card(e) for e in chosen]
+                if len(full) > len(chosen):
+                    nodes.append(Node(f"{stage['key']}-{li}--more", f"+{len(full) - len(chosen)} more", ["see the table"], ("#ffffff", "#cbd2d9"), True,
+                                      tooltip=", ".join(ctx.name(e) for e in full[len(chosen):])))
+                note = "; ".join(tag_lines(ctx, stage["element"], spec)) if stage["element"] and li == 0 else ""
+                columns.append(Column(stage["label"] if li == 0 else "", nodes, note))
+            boards.append(Board(columns, heading=label, chevrons=li == 0, reorder=False))
+        scope = ctx.name(container) if container else "the model"
+        title = f"{spec['title']}: {ctx.name(container)}" if container else spec["title"]
+        summary = (f"The stages of {scope} left to right, by {', '.join(l.lower() for l in lane_labels)}; {shown} of {total} elements drawn"
+                   + (f", the rest summarized as +N more (cap {cap})." if shown < total else "."))
+        keys = [e for c in picked for e in c]
+        diagrams.append(Diagram(slug, title, str(spec.get("phase") or "Viewpoint"), summary, mermaid_boards(boards),
+                                svg_document(slug, title, summary, [board_part(b, slug) for b in boards], legend_for_layers(ctx, keys))))
+    return Viewpoint(spec, diagrams, {"groups": groups, "lanes": lane_labels}, total_all)
+
+
+ENGINES = {"heatmap": build_heatmap, "trace_matrix": build_trace_matrix, "swimlane": build_swimlanes}
+
+
+def render_viewpoint(ctx: Context, spec: dict) -> Viewpoint | None:
+    """A heatmap, trace_matrix or swimlane viewpoint filled from the model; None when it selects nothing."""
+    engine = ENGINES.get(spec.get("layout"))
+    return engine(ctx, spec) if engine else None
+
+
+def preset_specs(ctx: Context, include=None, node_cap: int | None = None) -> list[dict]:
+    """The preset specs in `include` (preset names or ids, or "all"), else those the model opts into (`viewpoint_signals`)."""
+    names = list(PRESETS) if include == "all" else [PRESET_IDS.get(str(i), str(i)) for i in listed(include)] if include is not None else viewpoint_signals(ctx)
+    specs = []
+    for name in dict.fromkeys(names):
+        if name in PRESETS:
+            specs.append(preset_spec(name, **({"max_nodes": node_cap} if node_cap and PRESETS[name]["layout"] == "swimlane" else {})))
+    return specs
+
+
+def build_viewpoints(model, pack, core, include=None, node_cap: int | None = None, specs=None) -> list[Diagram]:
+    """The diagrams of the preset viewpoints (as `preset_specs`), or of the given layout `specs`, for board packs. Never
+    called for a work-package handoff."""
+    ctx = Context(model, pack, core)
+    out = []
+    for spec in (specs if specs is not None else preset_specs(ctx, include, node_cap)):
+        view = render_viewpoint(ctx, spec)
+        if view:
+            out += view.diagrams
+    return out
 
 
 # ---------------------------------------------------------------- files
