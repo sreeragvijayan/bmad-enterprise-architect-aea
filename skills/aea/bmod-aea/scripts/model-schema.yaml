@@ -203,6 +203,38 @@ open_questions:
 # `notes`, `gap_note`, `source`, `evidence*`, relationship labels, YAML comments and key order. Snapshots written before
 # v2.1 hold no `material` map, so only type, gap, name and relationships are compared against them.
 
+# --- business process architecture (v2.2, processes) --------------------------------------
+# Optional, in any layer file (business.yaml is the natural home): a light hierarchy of the processes the enterprise
+# runs, kept in the same governed model as the capabilities, applications and data objects each one relies on. It is a
+# decomposition for traceability, not a flow notation: no sequence, gateways or lanes. A model with no `processes:`
+# (or an empty list) checks exactly as before. `aea_model.py process` prints the hierarchy and the baseline / target
+# summary (--state all | baseline | target, --format json | md).
+#
+# processes:
+#   - id: PR1                      # required: non-empty text, unique across the model (and its includes)
+#     name: Acquire customer       # required, non-empty
+#     level: L1                    # required: L1 | L2 | L3 | L4 (the core hierarchy) | L5 (optional task detail)
+#     state: baseline              # optional: baseline | target; baseline when left out
+#     owner: Retail Banking        # optional text
+#     description: From first contact to a funded account   # optional text
+#   - id: PR2
+#     name: Open account
+#     level: L2
+#     parent: PR1                  # the id of the process exactly one level up; an L1 process takes none
+#     state: target
+#     capabilities: [cap-onboarding]   # optional: element ids of the capabilities the process exercises
+#     applications: [app-kyc-service]  # optional: element ids of the applications that support it
+#     data_objects: [do-customer]      # optional: element ids of the data objects it reads or writes
+#
+# `check` reports: `process-schema` (error) for an entry that is not a mapping, a missing or empty `id`, `name` or
+# `level`, a duplicate id, a `level` outside L1-L5, a `state` other than baseline or target, a `parent`, `owner` or
+# `description` that is not text, a `capabilities`, `applications` or `data_objects` value that is not a list of ids,
+# or a `processes` value that is not a list; `process-hierarchy` (error) for an L1 process with a `parent`, a `parent`
+# that names no process, a process whose chain of parents loops back to itself, or a parent at the same level as its
+# child or deeper, and (warning) for an L2-L5 process with no `parent` or a parent more than one level up (an L3
+# directly under an L1); `process-broken-ref` (error) for a `capabilities`, `applications` or `data_objects` id that
+# is not an element of the model.
+
 # --- implementation.yaml (Phases E and F) -------------------------------------------------
 # Same shape; the elements plan the change Phases B-D assessed with `gap`. Prefixes: wp- Work
 # Package, dlv- Deliverable, iev- Implementation Event, pl- Plateau, gap- Gap. A `Gap` element
