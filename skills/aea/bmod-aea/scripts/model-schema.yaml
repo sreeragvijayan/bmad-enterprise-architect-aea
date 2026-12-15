@@ -323,6 +323,15 @@ open_questions:
 # value is a schema error. `check`, `gate-check` and `handoff` print the resolved `tailoring` (with `excluded_domains`)
 # when one is configured.
 #
+# tier: initiative           # optional (v2.2): the engagement tier this repository is run at, chosen with
+#                            # `aea_model.py tier`: lite (rapid scoping, one team, greenfield prototype), initiative
+#                            # (multi-team or brownfield programme across several systems) or enterprise (regulated,
+#                            # multi-domain or enterprise-wide). It sizes discovery and the layers and governance the
+#                            # Chief Architect asks for; it hides nothing and relaxes no check (that is `tailoring:`).
+#                            # `tier --repository` reads it as the explicit tier unless `--explicit` overrides it.
+#                            # Absent, the repository checks exactly as before. Any value other than exactly lite,
+#                            # initiative or enterprise (lower case) is a `tier-invalid` error.
+#
 # max_evidence_age_days: 365 # optional (v2.1): evidence (`evidence_as_of`) older than this many days is stale, an
 #                            # `evidence-stale` warning and a warn on the `ef` gate; exactly this old is still current.
 #                            # A positive whole number; default 365. Any other value is a schema error (365 is used).
