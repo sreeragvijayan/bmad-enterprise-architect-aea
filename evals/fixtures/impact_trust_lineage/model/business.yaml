@@ -1,0 +1,67 @@
+layer: business
+elements:
+  - id: ou-pharmacy-ops
+    type: Organization Unit
+    name: Pharmacy Operations
+    source: refill brief 5
+  - id: ou-digital
+    type: Organization Unit
+    name: Digital Channels
+    source: refill brief 5
+relationships:
+  - source: ou-pharmacy-ops
+    type: association
+    target: cap-prescription-fulfilment
+    label: owns
+  - source: ou-digital
+    type: association
+    target: app-refill-portal
+    label: owns
+  - source: ou-pharmacy-ops
+    type: association
+    target: app-dispensing-core
+    label: owns
+  - source: ou-digital
+    type: association
+    target: app-refill-notifier
+    label: owns
+  - source: ou-pharmacy-ops
+    type: association
+    target: app-stock-analytics
+    label: owns
+processes:
+  - id: PR1
+    name: Fulfil Prescriptions
+    level: L1
+    owner: Pharmacy Operations
+    capabilities: [cap-prescription-fulfilment]
+  - id: PR2
+    name: Take Online Refill Order
+    level: L2
+    parent: PR1
+    state: target
+    applications: [app-refill-portal, app-refill-notifier]
+    data_objects: [data-refill-order]
+  - id: PR3
+    name: Dispense Refill
+    level: L2
+    parent: PR1
+    state: baseline
+    applications: [app-dispensing-core]
+    data_objects: [data-patient-profile]
+  - id: PR10
+    name: Restock Shelves
+    level: L2
+    parent: PR1
+    state: baseline
+    applications: [app-stock-analytics]
+adrs:
+  - id: ADR1
+    title: Patient profiles stay in the restricted zone
+    status: accepted
+    governs: [app-dispensing-core, data-patient-profile]
+    principles: [pr-data-minimised]
+  - id: ADR2
+    title: Refill portal behind the edge gateway
+    status: accepted
+    governs: [app-refill-portal, node-edge-gateway]

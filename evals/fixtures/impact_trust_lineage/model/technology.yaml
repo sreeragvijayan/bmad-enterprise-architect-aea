@@ -1,0 +1,47 @@
+layer: technology
+elements:
+  - id: node-edge-gateway
+    type: Physical Technology Component
+    name: Edge Gateway
+    source: refill brief 8
+    gap: new
+    attributes:
+      trust_zone: dmz
+  - id: tsvc-edge-hosting
+    type: Technology Service
+    name: Edge Hosting
+    source: refill brief 8
+    gap: new
+    attributes:
+      trust_zone: dmz
+  - id: node-core-cluster
+    type: Physical Technology Component
+    name: Core Cluster
+    source: refill brief 8
+    attributes:
+      trust_zone: internal
+  - id: tsvc-core-hosting
+    type: Technology Service
+    name: Core Hosting
+    source: refill brief 8
+    attributes:
+      trust_zone: internal
+relationships:
+  - source: node-edge-gateway
+    type: realization
+    target: tsvc-edge-hosting
+  - source: tsvc-edge-hosting
+    type: serving
+    target: app-refill-portal
+  - source: node-core-cluster
+    type: realization
+    target: tsvc-core-hosting
+  - source: tsvc-core-hosting
+    type: serving
+    target: app-dispensing-core
+  - source: tsvc-core-hosting
+    type: serving
+    target: app-refill-notifier
+  - source: tsvc-core-hosting
+    type: serving
+    target: app-stock-analytics

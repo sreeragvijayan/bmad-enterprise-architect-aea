@@ -4,7 +4,7 @@
 # ///
 """run_evals: the end-to-end benchmark suite for the aea architecture model CLI (aea_model.py).
 
-Four synthetic repositories under evals/fixtures/ are each copied into a temporary folder (the fixtures are never
+Five synthetic repositories under evals/fixtures/ are each copied into a temporary folder (the fixtures are never
 changed) and driven through the real CLI, one subprocess per command:
 
   greenfield                 lite tier: a single-team product; check, tier, SARIF pr-check, query --touches and an
@@ -14,6 +14,9 @@ changed) and driven through the real CLI, one subprocess per command:
                              under an active dispensation, and a lossless evidence round trip through the exchange file
   negative_evidence_unknown  `evidence: unknown`, missing accountability and stale evidence: flagged deterministically,
                              never a crash and never a silent pass
+  impact_trust_lineage       initiative tier (v2.3): `impact --target` across dmz, internal and restricted trust zones,
+                             PII data lineage over TOGAF® Data Entities the pack writes as ArchiMate® Data Objects,
+                             process and ADR co-mentions, its exit codes, and `check` validation of the sensitivity keys
 
 Every date in a fixture is written relative to REFERENCE_DATE. The CLI judges evidence age and dispensation expiry
 against the wall clock, so the temporary copy has each YYYY-MM-DD date moved forward by as many days as today is past
@@ -48,15 +51,26 @@ MAX_BYTES = 2048
 TIMEOUT_SECONDS = 180
 ISO_DATE = re.compile(r"(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-])")
 EVIDENCE_FIELDS = ("evidence", "validation", "evidence_as_of", "verified_by", "verified_date")
-SCENARIOS = ("greenfield", "brownfield_modernization", "regulated_organization", "negative_evidence_unknown")
+SCENARIOS = ("greenfield", "brownfield_modernization", "regulated_organization", "negative_evidence_unknown", "impact_trust_lineage")
 EXPECTED_TIER = {"greenfield": "lite", "brownfield_modernization": "initiative",
-                 "regulated_organization": "enterprise", "negative_evidence_unknown": "lite"}
+                 "regulated_organization": "enterprise", "negative_evidence_unknown": "lite", "impact_trust_lineage": "initiative"}
 NEGATIVE_FINDINGS = [  # (severity, rule, subject): what `check` must report on the negative fixture, nothing more
     ("warning", "evidence-accountability", "req-offline-loans"),
     ("warning", "evidence-contradiction", "goal-self-checkout"),
     ("warning", "evidence-stale", "app-loans-kiosk"),
 ]
 NEGATIVE_UNKNOWN = ["app-loans-kiosk -[access]-> data-loan", "drv-long-queues", "goal-self-checkout"]
+IMPACT_TARGET = "app-refill-portal"
+IMPACT_EXPECTED = {  # downstream from IMPACT_TARGET, --max-depth 3: {bucket: [(id, hop)]}, each in report order
+    "direct": [("app-dispensing-core", 1), ("asvc-refill-api", 1), ("data-refill-order", 1), ("req-encrypt-patient-data", 1)],
+    "indirect": [("cap-prescription-fulfilment", 2), ("data-patient-profile", 2), ("obj-online-share", 3)],
+    "potential": [("app-refill-notifier", 1), ("node-edge-gateway", 1), ("app-stock-analytics", 2)],
+    "unknown": [],
+}
+IMPACT_CROSSINGS = [("app-refill-portal", "app-dispensing-core", "dmz", "internal", "flow", 1),
+                    ("app-refill-portal", "data-refill-order", "dmz", "internal", "access", 1),
+                    ("app-dispensing-core", "data-patient-profile", "internal", "restricted", "access", 2)]
+IMPACT_LINEAGE = [("data-refill-order", False, "internal", 1), ("data-patient-profile", True, "restricted", 2)]
 
 
 # ---------------------------------------------------------------- workspace
@@ -300,8 +314,72 @@ def negative_evidence_unknown(s: Scenario):
         s.expect("query surfaces the contradiction alert", alerts == [("evidence-contradiction", "goal-self-checkout")], alerts)
 
 
+def impact_trust_lineage(s: Scenario):
+    s.check_passes()
+    s.tier_is("initiative")
+    argv = ("impact", "--repository", s.repo, "--target", IMPACT_TARGET, "--direction", "downstream", "--max-depth", 3)
+    run = s.cli(*argv)
+    if s.expect_clean("impact --target downstream exits 0 with JSON", run):
+        data = run.data
+        got = {b: [(r.get("id"), r.get("hop")) for r in data.get("impacted", {}).get(b, [])] for b in IMPACT_EXPECTED}
+        for bucket, expected in IMPACT_EXPECTED.items():
+            s.expect(f"impact {bucket} bucket is exact", got.get(bucket) == expected, got.get(bucket))
+        via = sorted((r["id"], r["path"][-1].get("relationship_type"), r["path"][-1].get("via"))
+                     for r in data.get("impacted", {}).get("potential", []) if r.get("path"))
+        s.expect("potential impact names its weak edge or its process and ADR co-mention",
+                 via == [("app-refill-notifier", "process-reference", "PR2"), ("app-stock-analytics", "association", None),
+                         ("node-edge-gateway", "adr-reference", "ADR2")], via)
+        crossings = [(c.get("from_id"), c.get("to_id"), c.get("from_zone"), c.get("to_zone"), c.get("relationship_type"), c.get("hop"))
+                     for c in data.get("trust_zone_crossings", [])]
+        s.expect("trust zone crossings dmz -> internal -> restricted", crossings == IMPACT_CROSSINGS, crossings)
+        lineage = [(d.get("id"), d.get("pii"), d.get("data_classification"), d.get("hop")) for d in data.get("data_lineage", [])]
+        s.expect("data lineage lists both Data Entities, the patient profile as restricted PII", lineage == IMPACT_LINEAGE, lineage)
+        s.expect("affected processes in natural order", [p.get("id") for p in data.get("affected_processes", [])] == ["PR1", "PR2", "PR3", "PR10"],
+                 data.get("affected_processes"))
+        s.expect("affected ADRs name the governed elements", {a.get("id"): a.get("matched") for a in data.get("affected_adrs", [])}
+                 == {"ADR1": ["app-dispensing-core", "data-patient-profile"], "ADR2": ["app-refill-portal", "node-edge-gateway"]},
+                 data.get("affected_adrs"))
+        again = s.cli(*argv, "--format", "json")
+        s.expect("impact --target JSON is deterministic and json is the default", again.stdout == run.stdout, "stdout differs")
+        xml = s.work / "impact-exchange.xml"
+        exported = s.cli("export", "--repository", s.repo, "--format", "archimate-xml", "--out", xml)
+        if s.expect_clean("export --format archimate-xml exits 0", exported) and xml.is_file():
+            text = xml.read_text(encoding="utf-8")
+            mapped = [d[0] for d in IMPACT_LINEAGE if f'identifier="id-{d[0]}" xsi:type="DataObject"' in text]
+            s.expect("lineage Data Entities map to ArchiMate® Data Objects through the rule pack",
+                     mapped == [d[0] for d in IMPACT_LINEAGE], mapped)
+    md = s.cli("impact", "--repository", s.repo, "--target", IMPACT_TARGET, "--direction", "downstream", "--format", "md")
+    s.expect("impact --format md has every section", md.code == 0 and all(h in md.stdout for h in (
+        "## Direct (4)", "## Trust zone crossings", "## Data lineage and PII exposure", "## Affected processes", "## Affected ADRs")),
+        f"exit {md.code}: {md.stderr.strip()[-200:]}")
+    up = s.cli("impact", "--repository", s.repo, "--target", IMPACT_TARGET, "--direction", "upstream", "--max-depth", 2)
+    if s.expect_clean("impact --target upstream exits 0", up):
+        direct = [r.get("id") for r in up.data.get("impacted", {}).get("direct", [])]
+        s.expect("upstream walks edges as written: hosting serves the portal", direct == ["tsvc-edge-hosting"], direct)
+    partial = s.cli("impact", "--repository", s.repo, "--target", f"{IMPACT_TARGET},no-such-element")
+    s.expect("a partly unknown --target exits 0 and lists the unknown id",
+             partial.code == 0 and partial.data is not None and partial.data.get("unknown_targets") == ["no-such-element"],
+             f"exit {partial.code}")
+    missing = s.cli("impact", "--repository", s.repo, "--target", "app-refill-portl,no-such-element")
+    s.expect("an all-unknown --target exits 2 with a suggestion",
+             missing.code == 2 and "did you mean app-refill-portal" in missing.stderr and not missing.crashed, f"exit {missing.code}: {missing.stderr[-200:]}")
+    path = s.repo / "model" / "application.yaml"
+    original = path.read_text(encoding="utf-8")
+    path.write_text(original.replace("    pii: true\n", "    pii: maybe\n").replace("data_classification: internal", "data_classification: secret"),
+                    encoding="utf-8", newline="\n")
+    bad = s.cli("check", "--repository", s.repo)
+    if s.expect("check of a bad pii value returns JSON without a crash", not bad.crashed and bad.data is not None, bad.stderr.strip()[-200:]):
+        got = sorted((f["severity"], f["rule"], f.get("element")) for f in bad.data.get("findings", []) if f.get("element"))
+        pii = [f for f in bad.data.get("findings", []) if f.get("element") == "data-patient-profile"]
+        s.expect("check flags the bad pii as an error and the unknown classification as a warning",
+                 bad.code == 1 and got == [("error", "schema", "data-patient-profile"), ("warning", "sensitivity-attribute", "data-refill-order")]
+                 and "`pii` must be true or false" in (pii[0]["message"] if pii else ""), got)
+    path.write_text(original, encoding="utf-8", newline="\n")
+
+
 RUNNERS = {"greenfield": greenfield, "brownfield_modernization": brownfield_modernization,
-           "regulated_organization": regulated_organization, "negative_evidence_unknown": negative_evidence_unknown}
+           "regulated_organization": regulated_organization, "negative_evidence_unknown": negative_evidence_unknown,
+           "impact_trust_lineage": impact_trust_lineage}
 
 
 # ---------------------------------------------------------------- run and report

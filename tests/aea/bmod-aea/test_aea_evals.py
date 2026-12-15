@@ -3,7 +3,7 @@
 # dependencies = ["pyyaml>=6.0.2,<7"]
 # ///
 """Tests for v2.2.0 slice 3: the end-to-end benchmark suite (evals/run_evals.py and evals/fixtures/): every scenario
-passes, the report is deterministic, the CLI's json and md output, a broken fixture is caught, the fixtures are never
+passes (v2.3 adds `impact_trust_lineage`), the report is deterministic, the CLI's json and md output, a broken fixture is caught, the fixtures are never
 changed, and LF line endings and trademark wording across evals/.
 Run: .venv/Scripts/python.exe -W error -m unittest tests/aea/bmod-aea/test_aea_evals.py"""
 
@@ -28,8 +28,9 @@ EVALS = ROOT / "evals"
 RUNNER = EVALS / "run_evals.py"
 FIXTURES = EVALS / "fixtures"
 BMOD_TOML = ROOT / "skills" / "aea" / "bmod-aea" / "bmod.toml"
-SCENARIOS = ["greenfield", "brownfield_modernization", "regulated_organization", "negative_evidence_unknown"]
-TIERS = {"greenfield": "lite", "brownfield_modernization": "initiative", "regulated_organization": "enterprise", "negative_evidence_unknown": "lite"}
+SCENARIOS = ["greenfield", "brownfield_modernization", "regulated_organization", "negative_evidence_unknown", "impact_trust_lineage"]
+TIERS = {"greenfield": "lite", "brownfield_modernization": "initiative", "regulated_organization": "enterprise", "negative_evidence_unknown": "lite",
+         "impact_trust_lineage": "initiative"}
 
 spec = importlib.util.spec_from_file_location("run_evals", RUNNER)
 run_evals = importlib.util.module_from_spec(spec)
@@ -63,8 +64,8 @@ class FullRunTest(unittest.TestCase):
         failed = [(s["name"], a) for s in self.report["scenarios"] for a in s["assertions"] if not a["ok"]]
         self.assertEqual(failed, [])
         self.assertTrue(self.report["ok"])
-        self.assertEqual(self.report["counts"]["scenarios"], 4)
-        self.assertEqual((self.report["counts"]["passed"], self.report["counts"]["failed"], self.report["counts"]["assertions_failed"]), (4, 0, 0))
+        self.assertEqual(self.report["counts"]["scenarios"], 5)
+        self.assertEqual((self.report["counts"]["passed"], self.report["counts"]["failed"], self.report["counts"]["assertions_failed"]), (5, 0, 0))
 
     def test_scenarios_in_fixed_order_with_tiers(self):
         self.assertEqual([s["name"] for s in self.report["scenarios"]], SCENARIOS)
@@ -82,6 +83,12 @@ class FullRunTest(unittest.TestCase):
                          "pr-check --format sarif --strict exits 0", "exchange round trip keeps every evidence field"} <= names["regulated_organization"])
         self.assertTrue({"check does not crash", "check flags exactly the expected evidence findings", "pr-check --format json --strict exits 1",
                          "pr-check --format sarif --strict exits 1", "gate ef warns on every `evidence: unknown` item"} <= names["negative_evidence_unknown"])
+        self.assertTrue({"check ok with 0 errors and 0 warnings", "impact direct bucket is exact", "trust zone crossings dmz -> internal -> restricted",
+                         "data lineage lists both Data Entities, the patient profile as restricted PII",
+                         "potential impact names its weak edge or its process and ADR co-mention",
+                         "lineage Data Entities map to ArchiMate® Data Objects through the rule pack",
+                         "an all-unknown --target exits 2 with a suggestion",
+                         "check flags the bad pii as an error and the unknown classification as a warning"} <= names["impact_trust_lineage"])
 
     def test_report_holds_no_paths_or_wall_clock(self):
         text = json.dumps(self.report)
@@ -211,7 +218,7 @@ class HygieneTest(unittest.TestCase):
             self.assertNotIn("/" + "Users/", text, path.name)
 
     def test_module_version_stays_pinned(self):
-        self.assertEqual(tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]["version"], "2.2.0")
+        self.assertEqual(tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]["version"], "2.3.0")
 
 
 if __name__ == "__main__":

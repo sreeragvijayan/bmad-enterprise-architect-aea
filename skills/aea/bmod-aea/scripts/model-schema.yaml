@@ -59,6 +59,20 @@ elements:
                            # gate: fail on `validation` rejected or expired; warn on `evidence: unknown`, `inferred`
                            # still `pending`, or stale evidence; else pass. The ArchiMate® exchange round trip keeps
                            # all five (pd-<key>; the two dates as `date` property definitions).
+    # trust_zone: internal    # optional (v2.3), top level or under `attributes`, any text: the security zone the element
+                           # sits in, e.g. public | dmz | internal | restricted (`zone` is read as an alias).
+    # data_classification: confidential  # optional (v2.3), top level or under `attributes`, any text: how sensitive the
+                           # data it holds is, e.g. public | internal | confidential | restricted.
+    # pii: true              # optional (v2.3), top level or under `attributes`, true or false (absent = false): whether
+                           # it holds personal data. None of the three is ever required; absent, the model checks
+                           # exactly as before. `check` validates them when present (v2.3): a non-text trust_zone, zone
+                           # or data_classification, or a pii that is not true or false, is a `schema` error; a
+                           # data_classification outside those four, pii written as quoted text ("yes"), or two
+                           # different trust zones on one element is a `sensitivity-attribute` warning.
+                           # `impact --target` reads them: a traversed relationship between
+                           # two elements that declare different trust zones is a trust zone crossing, and a reached
+                           # data object or artifact, or an element marked `pii: true` or classified confidential or
+                           # restricted, is listed under data lineage and PII exposure.
     # initiative: kyc-uplift   # optional, on any element, relationship or open question: the initiative it belongs to;
     # initiatives: [kyc-uplift, cloud-move]  # or several. Untagged items are shared enterprise content, in every
                            # initiative's scope. `--initiative <id>` on check, render, publish and handoff keeps the

@@ -1,0 +1,12 @@
+layer: strategy
+elements:
+  - id: cap-prescription-fulfilment
+    type: Business Capability
+    name: Prescription Fulfilment
+    source: refill brief 4
+    gap: enhanced
+    gap_note: Add an online refill channel beside the counter.
+relationships:
+  - source: cap-prescription-fulfilment
+    type: realization
+    target: obj-online-share

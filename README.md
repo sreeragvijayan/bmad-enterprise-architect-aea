@@ -98,9 +98,73 @@ The model is stored as plain YAML—one file per architecture layer—under your
 | `promote [--initiative <id>] [--plateau <id>] [--dry-run]` | Makes the delivered target the new baseline: elements in scope with `gap: new` or `enhanced` lose `gap`, `gap_note` and their initiative tags (a `target_maturity` becomes the `baseline_maturity`), and `gap: eliminated` elements are removed with every relationship and open question about them. `--initiative` promotes only that initiative's changes and marks it `completed` in `manifest.yaml`; `--plateau` only the changes landing on or before that Plateau. Without either, changes of initiatives still `proposed` are held back. The model and manifest are first copied to `history/pre-promote-<timestamp>/` (or `--snapshot-dir`) with `model-state.json` for `diff --since` and a JSON and Markdown promotion summary; a result that would fail `check` is refused and nothing is written. `--dry-run` reports the plan only (`--report` writes it as Markdown). Rewritten layer files are re-serialized, so YAML comments in them are not kept; the snapshot holds the originals. |
 | `gate-check [--gate a\|bcd\|ef\|gh] [--initiative <id>] [--report <file>]` | Architecture review board readiness checklists for the TOGAF® ADM governance gates: Architecture Vision approval (`a`), Architecture Definition review (`bcd`), Implementation and Migration Plan approval (`ef`) and implementation governance and change review (`gh`). Each item is `pass`, `warn` or `fail`: scope and charter, business case, open decisions (an unowned one fails), architecture coverage, gap assessment, capability ownership, requirements realized and addressed, target changes scheduled, Gaps closed and Work Packages placed, Work Package readiness and cost, active dispensations and waivers, compliance, undecided change requests, drift, `plateau-sequence` and `initiative-collision` findings, and, at the latest gate reached, the rule check of its phase. A gate not reached yet is `not-started` unless named with `--gate`. Exit 1 when any gate fails. `publish` carries the same result as the ARB gate readiness summary. Each item's `elements` names every id once, in the order first met. |
 | `impact <element-id> [--initiative <id>] [--depth <n>] [--format json\|text\|md] [--out <file>]` | What a change to one element touches. Walks the model's relationships upstream (what the element depends on: serving, realization, assignment, triggering, flow, influence and association sources; access, composition, aggregation and specialization targets) and downstream (what depends on it), to `--depth` steps or without limit, and summarizes the affected capabilities, value streams and services, processes and functions, channels, applications, data objects, technology nodes and trust zones, work packages and deliverables, and transition plateaus (including the Plateaus the affected Work Packages complete towards), each element with its distance and the shortest relationship path that reached it. Actors, roles, stakeholders and Plateaus are reported but not walked through, so a change does not spread to everything an organization unit owns. `--initiative` scopes the model first, and refuses an element outside that scope. JSON is the default; `text` and `md` read better; `--out` writes to a file. Needs nothing new in the YAML. An unknown id exits 2 with the nearest ids. |
+| `impact --target <id[,id...]> [--direction downstream\|upstream\|both] [--max-depth <n>] [--initiative <id>] [--format json\|md] [--out <file>]` | The multi-hop typed-graph impact analysis (v2.3, `aea_impact.py`). Unlike `impact <element-id>`, it follows each relationship **as written**, whatever its type: `downstream` walks source → target, `upstream` target → source, `both` (the default) either way, to `--max-depth` hops (default 3). Each element reached is sorted into `direct` (one strong hop: serving, realization, composition, aggregation, assignment, flow, triggering, access or specialization), `indirect` (2 to `--max-depth` strong hops), `potential` (at least one weak hop such as `association` or `influence`, or named beside a target in the same process or ADR) or `unknown` (a dangling end, or a target id the model does not hold), with its hop count, its path and `unverified: true` where `evidence: unknown` sits on it. It also lists the trust zone crossings it traversed, the data lineage and PII exposure (Data Objects and Artifacts, including TOGAF® Data Entities the rule pack writes as ArchiMate® Data Objects, and anything marked `pii: true` or classified confidential or restricted), and the processes and ADRs that reference what it reached. Reads the optional `trust_zone` (or `zone`), `data_classification` and `pii` keys, at the top level of an element or under `attributes`. JSON is the default; `md` reads better. Exit 0 when at least one target is in the model (other ids are listed in `unknown_targets`); exit 2 when none is, with the nearest ids, and for mixed forms (`--depth` with `--target`, or `--direction`/`--max-depth` without it). `impact --help` sets the two direction rules side by side. |
 | `snapshot`, `rules`, `schema` | Supporting utilities. |
 
 It requires Python 3.11+, `pyyaml` and, for `publish` and `handoff`, `python-docx`; `uv run` resolves them. PDF copies and embedded diagram pictures use what the machine already has (Microsoft Word or LibreOffice; Edge, Chrome, cairosvg or svglib) and are skipped, with a notice, when it has none.
+
+### Impact analysis with `--target`
+
+`impact <element-id>` and `impact --target <id>` read relationship direction differently, so they can put the same neighbour on opposite sides:
+
+- `impact <element-id>` follows **dependency rules**: a change to a provider reaches its dependents. For `app -access-> data`, the app depends on the data, so `data` is **upstream** of `app`.
+- `impact --target <id>` follows the **arrow as written**: with `--direction downstream`, the same `data` is **downstream** of `app`, one `direct` hop away.
+
+```powershell
+uv run _bmad/aea/scripts/aea_model.py impact --repository architecture --target app-refill-portal --direction downstream --format md
+uv run _bmad/aea/scripts/aea_model.py impact --repository architecture --target app-refill-portal,data-refill-order --max-depth 2 --out views/impact.json
+uv run _bmad/aea/scripts/aea_model.py impact --repository architecture --target tsvc-edge-hosting --direction upstream --initiative online-refills
+```
+
+Sample output (trimmed), from the `impact_trust_lineage` benchmark fixture in `evals/fixtures/`: a fictional pharmacy with a refill portal in the `dmz`, dispensing in `internal` and patient profiles in `restricted`:
+
+```markdown
+# Impact analysis
+
+- Targets: `app-refill-portal`
+- Direction: downstream; max depth: 3
+- Impacted: 10 (direct 4, indirect 3, potential 3, unknown 0)
+
+## Direct (4)
+
+| Hop | Element | Type | Path |
+|---|---|---|---|
+| 1 | Dispensing Core `app-dispensing-core` | Logical Application Component | app-refill-portal -flow-> app-dispensing-core |
+| 1 | Refill Order `data-refill-order` | Data Entity | app-refill-portal -access-> data-refill-order |
+
+## Indirect (3)
+
+| Hop | Element | Type | Path |
+|---|---|---|---|
+| 2 | Patient Profile `data-patient-profile` | Data Entity | app-refill-portal -flow-> app-dispensing-core; app-dispensing-core -access-> data-patient-profile |
+
+## Potential (3)
+
+| Hop | Element | Type | Path |
+|---|---|---|---|
+| 1 | Refill Notifier `app-refill-notifier` | Logical Application Component | app-refill-portal -process-reference(PR2)-> app-refill-notifier |
+| 1 | Edge Gateway `node-edge-gateway` | Physical Technology Component | app-refill-portal -adr-reference(ADR2)-> node-edge-gateway |
+| 2 | Stock Analytics `app-stock-analytics` | Logical Application Component | app-refill-portal -flow-> app-dispensing-core; app-dispensing-core -association-> app-stock-analytics |
+
+## Trust zone crossings
+
+- `app-refill-portal` (dmz) -flow-> `app-dispensing-core` (internal), hop 1
+- `app-dispensing-core` (internal) -access-> `data-patient-profile` (restricted), hop 2
+
+## Data lineage and PII exposure
+
+- `data-refill-order` Refill Order: classification internal, zone internal, hop 1
+- `data-patient-profile` Patient Profile: PII, classification restricted, zone restricted, hop 2
+
+## Affected ADRs
+
+- `ADR1` Patient profiles stay in the restricted zone: `app-dispensing-core`, `data-patient-profile`
+- `ADR2` Refill portal behind the edge gateway: `app-refill-portal`, `node-edge-gateway`
+```
+
+The JSON form (the default) carries the same result as `targets`, `unknown_targets`, `max_depth`, `direction`, `counts`, `impacted` (`direct`, `indirect`, `potential`, `unknown`, each record with `id`, `name`, `type`, `layer`, `classification`, `hop`, `path` and `unverified`), `trust_zone_crossings`, `data_lineage`, `affected_processes` and `affected_adrs`.
+
+The sensitivity keys stay optional. When present, `check` validates them: a `trust_zone`, `zone` or `data_classification` that is not text, or a `pii` that is not `true` or `false`, is a `schema` error; a `data_classification` other than `public`, `internal`, `confidential` or `restricted`, a `pii` written as quoted text (`"yes"`), or two different trust zones on one element is a `sensitivity-attribute` warning.
 
 ### Architecture-first workspace convention
 
@@ -144,10 +208,11 @@ Then ask your agent to run `bmad setup aea`. It asks one question, where the arc
 - `examples/messy-memo/`: an unstructured CEO memo taken through Phase A, then Phase B, then a messy CIO email taken through Phase C, then infrastructure notes taken through Phase D, then the gap analysis taken through Phases E and F into a migration roadmap, with zero reformatting between them. Its `views/` include the operating model, traceability and application portfolio (TIME) views.
 - `examples/northbridge-business-architecture/`: a Phase B business architecture built from a written vision, with an Architecture Review Board Charter and a business-only capability-gap roadmap (Phases E and F on the business layer alone). It also serves as the checker's regression baseline.
 
-## Known limits (v2.2.0)
+## Known limits (v2.3.0)
 
 - Evidence staleness, ADR `review_date` and dispensation expiry are judged against today's date. `adr-review-required` from a material change needs a baseline: `diff --since` or `pr-check --baseline` with a snapshot taken before the change; `check` alone flags only an overdue `review_date`.
 - `query --touches` walks one hop of neighbours only and leaves out prose and diagrams; for a wider view use `impact` or a work-package `handoff`.
+- `impact --target` classifies by relationship type and hop count, not by what the relationship carries: a strong hop is `direct` or `indirect` whatever its payload, and a process or ADR co-mention is only ever `potential`. A top-level `pii` or `data_classification` is not yet written to the ArchiMate® exchange file (under `attributes` both are, as `pd-attr-*` properties, and `trust_zone` is written either way), and `data_classification` values beyond the four known ones are warned about, not mapped.
 - `processes:` records a hierarchy, not process flows: sequence, gateways and swimlanes are out of scope, and processes are not yet written to the ArchiMate® exchange file or drawn by `render`.
 - `tier` classifies from the signals it is given; it reads no documents, and the tier changes no check (use `tailoring:` to scope checks).
 
@@ -177,9 +242,9 @@ uv run --with pytest --with pyyaml --with python-docx pytest tests/aea
 python -m unittest discover -s tests/aea/bmod-aea
 ```
 
-The suite holds 1138 tests.
+The suite holds 1173 tests.
 
-`evals/run_evals.py` is the end-to-end benchmark suite (v2.2): it drives the real CLI against four synthetic repositories, `greenfield`, `brownfield_modernization`, `regulated_organization` and `negative_evidence_unknown`, and exits 0 when every scenario passes (`--format json|md`, `--scenario <name>`). See [evals/README.md](evals/README.md).
+`evals/run_evals.py` is the end-to-end benchmark suite (v2.2): it drives the real CLI against five synthetic repositories, `greenfield`, `brownfield_modernization`, `regulated_organization`, `negative_evidence_unknown` and `impact_trust_lineage` (v2.3: `impact --target`, trust zone crossings, PII lineage and the sensitivity checks), and exits 0 when every scenario passes (`--format json|md`, `--scenario <name>`). See [evals/README.md](evals/README.md).
 
 ```bash
 python evals/run_evals.py --format md

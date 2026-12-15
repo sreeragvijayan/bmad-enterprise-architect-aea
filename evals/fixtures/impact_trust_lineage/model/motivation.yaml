@@ -1,0 +1,36 @@
+layer: motivation
+elements:
+  - id: drv-refill-queues
+    type: Driver
+    name: Long refill queues at the counter
+    source: refill brief 1
+  - id: goal-online-refills
+    type: Goal
+    name: Patients order refills online
+    source: refill brief 1
+  - id: obj-online-share
+    type: Objective
+    name: Share of refills ordered online above target
+    source: refill brief 1
+    attributes:
+      measures: ["40% of repeat refills ordered online within a year"]
+  - id: pr-data-minimised
+    type: Principle
+    name: Hold only the patient data a step needs
+    source: refill brief 2
+    attributes:
+      code: P-07
+  - id: req-encrypt-patient-data
+    type: Requirement
+    name: Patient data is encrypted at rest and in transit
+    source: refill brief 3
+relationships:
+  - source: drv-refill-queues
+    type: influence
+    target: goal-online-refills
+  - source: obj-online-share
+    type: realization
+    target: goal-online-refills
+  - source: pr-data-minimised
+    type: influence
+    target: goal-online-refills

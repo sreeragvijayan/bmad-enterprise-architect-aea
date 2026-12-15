@@ -1,0 +1,79 @@
+layer: application
+elements:
+  - id: app-refill-portal
+    type: Logical Application Component
+    name: Refill Portal
+    source: refill brief 6
+    gap: new
+    trust_zone: dmz
+  - id: asvc-refill-api
+    type: Information System Service
+    name: Refill Ordering API
+    source: refill brief 6
+    gap: new
+    attributes:
+      trust_zone: dmz
+  - id: app-dispensing-core
+    type: Logical Application Component
+    name: Dispensing Core
+    source: refill brief 6
+    trust_zone: internal
+  - id: app-refill-notifier
+    type: Logical Application Component
+    name: Refill Notifier
+    source: refill brief 6
+    gap: new
+    trust_zone: internal
+  - id: app-stock-analytics
+    type: Logical Application Component
+    name: Stock Analytics
+    source: refill brief 6
+    trust_zone: internal
+  - id: data-refill-order
+    type: Data Entity
+    name: Refill Order
+    source: refill brief 7
+    gap: new
+    data_classification: internal
+    trust_zone: internal
+  - id: data-patient-profile
+    type: Data Entity
+    name: Patient Profile
+    source: refill brief 7
+    pii: true
+    attributes:
+      data_classification: restricted
+      trust_zone: restricted
+relationships:
+  - source: app-refill-portal
+    type: realization
+    target: asvc-refill-api
+  - source: app-refill-portal
+    type: flow
+    target: app-dispensing-core
+    label: refill order
+  - source: app-refill-portal
+    type: access
+    target: data-refill-order
+    access: write
+  - source: app-dispensing-core
+    type: access
+    target: data-patient-profile
+    access: read
+  - source: app-dispensing-core
+    type: realization
+    target: cap-prescription-fulfilment
+  - source: app-dispensing-core
+    type: association
+    target: app-stock-analytics
+    label: shares dispensing totals
+  - source: app-refill-notifier
+    type: access
+    target: data-refill-order
+    access: read
+  - source: app-refill-portal
+    type: realization
+    target: req-encrypt-patient-data
+  - source: app-dispensing-core
+    type: realization
+    target: req-encrypt-patient-data
