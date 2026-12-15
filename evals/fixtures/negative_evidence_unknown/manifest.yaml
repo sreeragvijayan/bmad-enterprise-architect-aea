@@ -1,0 +1,4 @@
+# Synthetic negative benchmark fixture: a fictional library-loans service whose facts are only partly evidenced.
+# Dates are written relative to the eval reference date 2026-12-01 (the runner shifts them with the wall clock).
+tier: lite
+max_evidence_age_days: 180

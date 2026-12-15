@@ -1,0 +1,25 @@
+layer: motivation
+elements:
+  - id: drv-long-queues
+    type: Driver
+    name: Long queues at the loans desk
+    source: discovery notes 1
+    evidence: unknown
+  - id: goal-self-checkout
+    type: Goal
+    name: Members borrow without queuing
+    source: discovery notes 1
+    evidence: unknown
+    validation: confirmed
+    verified_by: Branch Manager
+    verified_date: 2026-11-20
+  - id: req-offline-loans
+    type: Requirement
+    name: Loans can be recorded while offline
+    source: discovery notes 2
+    evidence: inferred
+    validation: confirmed
+relationships:
+  - source: drv-long-queues
+    type: influence
+    target: goal-self-checkout

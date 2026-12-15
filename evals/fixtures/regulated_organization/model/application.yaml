@@ -1,0 +1,59 @@
+layer: application
+elements:
+  - id: app-adjudication-engine
+    type: Logical Application Component
+    name: Adjudication Engine
+    source: governance charter 6
+    gap: enhanced
+    evidence: verified
+    validation: confirmed
+    evidence_as_of: 2026-11-02
+    verified_by: Claims Platform Lead
+    verified_date: 2026-11-05
+    attributes:
+      trust_zone: restricted
+  - id: app-member-registry
+    type: Logical Application Component
+    name: Member Registry
+    source: governance charter 6
+    evidence: verified
+    validation: confirmed
+    evidence_as_of: 2026-08-14
+    verified_by: Member Services Architect
+    verified_date: 2026-08-20
+  - id: asvc-adjudicate
+    type: Information System Service
+    name: Adjudication Service
+    source: governance charter 6
+  - id: data-member
+    type: Data Entity
+    name: Member
+    source: governance charter 6
+  - id: data-claim-decision
+    type: Data Entity
+    name: Claim Decision
+    source: governance charter 6
+relationships:
+  - source: app-adjudication-engine
+    type: realization
+    target: asvc-adjudicate
+  - source: app-adjudication-engine
+    type: access
+    target: data-claim-decision
+    access: write
+    evidence: verified
+    validation: confirmed
+    evidence_as_of: 2026-11-02
+    verified_by: Claims Platform Lead
+    verified_date: 2026-11-05
+  - source: app-adjudication-engine
+    type: access
+    target: data-member
+    access: read
+  - source: app-member-registry
+    type: access
+    target: data-member
+    access: write
+  - source: app-adjudication-engine
+    type: realization
+    target: cap-claim-adjudication

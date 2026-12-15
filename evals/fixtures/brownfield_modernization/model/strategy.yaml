@@ -1,0 +1,19 @@
+layer: strategy
+elements:
+  - id: cap-dispatch
+    type: Business Capability
+    name: Parcel Dispatch
+    source: modernisation brief 4
+  - id: cap-route-planning
+    type: Business Capability
+    name: Route Planning
+    source: modernisation brief 4
+    gap: enhanced
+    gap_note: Move from overnight batch to continuous re-planning.
+relationships:
+  - source: cap-dispatch
+    type: composition
+    target: cap-route-planning
+  - source: cap-dispatch
+    type: realization
+    target: obj-slot-hit-rate

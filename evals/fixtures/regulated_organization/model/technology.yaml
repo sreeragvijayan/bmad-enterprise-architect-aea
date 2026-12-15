@@ -1,0 +1,25 @@
+layer: technology
+elements:
+  - id: tsvc-regional-hosting
+    type: Technology Service
+    name: In-Region Hosting
+    source: governance charter 7
+  - id: node-claims-cluster
+    type: Physical Technology Component
+    name: Claims Cluster
+    source: governance charter 7
+    attributes:
+      trust_zone: restricted
+relationships:
+  - source: node-claims-cluster
+    type: realization
+    target: tsvc-regional-hosting
+  - source: tsvc-regional-hosting
+    type: serving
+    target: app-adjudication-engine
+  - source: tsvc-regional-hosting
+    type: serving
+    target: app-member-registry
+  - source: tsvc-regional-hosting
+    type: realization
+    target: con-member-data-region

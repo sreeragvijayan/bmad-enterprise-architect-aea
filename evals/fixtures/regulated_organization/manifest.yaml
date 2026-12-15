@@ -1,0 +1,5 @@
+# Synthetic benchmark fixture: a fictional regulated health insurer spanning claims, membership and provider domains.
+# Every evidence, review and expiry date is written relative to the eval reference date 2026-12-01; the eval runner
+# shifts them by the same number of days as the wall clock has moved past it, so the scenario never goes stale.
+tier: enterprise
+max_evidence_age_days: 365

@@ -1,0 +1,25 @@
+layer: application
+elements:
+  - id: app-quote-portal
+    type: Logical Application Component
+    name: Quote Portal
+    source: product brief 2
+  - id: asvc-quote
+    type: Information System Service
+    name: Quote Calculation
+    source: product brief 2
+  - id: data-quote
+    type: Data Entity
+    name: Quote
+    source: product brief 2
+relationships:
+  - source: app-quote-portal
+    type: realization
+    target: asvc-quote
+  - source: app-quote-portal
+    type: access
+    target: data-quote
+    access: write
+  - source: app-quote-portal
+    type: realization
+    target: req-quote-api

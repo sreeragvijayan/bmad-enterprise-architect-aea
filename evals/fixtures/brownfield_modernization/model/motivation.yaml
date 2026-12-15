@@ -1,0 +1,36 @@
+layer: motivation
+elements:
+  - id: drv-missed-slots
+    type: Driver
+    name: Missed delivery slots
+    source: modernisation brief 1
+  - id: goal-reliable-dispatch
+    type: Goal
+    name: Reliable same-day dispatch
+    source: modernisation brief 1
+  - id: obj-slot-hit-rate
+    type: Objective
+    name: Delivery slot hit rate above target
+    source: modernisation brief 1
+    attributes:
+      measures: ["98% of parcels dispatched inside the promised slot"]
+  - id: pr-api-first
+    type: Principle
+    name: Integrate through published interfaces
+    source: modernisation brief 2
+    attributes:
+      code: P-03
+  - id: req-route-events
+    type: Requirement
+    name: Route changes are published as events
+    source: modernisation brief 3
+relationships:
+  - source: drv-missed-slots
+    type: influence
+    target: goal-reliable-dispatch
+  - source: obj-slot-hit-rate
+    type: realization
+    target: goal-reliable-dispatch
+  - source: pr-api-first
+    type: influence
+    target: goal-reliable-dispatch

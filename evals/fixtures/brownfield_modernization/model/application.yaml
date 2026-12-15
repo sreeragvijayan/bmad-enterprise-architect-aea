@@ -1,0 +1,41 @@
+layer: application
+elements:
+  - id: app-legacy-dispatch
+    type: Logical Application Component
+    name: Legacy Dispatch Suite
+    source: modernisation brief 6
+    gap: eliminated
+  - id: app-route-engine
+    type: Logical Application Component
+    name: Route Engine
+    source: modernisation brief 6
+    gap: new
+  - id: asvc-route-plan
+    type: Information System Service
+    name: Route Plan Service
+    source: modernisation brief 6
+  - id: data-route-plan
+    type: Data Entity
+    name: Route Plan
+    source: modernisation brief 6
+relationships:
+  - source: app-legacy-dispatch
+    type: realization
+    target: asvc-route-plan
+  - source: app-route-engine
+    type: realization
+    target: asvc-route-plan
+  - source: app-route-engine
+    type: access
+    target: data-route-plan
+    access: write
+  - source: app-legacy-dispatch
+    type: access
+    target: data-route-plan
+    access: readwrite
+  - source: app-route-engine
+    type: realization
+    target: req-route-events
+  - source: app-route-engine
+    type: realization
+    target: cap-route-planning

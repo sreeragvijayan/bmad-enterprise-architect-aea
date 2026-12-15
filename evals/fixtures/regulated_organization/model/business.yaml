@@ -1,0 +1,97 @@
+layer: business
+elements:
+  - id: ou-claims
+    type: Organization Unit
+    name: Claims Operations
+    source: governance charter 5
+  - id: ou-membership
+    type: Organization Unit
+    name: Member Services
+    source: governance charter 5
+  - id: ou-provider-relations
+    type: Organization Unit
+    name: Provider Relations
+    source: governance charter 5
+  - id: ou-claims-platform
+    type: Organization Unit
+    name: Claims Platform Engineering
+    source: governance charter 5
+relationships:
+  - source: ou-claims
+    type: association
+    target: cap-claims-management
+    label: owns
+  - source: ou-claims
+    type: association
+    target: cap-claim-adjudication
+    label: owns
+  - source: ou-membership
+    type: association
+    target: cap-membership
+    label: owns
+  - source: ou-provider-relations
+    type: association
+    target: cap-provider-network
+    label: owns
+  - source: ou-claims-platform
+    type: association
+    target: app-adjudication-engine
+    label: owns
+  - source: ou-membership
+    type: association
+    target: app-member-registry
+    label: owns
+processes:
+  - id: PR1
+    name: Settle Health Claims
+    level: L1
+    owner: Claims Operations
+    capabilities: [cap-claims-management]
+  - id: PR2
+    name: Adjudicate Claim
+    level: L2
+    parent: PR1
+    capabilities: [cap-claim-adjudication]
+    applications: [app-adjudication-engine]
+  - id: PR3
+    name: Check Member Eligibility
+    level: L3
+    parent: PR2
+    capabilities: [cap-membership]
+    applications: [app-member-registry]
+    data_objects: [data-member]
+  - id: PR4
+    name: Record Decision Reason Code
+    level: L4
+    parent: PR3
+    state: target
+    applications: [app-adjudication-engine]
+    data_objects: [data-claim-decision]
+  - id: PR5
+    name: Manage Provider Agreements
+    level: L1
+    owner: Provider Relations
+    capabilities: [cap-provider-network]
+adrs:
+  - id: ADR1
+    title: Reason codes on every automated decision
+    status: accepted
+    governs: [app-adjudication-engine, cap-claim-adjudication]
+    principles: [pr-member-data-minimised]
+    options_considered:
+      - name: Reason codes in the decision record
+        status: selected
+        rationale: Audit trail without a separate store.
+      - name: Separate audit log
+        status: rejected
+        rationale: Two stores to reconcile.
+  - id: ADR2
+    title: Interim full-record feed to the fraud model
+    status: accepted
+    governs: [app-adjudication-engine]
+    conflicts_with: [pr-member-data-minimised]
+    dispensation: DS1
+    options_considered:
+      - name: Full-record feed under dispensation
+        status: selected
+        rationale: Fraud model is not yet retrained on minimised fields.

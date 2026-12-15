@@ -1,0 +1,18 @@
+layer: technology
+elements:
+  - id: tsvc-container-hosting
+    type: Technology Service
+    name: Container Hosting
+    source: modernisation brief 7
+  - id: node-dispatch-cluster
+    type: Physical Technology Component
+    name: Dispatch Cluster
+    source: modernisation brief 7
+    gap: new
+relationships:
+  - source: node-dispatch-cluster
+    type: realization
+    target: tsvc-container-hosting
+  - source: tsvc-container-hosting
+    type: serving
+    target: app-route-engine

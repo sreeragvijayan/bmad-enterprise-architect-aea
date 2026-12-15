@@ -1,0 +1,24 @@
+layer: application
+elements:
+  - id: app-loans-kiosk
+    type: Logical Application Component
+    name: Loans Kiosk
+    source: discovery notes 3
+    evidence: verified
+    validation: confirmed
+    evidence_as_of: 2025-11-01
+    verified_by: Systems Librarian
+    verified_date: 2025-11-03
+  - id: data-loan
+    type: Data Entity
+    name: Loan
+    source: discovery notes 3
+relationships:
+  - source: app-loans-kiosk
+    type: access
+    target: data-loan
+    access: write
+    evidence: unknown
+  - source: app-loans-kiosk
+    type: realization
+    target: req-offline-loans

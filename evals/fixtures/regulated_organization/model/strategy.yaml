@@ -1,0 +1,27 @@
+layer: strategy
+elements:
+  - id: cap-claims-management
+    type: Business Capability
+    name: Claims Management
+    source: governance charter 4
+  - id: cap-claim-adjudication
+    type: Business Capability
+    name: Claim Adjudication
+    source: governance charter 4
+    gap: enhanced
+    gap_note: Record a reason code for every automated decision.
+  - id: cap-membership
+    type: Business Capability
+    name: Membership Administration
+    source: governance charter 4
+  - id: cap-provider-network
+    type: Business Capability
+    name: Provider Network Management
+    source: governance charter 4
+relationships:
+  - source: cap-claims-management
+    type: composition
+    target: cap-claim-adjudication
+  - source: cap-claims-management
+    type: realization
+    target: obj-decision-trail

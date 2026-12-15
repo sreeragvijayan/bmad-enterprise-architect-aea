@@ -1,0 +1,55 @@
+layer: motivation
+elements:
+  - id: drv-claims-audit
+    type: Driver
+    name: Regulator audit of claim decisions
+    source: governance charter 1
+    evidence: verified
+    validation: confirmed
+    evidence_as_of: 2026-09-15
+    verified_by: Head of Compliance
+    verified_date: 2026-09-20
+  - id: goal-explainable-claims
+    type: Goal
+    name: Every claim decision is explainable
+    source: governance charter 1
+  - id: obj-decision-trail
+    type: Objective
+    name: Complete decision trail for adjudicated claims
+    source: governance charter 1
+    attributes:
+      measures: ["100% of adjudicated claims carry a reason code"]
+  - id: pr-member-data-minimised
+    type: Principle
+    name: Hold only the member data a decision needs
+    source: governance charter 2
+    attributes:
+      code: P-11
+  - id: con-member-data-region
+    type: Constraint
+    name: Member health data stays in the home region
+    source: governance charter 3
+    evidence: verified
+    validation: confirmed
+    evidence_as_of: 2026-10-01
+    verified_by: Data Protection Officer
+    verified_date: 2026-10-03
+  - id: con-ds1-fraud-feed
+    type: Constraint
+    name: Temporary full-record fraud feed
+    source: Implementation Governance, Dispensations, DS1
+    attributes:
+      granted_by: Architecture Board
+      status: active
+      expires: 2027-09-30
+      conditions: Replace with a minimised feed before expiry.
+relationships:
+  - source: drv-claims-audit
+    type: influence
+    target: goal-explainable-claims
+  - source: obj-decision-trail
+    type: realization
+    target: goal-explainable-claims
+  - source: pr-member-data-minimised
+    type: influence
+    target: goal-explainable-claims

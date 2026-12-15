@@ -1,0 +1,27 @@
+layer: motivation
+elements:
+  - id: drv-slow-quotes
+    type: Driver
+    name: Slow quote turnaround
+    source: product brief 1
+  - id: goal-self-serve
+    type: Goal
+    name: Self-serve quoting
+    source: product brief 1
+  - id: obj-quote-minutes
+    type: Objective
+    name: Quote issued within five minutes
+    source: product brief 1
+    attributes:
+      measures: ["95% of quotes in under 5 minutes"]
+  - id: req-quote-api
+    type: Requirement
+    name: Quotes are available through a public API
+    source: product brief 2
+relationships:
+  - source: drv-slow-quotes
+    type: influence
+    target: goal-self-serve
+  - source: obj-quote-minutes
+    type: realization
+    target: goal-self-serve

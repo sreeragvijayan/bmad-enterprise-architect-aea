@@ -1,0 +1,84 @@
+layer: business
+elements:
+  - id: ou-hub-operations
+    type: Organization Unit
+    name: Hub Operations
+    source: modernisation brief 5
+  - id: ou-network-planning
+    type: Organization Unit
+    name: Network Planning
+    source: modernisation brief 5
+  - id: ou-platform-team
+    type: Organization Unit
+    name: Dispatch Platform Team
+    source: modernisation brief 5
+relationships:
+  - source: ou-hub-operations
+    type: association
+    target: cap-dispatch
+    label: owns
+  - source: ou-network-planning
+    type: association
+    target: cap-route-planning
+    label: owns
+  - source: ou-platform-team
+    type: association
+    target: app-route-engine
+    label: owns
+  - source: ou-platform-team
+    type: association
+    target: app-legacy-dispatch
+    label: owns
+processes:
+  - id: PR1
+    name: Fulfil Parcel Delivery
+    level: L1
+    owner: Hub Operations
+    capabilities: [cap-dispatch]
+  - id: PR2
+    name: Plan Daily Routes
+    level: L2
+    parent: PR1
+    state: baseline
+    capabilities: [cap-route-planning]
+    applications: [app-legacy-dispatch]
+    data_objects: [data-route-plan]
+  - id: PR3
+    name: Re-plan Routes Continuously
+    level: L2
+    parent: PR1
+    state: target
+    capabilities: [cap-route-planning]
+    applications: [app-route-engine]
+    data_objects: [data-route-plan]
+  - id: PR4
+    name: Publish Route Change
+    level: L3
+    parent: PR3
+    state: target
+    applications: [app-route-engine]
+  - id: PR5
+    name: Print Overnight Manifest
+    level: L3
+    parent: PR2
+    state: baseline
+    applications: [app-legacy-dispatch]
+adrs:
+  - id: ADR1
+    title: Nightly batch route optimiser
+    status: superseded
+    superseded_by: ADR2
+    governs: [app-legacy-dispatch]
+  - id: ADR2
+    title: Event-driven route engine
+    status: accepted
+    governs: [app-route-engine, cap-route-planning]
+    principles: [pr-api-first]
+    options_considered:
+      - name: Event-driven route engine
+        status: selected
+        rationale: Re-plans within minutes of a road closure.
+        trade_offs: ["Needs an event broker", "Team must learn stream processing"]
+      - name: Faster nightly batch
+        status: rejected
+        rationale: Still blind to same-day disruption.
