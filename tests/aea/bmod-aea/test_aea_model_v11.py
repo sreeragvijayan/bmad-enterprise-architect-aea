@@ -32,12 +32,10 @@ class RepoTest(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)  # per call, so a test that runs setUp() again leaks no directory
         self.root = Path(self.tmp.name)
         self.repo = self.root / "architecture"
         self.repo.mkdir()
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def check(self, phase=None, *extra):
         return self.run_cli("check", "--repository", str(self.repo), *(("--phase", phase) if phase else ()), *extra)

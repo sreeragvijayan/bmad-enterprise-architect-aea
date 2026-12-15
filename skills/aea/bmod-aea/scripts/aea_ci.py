@@ -115,7 +115,7 @@ def _root_uri(repo_root) -> str:
     return text
 
 
-def findings_to_sarif(findings, tool_version: str = "2.1.0", repo_root=None) -> dict:
+def findings_to_sarif(findings, tool_version: str = "2.2.0", repo_root=None) -> dict:
     """A SARIF 2.1.0 log of `findings` (aea finding dicts: severity, rule, message, and file, element, relationship, adr
     and the like where known). One run, tool `bmad-aea`; each rule seen once in `rules`, sorted by id; each finding a
     result whose level maps error -> error, warning -> warning, info -> note, its `file` (forward slashes, relative to

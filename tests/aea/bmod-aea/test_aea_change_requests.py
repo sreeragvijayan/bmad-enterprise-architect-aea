@@ -476,13 +476,19 @@ class ReleaseDocsTest(unittest.TestCase):
         self.assertLess(changelog.index("## 2.0.0"), changelog.index("## 1.9.0"))
         self.assertIn("## 2.1.0 - 2026-12-14", changelog)
         self.assertLess(changelog.index("## 2.1.0"), changelog.index("## 2.0.0"))
-        self.assertEqual(base.MODULE_VERSION, "2.1.0")
+        self.assertIn("## 2.2.0 - 2026-12-15", changelog)
+        self.assertLess(changelog.index("## 2.2.0"), changelog.index("## 2.1.0"))
+        self.assertEqual(base.MODULE_VERSION, "2.2.0")
         toml = read("skills", "aea", "bmod-aea", "bmod.toml")
-        self.assertIn('version = "2.1.0"', toml)
+        self.assertIn('version = "2.2.0"', toml)
         self.assertIn('"scripts/aea_xml.py"', toml)  # aea_model.py loads it at start-up, so the module must ship it
-        for script in ("aea_evidence.py", "aea_adr.py", "aea_ci.py"):
+        for script in ("aea_evidence.py", "aea_adr.py", "aea_ci.py", "aea_process.py", "aea_tier.py"):
             self.assertIn(f'"scripts/{script}"', toml)
-        self.assertIn("Known limits (v2.1.0)", readme)
+        self.assertIn("Known limits (v2.2.0)", readme)
+        # v2.2.0: process architecture, tier routing and the E2E benchmark suite
+        for text, where in ((readme, "README"), (changelog, "CHANGELOG")):
+            for phrase in ("processes:", "process-hierarchy", "tier:", "tier-invalid", "evals/run_evals.py"):
+                self.assertIn(phrase, text, (where, phrase))
         # v2.1.0: evidence and provenance, ADRn records, principle conflicts and material-change review, pr-check and query
         skill = read("skills", "aea", "aea-agent-chief-architect", "SKILL.md")
         for text, where in ((readme, "README"), (changelog, "CHANGELOG"), (skill, "Chief Architect skill")):

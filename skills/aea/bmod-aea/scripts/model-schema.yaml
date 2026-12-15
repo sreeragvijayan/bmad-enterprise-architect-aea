@@ -1,7 +1,7 @@
 # Shape of one layer file at {architecture_repository}/model/<layer>.yaml.
 # Phase A writes motivation.yaml and top-level capabilities in strategy.yaml; Phase B adds the
 # rest of strategy.yaml, business.yaml and, for Locations, other.yaml; Phase C adds
-# application.yaml (applications, their services and the Data Entities, all ArchiMate
+# application.yaml (applications, their services and the Data Entities, all ArchiMate®
 # Application layer) and may append Requirements and Constraints to motivation.yaml and `owns`
 # links to business.yaml; Phase D adds technology.yaml; Phases E and F add implementation.yaml
 # (shape at the end of this file) and may append `assignment` links to business.yaml.
@@ -12,7 +12,7 @@ layer: business            # one of the rule pack's layers; must match the file 
 
 elements:
   - id: ou-retail-banking  # kebab-case, unique across the whole repository; relationships use it
-    type: Organization Unit  # a TOGAF entity name
+    type: Organization Unit  # a TOGAF® entity name
     name: Retail Banking
     description: Serves personal customers through branches and digital channels.
     source: "Architecture Vision, Stakeholders, S5"  # input section and label; "assumption" when inferred
@@ -21,7 +21,7 @@ elements:
     gap_note: Extend to SME and wealth customers.  # optional; what changes, shown in the gap analysis
     attributes: {}         # optional free map, e.g. {measures: ["NPS >= 45 by FY27"]} on an Objective, or
                            # {baseline_maturity: 2, target_maturity: 4} on a capability; shown in views/attributes.md
-                           # (maturity also in the capability map) and exported as ArchiMate properties.
+                           # (maturity also in the capability map) and exported as ArchiMate® properties.
                            # Diagrams read a few keys when present: baseline_maturity and target_maturity (the
                            # capability heat map), trust_zone or zone on a node (deployment and trust zones),
                            # start and end (YYYY-MM-DD) on a Work Package and date on an Implementation Event
@@ -30,7 +30,7 @@ elements:
                            # sunset, decommissioned, end of life...) and `time_disposition` (tolerate | invest | migrate |
                            # eliminate, overriding the derived TIME disposition), top level or here; and `trust_zone` or
                            # `zone` on any element. Also optional and never required.
-                           # ArchiMate exchange round trip (`export --format archimate-xml`, `import-archimate`):
+                           # ArchiMate® exchange round trip (`export --format archimate-xml`, `import-archimate`):
                            # the governance keys trust_zone, maturity, criticality, owner, change_ref, code and
                            # basis are kept top level or under `attributes`, wherever they were, on elements and
                            # relationships (a top-level key is the typed property definition pd-<key>; an
@@ -65,14 +65,14 @@ elements:
                            # shared items plus those tagged with <id>. `promote` makes delivered `new` and
                            # `enhanced` elements baseline (drops gap, gap_note and these tags; a target_maturity
                            # becomes the baseline_maturity) and removes `eliminated` ones with their relationships.
-  # An Objective keeps `type: Objective` here; which ArchiMate element it maps to is the organisation's
+  # An Objective keeps `type: Objective` here; which ArchiMate® element it maps to is the organisation's
   # decision, recorded once in the rule pack's Objective entry (E07: `archimate`, `note` and its
   # verification), not per model.
 
 relationships:
   # Kept in the file of the source element's layer. Endpoints may live in any layer file.
   - source: ou-retail-banking
-    type: association      # an ArchiMate relationship the rule pack allows between these types
+    type: association      # an ArchiMate® relationship the rule pack allows between these types
     target: cap-customer-onboarding
     label: owns            # optional; `owns` on an association marks capability ownership
     basis: inferred        # optional: stated | inferred | assumed; absent means stated by the input
@@ -297,7 +297,7 @@ open_questions:
 #   investment: "GBP 3m"     # number or text; `benefits` a number, text or a list of text; `summary` and
 #                            # `readiness` text. Other keys are kept and ignored.
 #
-# tailoring:                 # optional (v2.0): a tailored TOGAF profile scoping the ADM in four dimensions. Absent,
+# tailoring:                 # optional (v2.0): a tailored TOGAF® profile scoping the ADM in four dimensions. Absent,
 #                            # every check, gate and handoff behaves as before (the `standard` scope).
 #   preset: lite             # lite | standard | enterprise; absent = standard. Each sets all four dimensions:
 #                            #   lite:       domains [business, application], depth strategic, plateaus single_target,
