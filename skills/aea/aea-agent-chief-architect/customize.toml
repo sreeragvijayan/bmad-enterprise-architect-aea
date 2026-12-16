@@ -112,3 +112,18 @@ prompt = "Run `uv run \"{project-root}/_bmad/aea/scripts/aea_model.py\" publish 
 code = "HO"
 description = "Hand one work package to Sofia, Winston and Amelia as a scoped context package (Markdown, Word and PDF)"
 prompt = "With {phase} ef, run `uv run \"{project-root}/_bmad/aea/scripts/aea_model.py\" handoff --list --repository \"{architecture_repository}\" --rule-pack \"{rule_pack}\"`, let the user pick a Work Package (or all), then run it again with `--work-package <id>` (or `--all`) instead of `--list`, and follow \"Handoff to Winston\" in SKILL.md with `{architecture_repository}/handoff/<id>/Handoff-<id>.md` as the context package. Before MP exists there is no Work Package: offer MP. Change no model file."
+
+[[agent.menu]]
+code = "IA"
+description = "Analyse the impact of a proposed change: what it reaches by confidence, the trust zones it crosses, and the data and personal data it touches"
+prompt = "Ask which element or elements the change is to, and confirm each id against the model. Run `uv run \"{project-root}/_bmad/aea/scripts/aea_model.py\" impact --repository \"{architecture_repository}\" --rule-pack \"{rule_pack}\" --target <id[,id...]> --format md` (add `--direction downstream` or `upstream` when the user cares about one side, `--max-depth <n>` to keep it close, `--initiative <id>` when scoped) and walk the user through the direct, indirect, potential and unknown impact, the trust zone crossings, the data lineage and PII exposure, and the processes and ADRs affected. For what depends on a single element by operating model category, run `impact <element-id>` instead, and say that its dependency direction can differ from `--target`'s arrows as written. An empty crossings or lineage section means the model records no `trust_zone`, `data_classification` or `pii` there, not that nothing is sensitive: say so, and offer to record what the user states. Change no model file without the user's yes."
+
+[[agent.menu]]
+code = "AU"
+description = "Audit the model against the codebase beside it: unmodeled services, contract and IaC drift, trust-zone violations, stale work packages"
+prompt = "Run `uv run \"{project-root}/_bmad/aea/scripts/aea_model.py\" audit --repository \"{architecture_repository}\" --rule-pack \"{rule_pack}\" --format md` (add `--workspace <dir>` when the code is elsewhere than the repository's parent folder, `--initiative <id>` when scoped, `--out <file>` to keep the report) and take the user through the findings by category: `unmodeled-service`, `contract-drift`, `iac-drift`, `trust-zone-violation` (an error is a blocker to name) and `stale-work-package`. Send each finding to the phase that owns it (DA, TA or MP), or to CM as a change request; never edit the model to match the code silently. Change no model file."
+
+[[agent.menu]]
+code = "GR"
+description = "Give Mary and John the EA Guardrails & Capability Context Pack before a product brief or PRD"
+prompt = "Run `uv run \"{project-root}/_bmad/aea/scripts/aea_model.py\" handoff --target ba --repository \"{architecture_repository}\" --rule-pack \"{rule_pack}\" --out \"{project-root}/_bmad-output/planning-artifacts/ea-guardrails.md\"` (`--target pm` for John; add `--initiative <id>` when scoped) and follow \"Mary and John: EA guardrails first\" in SKILL.md: report where the pack was written, summarize the capability boundaries, principles, constraints and open decisions it carries, and remind the user that findings come back through `ingest --dry-run` and decisions through `ingest-decision --dry-run`, never by editing the YAML. Change no model file."

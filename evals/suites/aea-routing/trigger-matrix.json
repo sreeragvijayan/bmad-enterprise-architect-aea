@@ -701,5 +701,26 @@
         "also_ok":  [
                         "aea-phase-h-change-mgmt"
                     ]
+    },
+    {
+        "query":  "Vijay, run an impact analysis on app-refill-portal: what does a change reach, by confidence?",
+        "expect":  "aea-agent-chief-architect",
+        "also_ok":  [
+
+                    ]
+    },
+    {
+        "query":  "What's the blast radius across capabilities, applications and work packages if we replace the core banking node?",
+        "expect":  "aea-agent-chief-architect",
+        "also_ok":  [
+
+                    ]
+    },
+    {
+        "query":  "Trace the PII and data lineage a change to the customer onboarding app would expose, and the trust zones it crosses",
+        "expect":  "aea-agent-chief-architect",
+        "also_ok":  [
+
+                    ]
     }
 ]

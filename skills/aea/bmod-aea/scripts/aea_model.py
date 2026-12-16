@@ -72,8 +72,8 @@ Commands, each printing one JSON object on stdout:
             merged into model/*.yaml with ids normalized or derived, duplicates by id or by type and name updated
             rather than added, and relationship ends resolved by id or name; the merged model must pass `check` or
             nothing is written. --dry-run prints the plan, a YAML diff and the check, and writes nothing
-  import-archimate  <path.xml> [--dry-run]: an Open Group ArchiMate® Model Exchange File (3.1 or 3.2 namespace), such as
-            `export --format archimate-xml` or Archi writes, merged into model/*.yaml like `ingest`: each element is routed
+  import-archimate  <path.xml> [--dry-run]: an Open Group ArchiMate® Model Exchange File (3.0, 3.1 or 3.2 namespace), such
+            as `export --format archimate-xml` or Archi writes, merged into model/*.yaml like `ingest`: each element is routed
             to the layer file of its TOGAF® entity (the `togaf_entity` property when the rule pack maps it to the element's
             ArchiMate® type, else the first entity the pack maps to that type) and matched by id (an `id-` prefix dropped)
             or by type and name; relationships are matched by source, type, target and name, their ends resolved by
@@ -7586,7 +7586,7 @@ def main(argv=None) -> int:
     ingest.add_argument("--rule-pack")
     ingest.add_argument("--source", required=True, help="JSON (or YAML) {source?, elements, relationships, open_questions}, or CSV with one record a row")
     ingest.add_argument("--dry-run", action="store_true", help="preview the additions, updates and duplicates with a YAML diff and the post-merge check; write nothing")
-    archimate_import = sub.add_parser("import-archimate", help="merge an Open Group ArchiMate® Model Exchange File (3.1 or 3.2) into model/*.yaml, checked against the rule pack")
+    archimate_import = sub.add_parser("import-archimate", help="merge an Open Group ArchiMate® Model Exchange File (3.0, 3.1 or 3.2) into model/*.yaml, checked against the rule pack")
     archimate_import.add_argument("source", metavar="path.xml", help="the exchange file, such as one `export --format archimate-xml` or Archi wrote")
     archimate_import.add_argument("--repository", required=True)
     archimate_import.add_argument("--rule-pack")
@@ -7608,7 +7608,7 @@ def main(argv=None) -> int:
                       "with h, split them into change_ref-tagged (CR-attributed) items and unattributed drift")
     diff.add_argument("--format", default="json", choices=list(DIFF_FORMATS), help="json (the default), text or md")
     diff.add_argument("--out", help="write the result to this file; stdout then carries a short JSON summary")
-    impact = sub.add_parser("impact", help="what a change to one element touches: upstream and downstream elements, by operating model category",
+    impact = sub.add_parser("impact", help="what a change to one or more elements touches: upstream and downstream elements, by operating model category (one element), or direct, indirect, potential and unknown impact (--target)",
                             description=IMPACT_HELP_DESCRIPTION, epilog=IMPACT_HELP_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     impact.add_argument("element", nargs="?", help="the element id (the single-element form; dependency rules, see above)")
     impact.add_argument("--target", help="one or more element ids, comma separated: the multi-hop typed-graph form (v2.3; edges as written, "

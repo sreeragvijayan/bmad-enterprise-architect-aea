@@ -2,11 +2,12 @@
 bmod = "bmod-aea"
 source = "github:sreeragvijayan/bmad-enterprise-architect-aea/skills/aea"
 
-# AV, BA and GA on the menu invoke these skills; RC, RR and EX run the module's scripts.
-required_skills = ["aea-phase-a-vision", "aea-phase-b-biz-arch"]
+# PR, AV, BA, DA, TA, MP, IG and CM on the menu invoke these phase skills (GA hands over to BA, DA or TA, whichever
+# owns the latest layer); RC, RR, EX, PK, HO, IA, AU and GR run the module's scripts in _bmad/aea/scripts.
+required_skills = ["aea-preliminary", "aea-phase-a-vision", "aea-phase-b-biz-arch", "aea-phase-c-info-systems", "aea-phase-d-tech-arch", "aea-phase-ef-migration", "aea-phase-g-governance", "aea-phase-h-change-mgmt"]
 
 [skill.help]
 phase = "anytime"
-when = "The user wants Vijay, a chief enterprise architect, to lead TOGAF® ADM-style work: decide the next phase, challenge a strategy before modelling, check or export the enterprise model, judge review-board readiness, or hand one initiative from the roadmap to solution design."
+when = "The user wants Vijay, a chief enterprise architect, to lead TOGAF® ADM-style work: decide the next phase, challenge a strategy before modelling, check or export the enterprise model, judge review-board readiness, analyse what a change would touch, audit the model against the code, or hand one initiative from the roadmap to solution design."
 not_when = "Solution, system or API design, ADRs, technology selection or cutover planning (Winston, bmad-agent-architect); writing a business case or requirements (Mary, bmad-agent-analyst)."
-writes = "Through the phase skills on its menu (aea-preliminary to aea-phase-ef-migration): their documents, and {architecture_repository}/model, views and exports"
+writes = "Through the phase skills on its menu (aea-preliminary to aea-phase-h-change-mgmt): their documents, and {architecture_repository}/model, views and exports; its own scripts write {architecture_repository}/publish, handoff, views/check-report.md and views/gate-readiness.md, and _bmad-output/planning-artifacts/ea-guardrails.md"

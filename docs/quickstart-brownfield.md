@@ -1,6 +1,6 @@
 # Brownfield quickstart (5 minutes)
 
-You already have systems, a PRD and some service code. This quickstart puts an `architecture/` model beside them, ingests what you know, checks it, audits it against the code, hands it to the BMad agents and takes their decisions back. Every command below was run end to end on a scratch workspace against v1.9.0.
+You already have systems, a PRD and some service code. This quickstart puts an `architecture/` model beside them, ingests what you know, checks it, audits it against the code, hands it to the BMad agents and takes their decisions back. Every command below was run end to end on a scratch workspace against v2.3.0.
 
 ## 0. Setup
 
@@ -40,7 +40,10 @@ Put what the inventory, PRD and code review told you into one JSON (or CSV) file
     {"type": "Organization Unit", "name": "Digital Commerce"},
     {"type": "Business Capability", "name": "Order Management", "gap": "enhanced"},
     {"type": "Business Capability", "name": "Fraud Screening", "gap": "new"},
-    {"type": "Logical Application Component", "name": "Orders API", "gap": "enhanced"},
+    {"type": "Logical Application Component", "name": "Orders API", "gap": "enhanced",
+     "attributes": {"trust_zone": "dmz"}},
+    {"type": "Data Entity", "name": "Customer Order",
+     "attributes": {"trust_zone": "internal", "data_classification": "confidential", "pii": true}},
     {"type": "Work Package", "name": "Fraud Screening Rollout"}
   ],
   "relationships": [
@@ -49,7 +52,8 @@ Put what the inventory, PRD and code review told you into one JSON (or CSV) file
     {"from": "Order Management", "type": "realization", "to": "Chargebacks down 30 percent"},
     {"from": "Fraud Screening", "type": "realization", "to": "Chargebacks down 30 percent"},
     {"from": "Digital Commerce", "type": "association", "to": "Order Management", "label": "owns"},
-    {"from": "Digital Commerce", "type": "association", "to": "Fraud Screening", "label": "owns"}
+    {"from": "Digital Commerce", "type": "association", "to": "Fraud Screening", "label": "owns"},
+    {"from": "Orders API", "type": "access", "to": "Customer Order"}
   ],
   "open_questions": [
     {"about": "cap-fraud-screening", "question": "Buy or build fraud scoring?", "owner": "CIO"}
@@ -87,13 +91,45 @@ Sample output, with `services/orders-api/Dockerfile` and `services/payments-work
 
 ```text
 Scanned: 2 services, 0 contracts, 0 IaC files, 2 service manifests
+Findings: 1 (0 errors, 1 warnings)
+
 Unmodeled services (1):
   [warning] service 'payments-worker' (folder, package.json) matches no modeled Application Component or Node
 ```
 
 `orders-api` matched `app-orders-api` by name. Fix each finding by modeling the service (a new `ingest`) or giving an existing element an `alias` attribute. `audit` also reports `contract-drift`, `iac-drift`, `trust-zone-violation` and stale work packages.
 
-## 5. Hand off: `--target sa`, `--target ba`, `--target pm`
+## 5. `impact --target`: what a change reaches
+
+Step 2 gave the Orders API a `trust_zone` and the Customer Order data entity a `trust_zone`, a `data_classification` and `pii: true`. All three keys are optional (top level or under `attributes`); `check` validates them when present and warns `sensitivity-attribute` on a classification other than `public`, `internal`, `confidential` or `restricted`, a quoted `pii` such as `"yes"`, or two different zones on one element.
+
+```bash
+$AEA impact --repository architecture --target app-orders-api --direction downstream --format md
+```
+
+```markdown
+- Targets: `app-orders-api`
+- Direction: downstream; max depth: 3
+- Impacted: 1 (direct 1, indirect 0, potential 0, unknown 0)
+
+## Direct (1)
+
+| Hop | Element | Type | Path |
+|---|---|---|---|
+| 1 | Customer Order `data-customer-order` | Data Entity | app-orders-api -access-> data-customer-order |
+
+## Trust zone crossings
+
+- `app-orders-api` (dmz) -access-> `data-customer-order` (internal), hop 1
+
+## Data lineage and PII exposure
+
+- `data-customer-order` Customer Order: PII, classification confidential, zone internal, hop 1
+```
+
+`--target` follows each relationship as written (`downstream` source → target, `upstream` target → source, `both` by default) to `--max-depth` hops (default 3), and takes several ids, comma separated. `impact app-orders-api`, the single-element form, follows dependency rules instead: there the Customer Order is *upstream* of the Orders API, because the API depends on it. JSON is the default output.
+
+## 6. Hand off: `--target sa`, `--target ba`, `--target pm`
 
 ```bash
 $AEA handoff --repository architecture --list                                          # work packages and plateaus
@@ -108,7 +144,7 @@ $AEA handoff --repository architecture --target pm --out _bmad-output/planning-a
 | `ba` | Mary | `ea-guardrails.md`: drivers, outcomes, capability boundaries and gaps, principles, constraints, open decisions and change requests |
 | `pm` | John | the same guardrails pack; with `--work-package` it adds a PM/PO planning focus instead |
 
-## 6. Close the loop with `ingest-decision --dry-run`
+## 7. Close the loop with `ingest-decision --dry-run`
 
 Winston answers with a receipt (the handoff's **Return receipt** section is the template). `intake/receipt-sa.yaml`:
 
@@ -139,7 +175,7 @@ $AEA ingest-decision --repository architecture --source intake/receipt-sa.yaml -
 
 The preview lists `records_added` (an ADR and a building-block selection), the work-package status change, the closed question, a YAML diff, the post-merge `check`, and `gate_readiness` per ARB gate. Rerun without `--dry-run` to apply; the model is archived to `history/pre-decision-<timestamp>/` first. Waivers (`waivers:`, an approved one needs `expires`) and change requests (`change_requests:`) use the same file.
 
-## 7. Render and publish
+## 8. Render and publish
 
 ```bash
 $AEA render --repository architecture                                  # views/*.md, views/diagrams/*.svg, views/diagrams.html
@@ -149,7 +185,7 @@ $AEA publish --repository architecture --pack all                      # publish
 $AEA publish --repository architecture --pack brief --pdf never        # the Executive Decision Brief only
 ```
 
-Open `architecture/views/diagrams.html` in a browser. `publish/` holds the Architecture Definition and Roadmap, the Governance and Change Log, and the Executive Decision Brief.
+`gate-check` exits `1` on this model, because the `ef` gate fails: the new and enhanced elements are not yet delivered by a Work Package, and `check --phase ef` still has errors (the work package delivers nothing and has no owner). That is the checklist doing its job, not a crash: the report names each failing item, and Phases E and F (`MP`) move it to pass. Exit `2` would mean bad input. Open `architecture/views/diagrams.html` in a browser. `publish/` holds the Architecture Definition and Roadmap, the Governance and Change Log, and the Executive Decision Brief.
 
 ## The loop from here
 

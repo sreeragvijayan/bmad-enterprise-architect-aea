@@ -1,15 +1,18 @@
 # PilotEnterprise walkthrough
 
-PilotEnterprise is a full worked omnichannel-retail model: Phases A to H, 242 elements, 741 relationships, six work packages over three plateaus, five Phase H change requests, a real `services/inventory-service/` with OpenAPI and AsyncAPI contracts, and published packs. This walkthrough uses it to show four things: multi-initiative governance, trust-zone and audit checks, work-package handoffs, and ARB gate readiness. Results quoted below are from v1.9.0.
+PilotEnterprise is a full worked omnichannel-retail model: Phases A to H, 242 elements, 741 relationships, six work packages over three plateaus, five Phase H change requests, a real `services/inventory-service/` with OpenAPI and AsyncAPI contracts, and published packs. This walkthrough uses it to show four things: multi-initiative governance, trust-zone, impact and audit checks, work-package handoffs, and ARB gate readiness. Results quoted below are from v2.3.0.
+
+> **PilotEnterprise is a separate reference repository.** It is not shipped in `bmad-aea`, so you need your own checkout of it to run these commands. Without one, read the walkthrough for the workflow, and run the same commands on your own model or on a fixture in `evals/fixtures/`.
 
 ## Rule: never write to the pilot
 
 Every read-only command (`check`, `audit`, `gate-check`, `impact`, `handoff --list`) can run against the pilot directly. Anything that writes (`render`, `handoff`, `publish`, `ingest*`, or the initiative edits in step 1) runs on a **scratch copy**:
 
 ```bash
-AEA="python V:/BMADSREERAG/bmad-aea/skills/aea/bmod-aea/scripts/aea_model.py"
-PILOT=V:/BMADSREERAG/PilotEnterprise
-SCRATCH="$TEMP/aea-pilot"            # outside both repositories
+AEA_HOME=/path/to/bmad-aea          # your bmad-aea checkout
+PILOT=/path/to/PilotEnterprise       # your PilotEnterprise checkout
+AEA="python $AEA_HOME/skills/aea/bmod-aea/scripts/aea_model.py"
+SCRATCH="${TMPDIR:-/tmp}/aea-pilot"  # outside both repositories
 
 mkdir -p "$SCRATCH"
 cp -r "$PILOT/architecture" "$PILOT/services" "$SCRATCH/"
@@ -71,6 +74,35 @@ $AEA impact node-pci-cde-segment --repository architecture --format text
 ```
 
 5 upstream and 96 downstream elements, 30 of them capabilities, from Payment Tokenisation to Enterprise Inventory Visibility. This is the list to take to the CISO before anyone changes the CDE segment.
+
+**The same change, by confidence (v2.3):**
+
+```bash
+$AEA impact --repository architecture --target node-pci-cde-segment --format md
+$AEA impact --repository architecture --target node-pci-cde-segment --max-depth 2 --format md
+```
+
+```markdown
+- Targets: `node-pci-cde-segment`
+- Direction: both; max depth: 3
+- Impacted: 155 (direct 4, indirect 105, potential 46, unknown 0)
+
+## Direct (4)
+
+| Hop | Element | Type | Path |
+|---|---|---|---|
+| 1 | Tokenised payments in segmented CDE `dlv-tokenised-payments` | Deliverable | node-pci-cde-segment -realization-> dlv-tokenised-payments |
+| 1 | PCI-Segmented Payment Hosting `ts-pci-payment-hosting` | Technology Service | node-pci-cde-segment -realization-> ts-pci-payment-hosting |
+...
+
+## Data lineage and PII exposure
+
+- `de-payment-token` Payment Token: classification unstated, zone unstated, hop 2
+- `de-customer-profile` Customer Profile: classification unstated, zone unstated, hop 3
+...
+```
+
+`--target` follows each relationship as written, to three hops by default (`--max-depth 2` cuts it to 33 elements), and sorts what it reaches into `direct`, `indirect`, `potential` (a weak hop such as `association`, or a co-mention in a process or ADR) and `unknown`. Unlike `impact <element-id>`, it reports a trust zone crossing only between two elements that each *declare* a zone. In the pilot only the nodes do, so the crossings section is empty here, and the data entities read `classification unstated`. Adding `trust_zone`, `data_classification` and `pii` to the scratch copy's data entities and applications fills both sections; `check` then validates those keys and warns `sensitivity-attribute` on an unknown classification or a quoted `pii`.
 
 **Model against code:**
 

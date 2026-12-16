@@ -29,18 +29,21 @@ query's element fields. Only its contradiction with `validation: confirmed` is a
 
 ## Running
 
-Standalone (exit 0 when every scenario passes, 1 otherwise):
+From the repository root, with Python 3.11+ and `pyyaml` (and `python-docx`, as for the unit tests), the same way the
+root README runs it. Standalone (exit 0 when every scenario passes, 1 otherwise):
 
-```powershell
-.\.venv\Scripts\python.exe .\evals\run_evals.py --format md
+```bash
+python evals/run_evals.py --format md
+# or, letting uv resolve the dependencies:
+uv run --with pyyaml --with python-docx python evals/run_evals.py --format md
 ```
 
 Use `--format json` (the default) for a machine-readable report, and `--scenario <name>` (repeatable) to run a subset.
 
 As unit tests:
 
-```powershell
-.\.venv\Scripts\python.exe -W error -m unittest tests/aea/bmod-aea/test_aea_evals.py
+```bash
+python -W error -m unittest tests/aea/bmod-aea/test_aea_evals.py
 ```
 
 The `triggers.json` files under `evals/aea/` and `evals/suites/` are the separate skill-routing evals; this runner
