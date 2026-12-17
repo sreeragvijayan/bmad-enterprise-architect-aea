@@ -142,7 +142,14 @@ Commands, each printing one JSON object on stdout:
             from its impact, the ADRs and dispensations governing what it reaches, and the optional TIME disposition
             and `sunset` date of what it reaches; tier critical, high, moderate or low, each with a review route.
             --max-depth, --direction, --baseline <snapshot>, --horizon-days (default 90); --format json or md; --out
-  audit    drift between the model and a codebase --workspace (default: the repository's parent folder):
+  preflight  (v2.3, aea_preflight.py) --target <id[,id...]> and/or --proposal <file.json|file.yaml>: lints a proposed
+            change before it is built, laying the proposal over a copy of the model (nothing is written). PF-n findings
+            in four sections: principles (ADRs, departures and dispensations), drift (since --baseline <snapshot>, and
+            undeclared gaps), boundaries (trust zone crossings, sensitive data) and sunset (sunset dates, Eliminate and
+            Migrate dispositions), with the decision-pack risk tier. --max-depth, --direction (upstream gives what the
+            targets rely on), --horizon-days; --format json, md or sarif; --out. Exit 1 on an error finding (or a
+            warning with --strict), 2 on bad arguments, an unusable proposal or no target in the model
+  audit   drift between the model and a codebase --workspace (default: the repository's parent folder):
             `unmodeled-service` (services/* and apps/* folders, package.json, pyproject.toml, Cargo.toml, go.mod,
             pom.xml, Dockerfile and docker-compose services matching no Application Component or Node by id, name
             or alias attribute), `contract-drift` and `iac-drift` (ar-* references, aea_element names and trust-zone
@@ -4548,7 +4555,7 @@ aea_decision = load_decision_module()
 aea_decision.bind(globals())
 from aea_decision import (  # noqa: E402  (re-exports)
     DECISION_FORMATS, DECISION_SIGNALS, DEFAULT_HORIZON_DAYS, REVIEW_ROUTES, RISK_TIERS, TIER_FLOORS, TIER_THRESHOLDS,
-    format_decision_markdown, governance_view, score_risk, sunset_flags, synthesize_decision, time_flags, validate_decision_fields,
+    decision_signals, format_decision_markdown, governance_view, score_risk, sunset_flags, synthesize_decision, time_flags, validate_decision_fields,
 )
 
 
@@ -4585,6 +4592,77 @@ def run_decision_pack(args) -> int:
     text = json.dumps(result, indent=2, default=str) + "\n" if args.format == "json" else format_decision_markdown(result)
     return emit_impact(args, text, {"targets": result["targets"], "unknown_targets": result["unknown_targets"],
                                     "tier": result["risk"]["tier"], "route": result["risk"]["route"], "counts": result["impact"]["counts"]})
+
+
+# ---------------------------------------------------------------- preflight (aea_preflight.py)
+
+PREFLIGHT_SCRIPT = Path(__file__).resolve().parent / "aea_preflight.py"  # v2.3 pre-flight spec linter
+
+
+def load_preflight_module():
+    """aea_preflight.py beside this script, loaded once under the name `aea_preflight` (it never imports this module)."""
+    if "aea_preflight" in sys.modules and getattr(sys.modules["aea_preflight"], "__file__", None) == str(PREFLIGHT_SCRIPT):
+        return sys.modules["aea_preflight"]
+    spec = importlib.util.spec_from_file_location("aea_preflight", PREFLIGHT_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# The v2.3 pre-flight spec linter lives in aea_preflight.py beside this script; it reads this module's helpers (and the
+# aea_impact, aea_adr and aea_decision modules) through `bind`, never by importing it. Its public names are re-exported here.
+aea_preflight = load_preflight_module()
+aea_preflight.bind(globals())
+from aea_preflight import (  # noqa: E402  (re-exports)
+    CHANGE_KEYS, PREFLIGHT_FORMATS, PREFLIGHT_RULES, PREFLIGHT_SECTIONS, PROPOSAL_KEYS, apply_proposal, format_preflight_markdown,
+    normalize_proposal, preflight,
+)
+
+
+def read_json_or_yaml(path: str, what: str):
+    """A .json file as JSON, anything else as YAML (InputError when it cannot be read or parsed)."""
+    if Path(path).suffix.lower() != ".json":
+        return load_yaml(Path(path))
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise InputError(f"cannot read {what} {path}: {exc}") from exc
+
+
+def run_preflight(args) -> int:
+    """`preflight`: the pre-flight spec linter (aea_preflight.py). Exit 0 when it passes, 1 when it fails (any error, or
+    any warning with --strict) or the model has schema errors, 2 on bad arguments or an unusable proposal."""
+    targets = [t.strip() for t in (args.target or "").split(",") if t.strip()]
+    if not targets and not args.proposal:
+        raise InputError("name one or more element ids with --target <id[,id...]>, a --proposal file, or both")
+    if args.max_depth is not None and args.max_depth < 1:
+        raise InputError(f"--max-depth must be 1 or more, not {args.max_depth}")
+    if args.horizon_days < 0:
+        raise InputError(f"--horizon-days must be 0 or more, not {args.horizon_days}")
+    proposal = read_json_or_yaml(args.proposal, "proposal") if args.proposal else None
+    if args.proposal and not isinstance(proposal, dict):
+        raise InputError(f"proposal {args.proposal} is not a mapping of {', '.join(PROPOSAL_KEYS)}")
+    baseline = read_json_or_yaml(args.baseline, "baseline snapshot") if args.baseline else None
+    if args.baseline and (not isinstance(baseline, dict) or not isinstance(baseline.get("elements"), dict)):
+        raise InputError(f"baseline {args.baseline} is not a `snapshot` JSON file (no `elements` mapping)")
+    pack, model, findings = scoped_load(args, require_clean=True)
+    errors = [f for f in findings if f["severity"] == "error"]
+    if errors:
+        print(json.dumps({"ok": False, "reason": "the model has schema errors; fix them before a pre-flight", "findings": errors}, indent=2))
+        return 1
+    result = preflight(model, targets, proposal, pack=pack, baseline=baseline, max_depth=args.max_depth, direction=args.direction,
+                       horizon_days=args.horizon_days, strict=args.strict)
+    if not result["ok"]:
+        raise unknown_targets_error(model, result["unknown_targets"]) if "unknown_targets" in result else InputError(result["error"])
+    result = {"ok": True, "repository": str(model.repository), **({"initiative": model.initiative} if model.initiative else {}), **result}
+    if args.format == "sarif":
+        text = json.dumps(findings_to_sarif(result["findings"], tool_version=module_version(), repo_root=None), indent=2) + "\n"
+    else:
+        text = json.dumps(result, indent=2, default=str) + "\n" if args.format == "json" else format_preflight_markdown(result)
+    write_or_print(text, args.out, {"ok": True, "verdict": result["verdict"], "strict": result["strict"], "format": args.format,
+                                    "out": args.out, "counts": result["counts"], "tier": result["risk"]["tier"]})
+    return 0 if result["verdict"] == "pass" else 1
 
 
 # ---------------------------------------------------------------- export and import-archimate (aea_xml.py)
@@ -7704,6 +7782,22 @@ def main(argv=None) -> int:
                                help=f"how many days ahead a dispensation expiry or sunset date counts as close (default {DEFAULT_HORIZON_DAYS})")
     decision_pack.add_argument("--format", default="json", choices=list(DECISION_FORMATS), help="json (the default) or md")
     decision_pack.add_argument("--out", help="write the pack to this file; stdout then carries a short JSON summary")
+    preflight_cmd = sub.add_parser("preflight", help="lint a proposed change before it is built: principles and ADRs, drift, trust zone and sensitive data boundaries, and sunset dependencies")
+    preflight_cmd.add_argument("--repository", required=True)
+    preflight_cmd.add_argument("--rule-pack")
+    preflight_cmd.add_argument("--initiative", help=INITIATIVE_HELP + "; the targets must be in that scope")
+    preflight_cmd.add_argument("--target", help="one or more element ids, comma separated: the elements the change touches (combined with the proposal's targets)")
+    preflight_cmd.add_argument("--proposal", help="JSON or YAML proposal: {id, title, targets, changes: {<id>: {gap, trust_zone, data_classification, pii, sunset, "
+                                                  "time_disposition, lifecycle}}, new_elements, add_relationships, cites_adrs}; laid over a copy of the model, never written")
+    preflight_cmd.add_argument("--baseline", help="snapshot JSON written by `snapshot`: also report what the change reaches that changed materially since it")
+    preflight_cmd.add_argument("--max-depth", type=int, help="follow at most this many hops from the targets (default 3)")
+    preflight_cmd.add_argument("--direction", default="both", choices=list(IMPACT_DIRECTIONS),
+                               help="downstream follows each relationship source -> target as written, upstream target -> source (what the targets rely on), both (default) either way")
+    preflight_cmd.add_argument("--horizon-days", type=int, default=DEFAULT_HORIZON_DAYS,
+                               help=f"how many days ahead a dispensation expiry or sunset date counts as close (default {DEFAULT_HORIZON_DAYS})")
+    preflight_cmd.add_argument("--format", default="json", choices=list(PREFLIGHT_FORMATS), help="json (the default), md or sarif (SARIF 2.1.0, for code scanning)")
+    preflight_cmd.add_argument("--out", help="write the result to this file; stdout then carries a short JSON summary")
+    preflight_cmd.add_argument("--strict", action="store_true", help="fail on warnings as well as errors")
     audit = sub.add_parser("audit", help="drift between the model and a codebase workspace: unmodeled services, contract and IaC drift, trust-zone boundary violations, stale work packages")
     audit.add_argument("--repository", required=True, help="architecture repository folder holding model/")
     audit.add_argument("--workspace", help="codebase folder to scan (default: the repository's parent folder)")
@@ -7752,7 +7846,8 @@ def main(argv=None) -> int:
         handoff.error("one of the arguments --work-package --all --list is required (or --target ba or --target pm)")
     commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff, "promote": run_promote, "gate-check": run_gate_check, "impact": run_impact, "audit": run_audit,
                 "ingest": run_ingest, "import-archimate": run_import_archimate, "ingest-decision": run_ingest_decision, "migrate-rules": run_migrate_rules,
-                "pr-check": run_pr_check, "query": run_query, "process": run_process, "tier": run_tier, "decision-pack": run_decision_pack}
+                "pr-check": run_pr_check, "query": run_query, "process": run_process, "tier": run_tier, "decision-pack": run_decision_pack,
+                "preflight": run_preflight}
     try:
         return commands[args.command](args)
     except InputError as exc:

@@ -14,8 +14,9 @@ the model about a proposed change and sorts it into one review pack with a risk 
   horizon.
 
 Each finding is a signal from DECISION_SIGNALS (DEC-1 to DEC-12) worth a fixed number of points; a signal counts once,
-however many elements raise it. The score sets the tier (TIER_THRESHOLDS), TIER_FLOORS hold some signals at `high` or
-above, and the tier picks the review route (REVIEW_ROUTES). Nothing is new or required in the model: `time_disposition`
+however many elements raise it. `decision_signals` raises them, for this pack and for aea_preflight alike. The score
+sets the tier (TIER_THRESHOLDS), TIER_FLOORS hold some signals at `high` or above, and the tier picks the review route
+(REVIEW_ROUTES). Nothing is new or required in the model: `time_disposition`
 and `sunset` are optional, and `sunset` counts here only when it is a `YYYY-MM-DD` date. `validate_decision_fields` gives
 `check` its three warnings (`sunset-date`, `sunset-passed`, `time-sunset-mismatch`), none unless a `sunset` date or a
 stated `time_disposition` is present.
@@ -299,7 +300,30 @@ def synthesize_decision(model, target_ids, *, max_depth=None, direction="both", 
     governance = governance_view(model, [a["id"] for a in analysis["affected_adrs"]], today, baseline, horizon_days)
     time_rows = time_flags(model, pack, touched)
     sunset_rows = sunset_flags(elements, touched, today, horizon_days)
+    signals = decision_signals(analysis, governance, time_rows, sunset_rows, elements, touched)
+    risk = score_risk(signals)
+    findings = [f for f in validate_decision_fields(model, today=today) if f.get("element") in set(touched)]
+    return {"ok": True, "as_of": today.isoformat(), "horizon_days": horizon_days,
+            "targets": list(analysis["targets"]), "unknown_targets": list(analysis["unknown_targets"]),
+            "risk": risk,
+            "impact": {"max_depth": analysis["max_depth"], "direction": analysis["direction"], "counts": dict(analysis["counts"]),
+                       **{c: [r["id"] for r in impacted[c]] for c in impact_module.IMPACT_CLASSIFICATIONS},
+                       "trust_zone_crossings": [dict(c) for c in analysis["trust_zone_crossings"]],
+                       "data_lineage": [{k: v for k, v in d.items() if k != "path"} for d in analysis["data_lineage"]],
+                       "affected_processes": [p["id"] for p in analysis["affected_processes"]]},
+            "governance": governance,
+            "portfolio": {"time": time_rows, "sunset": sunset_rows},
+            "review_pack": {"tier": risk["tier"], "route": risk["route"], "checklist": _checklist(risk["signals"])},
+            "findings": findings}
 
+
+def decision_signals(analysis: dict, governance: dict, time_rows: list, sunset_rows: list, elements: dict, touched) -> list[dict]:
+    """The DECISION_SIGNALS raised by one change, in DEC order, each {rule, points, basis, element_ids, adr_ids}: from an
+    `analyze_impact` result, a `governance_view` of the ADRs it reaches, the `time_flags` and `sunset_flags` rows of
+    what it touches, the model's elements by id and the touched ids (the targets and what they reach). Pure; shared by
+    `synthesize_decision` and aea_preflight, so both score the same change the same way."""
+    impact_module = _sibling("aea_impact")
+    impacted = analysis["impacted"]
     signals = []
     uncovered = [a["id"] for a in governance["adrs"] if a["departs_without_cover"]]
     if uncovered:
@@ -336,21 +360,7 @@ def synthesize_decision(model, target_ids, *, max_depth=None, direction="both", 
     unverified = [r["id"] for bucket in impacted.values() for r in bucket if r["classification"] == "unknown" or r["unverified"]]
     if unverified:
         signals.append(_signal("DEC-12", element_ids=unverified))
-
-    risk = score_risk(signals)
-    findings = [f for f in validate_decision_fields(model, today=today) if f.get("element") in set(touched)]
-    return {"ok": True, "as_of": today.isoformat(), "horizon_days": horizon_days,
-            "targets": list(analysis["targets"]), "unknown_targets": list(analysis["unknown_targets"]),
-            "risk": risk,
-            "impact": {"max_depth": analysis["max_depth"], "direction": analysis["direction"], "counts": dict(analysis["counts"]),
-                       **{c: [r["id"] for r in impacted[c]] for c in impact_module.IMPACT_CLASSIFICATIONS},
-                       "trust_zone_crossings": [dict(c) for c in crossings],
-                       "data_lineage": [{k: v for k, v in d.items() if k != "path"} for d in analysis["data_lineage"]],
-                       "affected_processes": [p["id"] for p in analysis["affected_processes"]]},
-            "governance": governance,
-            "portfolio": {"time": time_rows, "sunset": sunset_rows},
-            "review_pack": {"tier": risk["tier"], "route": risk["route"], "checklist": _checklist(risk["signals"])},
-            "findings": findings}
+    return signals
 
 
 # ---------------------------------------------------------------- check
