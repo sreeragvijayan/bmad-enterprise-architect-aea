@@ -487,7 +487,7 @@ class ReleaseDocsTest(unittest.TestCase):
         self.assertIn('version = "2.4.0"', toml)
         self.assertIn('"scripts/aea_xml.py"', toml)  # aea_model.py loads it at start-up, so the module must ship it
         for script in ("aea_evidence.py", "aea_adr.py", "aea_ci.py", "aea_process.py", "aea_tier.py", "aea_impact.py", "aea_decision.py",
-                       "aea_preflight.py", "aea_explorer.py", "aea_audit.py", "aea_rulepack.py"):
+                       "aea_preflight.py", "aea_explorer.py", "aea_audit.py", "aea_rulepack.py", "aea_gates.py"):
             self.assertIn(f'"scripts/{script}"', toml)
         self.assertIn("Known limits (v2.4.0)", readme)
         # v2.4.0: decision review packs, the pre-flight linter, the offline explorer and their E2E scenario
