@@ -4,7 +4,7 @@
 # ///
 """run_evals: the end-to-end benchmark suite for the aea architecture model CLI (aea_model.py).
 
-Five synthetic repositories under evals/fixtures/ are each copied into a temporary folder (the fixtures are never
+Six synthetic repositories under evals/fixtures/ are each copied into a temporary folder (the fixtures are never
 changed) and driven through the real CLI, one subprocess per command:
 
   greenfield                 lite tier: a single-team product; check, tier, SARIF pr-check, query --touches and an
@@ -17,6 +17,12 @@ changed) and driven through the real CLI, one subprocess per command:
   impact_trust_lineage       initiative tier (v2.3): `impact --target` across dmz, internal and restricted trust zones,
                              PII data lineage over TOGAF® Data Entities the pack writes as ArchiMate® Data Objects,
                              process and ADR co-mentions, its exit codes, and `check` validation of the sensitivity keys
+  decision_preflight_explorer
+                             initiative tier (v2.4): `decision-pack` (risk tier, review route, TIME and sunset signals,
+                             dispensation state) in JSON and Markdown; `preflight` on a warnings-only proposal (lenient
+                             exit 0, `--strict` exit 1) and on a blocking one (PF-12, PF-22 and drift, exit 1, SARIF
+                             2.1.0); and `explore --as-of`, whose offline HTML page carries a Content-Security-Policy and
+                             the embedded `aea-explorer/1` data, byte for byte the same on a second run
 
 Every date in a fixture is written relative to REFERENCE_DATE. The CLI judges evidence age and dispensation expiry
 against the wall clock, so the temporary copy has each YYYY-MM-DD date moved forward by as many days as today is past
@@ -38,6 +44,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 import yaml
@@ -46,14 +53,17 @@ EVALS_DIR = Path(__file__).resolve().parent
 ROOT = EVALS_DIR.parent
 FIXTURES = EVALS_DIR / "fixtures"
 CLI = ROOT / "skills" / "aea" / "bmod-aea" / "scripts" / "aea_model.py"
+BMOD_TOML = ROOT / "skills" / "aea" / "bmod-aea" / "bmod.toml"
 REFERENCE_DATE = dt.date(2026, 12, 1)
 MAX_BYTES = 2048
 TIMEOUT_SECONDS = 180
 ISO_DATE = re.compile(r"(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-])")
 EVIDENCE_FIELDS = ("evidence", "validation", "evidence_as_of", "verified_by", "verified_date")
-SCENARIOS = ("greenfield", "brownfield_modernization", "regulated_organization", "negative_evidence_unknown", "impact_trust_lineage")
+SCENARIOS = ("greenfield", "brownfield_modernization", "regulated_organization", "negative_evidence_unknown", "impact_trust_lineage",
+             "decision_preflight_explorer")
 EXPECTED_TIER = {"greenfield": "lite", "brownfield_modernization": "initiative",
-                 "regulated_organization": "enterprise", "negative_evidence_unknown": "lite", "impact_trust_lineage": "initiative"}
+                 "regulated_organization": "enterprise", "negative_evidence_unknown": "lite", "impact_trust_lineage": "initiative",
+                 "decision_preflight_explorer": "initiative"}
 NEGATIVE_FINDINGS = [  # (severity, rule, subject): what `check` must report on the negative fixture, nothing more
     ("warning", "evidence-accountability", "req-offline-loans"),
     ("warning", "evidence-contradiction", "goal-self-checkout"),
@@ -71,6 +81,26 @@ IMPACT_CROSSINGS = [("app-refill-portal", "app-dispensing-core", "dmz", "interna
                     ("app-refill-portal", "data-refill-order", "dmz", "internal", "access", 1),
                     ("app-dispensing-core", "data-patient-profile", "internal", "restricted", "access", 2)]
 IMPACT_LINEAGE = [("data-refill-order", False, "internal", 1), ("data-patient-profile", True, "restricted", 2)]
+DECISION_TARGET = "app-ticket-app"
+DECISION_SIGNALS = ["DEC-3", "DEC-4", "DEC-5", "DEC-6", "DEC-7", "DEC-9", "DEC-10", "DEC-11"]  # 1+3+3+2+2+1+1+2 = 15: critical
+DECISION_CROSSINGS = [  # --direction both (the default): each boundary is also crossed on the way back, one hop later
+    ("app-ticket-app", "app-fare-engine", "dmz", "internal", "flow", 1),
+    ("app-fare-engine", "app-ticket-app", "internal", "dmz", "flow", 2),
+    ("app-fare-engine", "data-rider-account", "internal", "restricted", "access", 2),
+    ("data-rider-account", "app-fare-engine", "restricted", "internal", "access", 3),
+]
+DISPENSATION = "con-ds1-batch-fares"
+PROPOSAL_WARN = {  # warnings only: the overdue review of ADR2 (PF-4) and a classification change (PF-23)
+    "id": "CR-13", "title": "Open the timetable to partners",
+    "changes": {"data-timetable": {"data_classification": "public"}},
+}
+PROPOSAL_BLOCK = {  # errors: a new flow to the eliminated gateway (PF-12) and rider data reached across zones (PF-22)
+    "id": "CR-12", "title": "Fare capping through the legacy gateway", "targets": [DECISION_TARGET],
+    "changes": {"app-fare-engine": {"lifecycle": "retiring"}},
+    "add_relationships": [{"source": DECISION_TARGET, "type": "flow", "target": "app-legacy-gateway"}],
+    "cites_adrs": ["ADR1"],
+}
+EXPLORER_DATA = re.compile(r'<script type="application/json" id="aea-data">(.*?)</script>', re.DOTALL)
 
 
 # ---------------------------------------------------------------- workspace
@@ -121,6 +151,7 @@ class Scenario:
         self.repo = workdir / "repo"
         shutil.copytree(FIXTURES / name, self.repo)
         shift_dates(self.repo, today)
+        self.today = today
         self.assertions: list[dict] = []
 
     def cli(self, *argv) -> Run:
@@ -377,9 +408,186 @@ def impact_trust_lineage(s: Scenario):
     path.write_text(original, encoding="utf-8", newline="\n")
 
 
+def fixture_ids(repo: Path) -> list[str]:
+    """Every element id the repository's layer files state, as written."""
+    ids = []
+    for path in sorted((repo / "model").glob("*.yaml")):
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        ids += [e["id"] for e in data.get("elements") or [] if isinstance(e, dict) and isinstance(e.get("id"), str)]
+    return ids
+
+
+def by_id(rows) -> dict:
+    return {r.get("id"): r for r in rows or [] if isinstance(r, dict)}
+
+
+def decision_pack_steps(s: Scenario):
+    """`decision-pack` on the ticketing app: tier, route, signals, impact, governance, portfolio, checklist; md; exit 2."""
+    argv = ("decision-pack", "--repository", s.repo, "--target", DECISION_TARGET)
+    run = s.cli(*argv, "--format", "json")
+    if s.expect_clean("decision-pack --format json exits 0", run):
+        data, risk = run.data, run.data.get("risk", {})
+        s.expect("decision-pack is critical with a full-board review route (score 15)",
+                 (risk.get("tier"), risk.get("route"), risk.get("score"), data.get("review_pack", {}).get("route")) == ("critical", "full-board", 15, "full-board"),
+                 {k: risk.get(k) for k in ("tier", "route", "score", "floor_applied")})
+        s.expect("decision-pack raises exactly the expected DEC signals", [x.get("rule") for x in risk.get("signals", [])] == DECISION_SIGNALS,
+                 [(x.get("rule"), x.get("points")) for x in risk.get("signals", [])])
+        impact = data.get("impact", {})
+        s.expect("decision-pack impact: direct, indirect and the eliminated gateway as potential",
+                 impact.get("direct") == ["app-fare-engine", "cap-fare-collection"]
+                 and impact.get("indirect") == ["data-rider-account", "obj-mobile-share", "goal-mobile-tickets"]
+                 and "app-legacy-gateway" in (impact.get("potential") or []), {k: impact.get(k) for k in ("direct", "indirect", "potential")})
+        crossings = [(c.get("from_id"), c.get("to_id"), c.get("from_zone"), c.get("to_zone"), c.get("relationship_type"), c.get("hop"))
+                     for c in impact.get("trust_zone_crossings", [])]
+        s.expect("decision-pack trust zone crossings dmz -> internal -> restricted, both ways", crossings == DECISION_CROSSINGS, crossings)
+        adrs = by_id(data.get("governance", {}).get("adrs"))
+        dispensation = (adrs.get("ADR1") or {}).get("dispensation") or {}
+        s.expect("decision-pack: ADR1's dispensation DS1 is expiring within the horizon, covering its departure",
+                 (dispensation.get("label"), dispensation.get("state"), dispensation.get("cited")) == ("DS1", "expiring", [DISPENSATION])
+                 and adrs.get("ADR1", {}).get("departs_without_cover") is False, adrs.get("ADR1"))
+        s.expect("decision-pack: ADR2 is due for review (review_date passed)", adrs.get("ADR2", {}).get("review_required") is True
+                 and adrs.get("ADR1", {}).get("review_required") is False, {a: (r.get("review_required")) for a, r in adrs.items()})
+        portfolio = data.get("portfolio", {})
+        time_rows = {r.get("id"): (r.get("disposition"), r.get("rule")) for r in portfolio.get("time", [])}
+        s.expect("decision-pack TIME: stated Migrate, derived Eliminate and Invest",
+                 time_rows.get("app-fare-engine") == ("Migrate", "TIME-1") and time_rows.get("app-legacy-gateway") == ("Eliminate", "TIME-3")
+                 and time_rows.get("app-ticket-app") == ("Invest", "TIME-5"), time_rows)
+        sunset = [(r.get("id"), r.get("state")) for r in portfolio.get("sunset", [])]
+        s.expect("decision-pack sunset: the fare engine reaches its sunset within the horizon", sunset == [("app-fare-engine", "within-horizon")], sunset)
+        checklist = {c.get("rule"): c.get("status") for c in data.get("review_pack", {}).get("checklist", [])}
+        s.expect("decision-pack checklist: DEC-1, DEC-2 and DEC-8 pass, DEC-3 and DEC-4 warn",
+                 [checklist.get(r) for r in ("DEC-1", "DEC-2", "DEC-8", "DEC-3", "DEC-4")] == ["pass", "pass", "pass", "warn", "warn"], checklist)
+        again = s.cli(*argv)
+        s.expect("decision-pack JSON is deterministic and json is the default", again.stdout == run.stdout, "stdout differs")
+    md = s.cli(*argv, "--format", "md")
+    s.expect("decision-pack --format md carries the tier, signals, dispensation, TIME, checklist and trademark notice",
+             md.code == 0 and not md.crashed and md.stdout.startswith(f"# Decision review pack: {DECISION_TARGET}\n") and all(h in md.stdout for h in (
+                 "**Risk tier: critical** (score 15); review route: **full-board**", "## Why this tier", "| DEC-3 | 1 |",
+                 "## Governing ADRs and dispensations", "DS1: expiring", "## Portfolio: TIME and sunset", "Migrate (TIME-1",
+                 "within-horizon", "## Review checklist", "TOGAF® and ArchiMate® are registered trademarks")),
+             f"exit {md.code}: {md.stderr.strip()[-200:]}")
+    missing = s.cli("decision-pack", "--repository", s.repo, "--target", "no-such-app")
+    s.expect("decision-pack with no target in the model exits 2", missing.code == 2 and not missing.crashed, f"exit {missing.code}")
+
+
+def preflight_steps(s: Scenario):
+    """`preflight` on a warnings-only proposal (lenient 0, strict 1, md) and a blocking one (PF-12, PF-22, drift; SARIF)."""
+    warn_path, block_path = s.work / "proposal-warn.json", s.work / "proposal-block.yaml"
+    warn_path.write_text(json.dumps(PROPOSAL_WARN, indent=2) + "\n", encoding="utf-8", newline="\n")
+    block_path.write_text(yaml.safe_dump(PROPOSAL_BLOCK, sort_keys=False), encoding="utf-8", newline="\n")
+    before = {p.name: p.read_bytes() for p in sorted((s.repo / "model").glob("*.yaml"))}
+
+    lenient = s.cli("preflight", "--repository", s.repo, "--proposal", warn_path, "--format", "json")
+    if s.expect_clean("preflight of a warnings-only proposal exits 0 (lenient)", lenient, 0):
+        data = lenient.data
+        s.expect("lenient preflight passes on exactly PF-4 and PF-23, both warnings",
+                 data.get("verdict") == "pass" and data.get("strict") is False and data.get("targets") == ["data-timetable"]
+                 and [(f.get("rule"), f.get("severity")) for f in data.get("findings", [])] == [("PF-4", "warning"), ("PF-23", "warning")],
+                 [(f.get("rule"), f.get("severity")) for f in data.get("findings", [])])
+        s.expect("lenient preflight sections: principles and boundaries warn, drift and sunset pass",
+                 data.get("sections") == {"principles": "warn", "drift": "pass", "boundaries": "warn", "sunset": "pass"}, data.get("sections"))
+        s.expect("lenient preflight scores the change moderate, as decision-pack would",
+                 (data.get("risk", {}).get("tier"), data.get("risk", {}).get("route")) == ("moderate", "design-authority"), data.get("risk"))
+    strict = s.cli("preflight", "--repository", s.repo, "--proposal", warn_path, "--format", "json", "--strict")
+    if s.expect_clean("preflight --strict of the same proposal exits 1", strict, 1):
+        s.expect("strict preflight fails on warnings alone", strict.data.get("verdict") == "fail" and strict.data.get("strict") is True
+                 and strict.data.get("counts", {}).get("error") == 0, strict.data.get("counts"))
+    md = s.cli("preflight", "--repository", s.repo, "--proposal", warn_path, "--format", "md")
+    s.expect("preflight --format md names the proposal, the verdict and the trademark notice",
+             md.code == 0 and md.stdout.startswith("# Pre-flight: CR-13 Open the timetable to partners\n")
+             and "**Verdict: PASS**" in md.stdout and "## Principles and constraints in play" in md.stdout
+             and "TOGAF® and ArchiMate® are registered trademarks" in md.stdout, f"exit {md.code}: {md.stderr.strip()[-200:]}")
+
+    block = s.cli("preflight", "--repository", s.repo, "--proposal", block_path, "--format", "json")
+    if s.expect_clean("preflight of a blocking proposal exits 1 even when lenient", block, 1):
+        data = block.data
+        found = {(f.get("rule"), f.get("severity"), f.get("element")) for f in data.get("findings", [])}
+        s.expect("blocking preflight: PF-12 on the eliminated gateway, PF-22 on rider data across a zone boundary",
+                 data.get("verdict") == "fail" and ("PF-12", "error", "app-legacy-gateway") in found
+                 and ("PF-22", "error", "data-rider-account") in found, sorted(found, key=str))
+        s.expect("blocking preflight drift: PF-11 for a material change with no gap declared",
+                 ("PF-11", "warning", "app-fare-engine") in found and data.get("drift", {}).get("proposed", {}).get("app-fare-engine") == ["lifecycle"],
+                 data.get("drift"))
+        rules = {f.get("rule") for f in data.get("findings", [])}
+        s.expect("blocking preflight also flags the expiring dispensation, crossings, sunset and TIME dependencies",
+                 {"PF-3", "PF-4", "PF-20", "PF-21", "PF-31", "PF-32", "PF-33"} <= rules, sorted(rules))
+        s.expect("blocking preflight sections: drift and boundaries fail, principles and sunset warn",
+                 data.get("sections") == {"principles": "warn", "drift": "fail", "boundaries": "fail", "sunset": "warn"}, data.get("sections"))
+        sensitive = [(d.get("id"), d.get("crosses_zone")) for d in data.get("boundaries", {}).get("sensitive_data", [])]
+        s.expect("blocking preflight: critical risk, rider account crosses a zone, the Principle in play",
+                 data.get("risk", {}).get("tier") == "critical" and sensitive == [("data-rider-account", True)]
+                 and [p.get("id") for p in data.get("principles_in_play", [])] == ["pr-real-time-fares"],
+                 {"risk": data.get("risk"), "sensitive": sensitive, "principles": data.get("principles_in_play")})
+    sarif = s.cli("preflight", "--repository", s.repo, "--proposal", block_path, "--format", "sarif")
+    if s.expect_clean("preflight --format sarif of the blocking proposal exits 1", sarif, 1):
+        results = s.sarif_results(sarif)
+        errors = sorted({r.get("ruleId") for r in results if r.get("level") == "error"})
+        driver = (sarif.data.get("runs") or [{}])[0].get("tool", {}).get("driver", {})
+        version = tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]["version"]
+        s.expect("preflight SARIF is 2.1.0 from bmad-aea at the module version, PF-12 and PF-22 as errors",
+                 sarif.data.get("version") == "2.1.0" and "sarif-2.1.0" in str(sarif.data.get("$schema"))
+                 and (driver.get("name"), driver.get("version")) == ("bmad-aea", version) and errors == ["PF-12", "PF-22"],
+                 {"version": sarif.data.get("version"), "driver": (driver.get("name"), driver.get("version")), "errors": errors})
+    after = {p.name: p.read_bytes() for p in sorted((s.repo / "model").glob("*.yaml"))}
+    s.expect("preflight never writes a proposal into the model", after == before, sorted(k for k in before if after.get(k) != before[k]))
+
+
+def explorer_steps(s: Scenario):
+    """`explore --as-of`: the offline page, its CSP, the embedded `aea-explorer/1` data, a byte-identical rerun, exit 2."""
+    as_of = s.today.isoformat()
+    first = s.cli("explore", "--repository", s.repo, "--as-of", as_of)
+    page = s.repo / "views" / "explorer.html"
+    if not (s.expect_clean("explore --as-of exits 0 with a JSON summary", first) and s.expect("explore writes views/explorer.html", page.is_file())):
+        return
+    html = page.read_text(encoding="utf-8")
+    s.expect("explorer page is self-contained: a CSP meta tag and no external resource",
+             html.startswith("<!DOCTYPE html>") and '<meta http-equiv="Content-Security-Policy" content="default-src \'none\';' in html
+             and "connect-src" not in html and "<link " not in html and " src=\"http" not in html, html[:300])
+    found = EXPLORER_DATA.search(html)
+    try:
+        data = json.loads(found.group(1)) if found else None
+    except json.JSONDecodeError:
+        data = None
+    version = tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]["version"]
+    if s.expect("explorer embeds aea-explorer/1 JSON at the module version and the --as-of date",
+                isinstance(data, dict) and data.get("schema") == "aea-explorer/1" and data.get("module_version") == version
+                and data.get("as_of") == as_of and first.data.get("as_of") == as_of,
+                {k: (data or {}).get(k) for k in ("schema", "module_version")}):
+        counts = data.get("counts", {})
+        s.expect("explorer counts every element, both ADRs and the dispensation",
+                 counts.get("elements") == len(fixture_ids(s.repo)) and counts.get("adrs") == 2 and counts.get("dispensations") == 1, counts)
+        rows = by_id(data.get("elements"))
+        fare, rider = rows.get("app-fare-engine") or {}, rows.get("data-rider-account") or {}
+        s.expect("explorer agrees with decision-pack on TIME, sunset and sensitive data",
+                 (fare.get("time") or {}).get("disposition") == "Migrate" and (fare.get("sunset") or {}).get("state") == "within-horizon"
+                 and rider.get("sensitive") is True and rider.get("trust_zone") == "restricted", {"fare": fare, "rider": rider})
+        s.expect("explorer governance: DS1 expiring, cited by ADR1",
+                 [(d.get("id"), d.get("state"), d.get("cited_by")) for d in data.get("dispensations", [])] == [(DISPENSATION, "expiring", ["ADR1"])],
+                 data.get("dispensations"))
+    again = s.cli("explore", "--repository", s.repo, "--as-of", as_of, "--out", s.work / "explorer-again.html")
+    second = s.work / "explorer-again.html"
+    s.expect("explore with the same --as-of writes a byte-identical file", again.code == 0 and second.is_file()
+             and second.read_bytes() == page.read_bytes(), f"exit {again.code}")
+    s.expect("explorer HTML uses LF line endings", b"\r" not in page.read_bytes())
+    bad = s.cli("explore", "--repository", s.repo, "--as-of", "2026-13-45")
+    s.expect("explore with an impossible --as-of exits 2", bad.code == 2 and not bad.crashed, f"exit {bad.code}")
+
+
+def decision_preflight_explorer(s: Scenario):
+    run = s.cli("check", "--repository", s.repo)
+    if s.expect_clean("check exits 0 with JSON", run):
+        rules = sorted({(f.get("severity"), f.get("rule")) for f in run.data.get("findings", [])})
+        s.expect("check has 0 errors and flags the overdue ADR review", run.data.get("counts", {}).get("error") == 0
+                 and ("warning", "adr-review-required") in rules, rules)
+    s.tier_is("initiative")
+    decision_pack_steps(s)
+    preflight_steps(s)
+    explorer_steps(s)
+
+
 RUNNERS = {"greenfield": greenfield, "brownfield_modernization": brownfield_modernization,
            "regulated_organization": regulated_organization, "negative_evidence_unknown": negative_evidence_unknown,
-           "impact_trust_lineage": impact_trust_lineage}
+           "impact_trust_lineage": impact_trust_lineage, "decision_preflight_explorer": decision_preflight_explorer}
 
 
 # ---------------------------------------------------------------- run and report

@@ -480,13 +480,20 @@ class ReleaseDocsTest(unittest.TestCase):
         self.assertLess(changelog.index("## 2.2.0"), changelog.index("## 2.1.0"))
         self.assertIn("## 2.3.0 - 2026-12-15", changelog)
         self.assertLess(changelog.index("## 2.3.0"), changelog.index("## 2.2.0"))
-        self.assertEqual(base.MODULE_VERSION, "2.3.0")
+        self.assertIn("## 2.4.0 - 2026-12-16", changelog)
+        self.assertLess(changelog.index("## 2.4.0"), changelog.index("## 2.3.0"))
+        self.assertEqual(base.MODULE_VERSION, "2.4.0")
         toml = read("skills", "aea", "bmod-aea", "bmod.toml")
-        self.assertIn('version = "2.3.0"', toml)
+        self.assertIn('version = "2.4.0"', toml)
         self.assertIn('"scripts/aea_xml.py"', toml)  # aea_model.py loads it at start-up, so the module must ship it
-        for script in ("aea_evidence.py", "aea_adr.py", "aea_ci.py", "aea_process.py", "aea_tier.py", "aea_impact.py"):
+        for script in ("aea_evidence.py", "aea_adr.py", "aea_ci.py", "aea_process.py", "aea_tier.py", "aea_impact.py", "aea_decision.py",
+                       "aea_preflight.py", "aea_explorer.py"):
             self.assertIn(f'"scripts/{script}"', toml)
-        self.assertIn("Known limits (v2.3.0)", readme)
+        self.assertIn("Known limits (v2.4.0)", readme)
+        # v2.4.0: decision review packs, the pre-flight linter, the offline explorer and their E2E scenario
+        for text, where in ((readme, "README"), (changelog, "CHANGELOG")):
+            for phrase in ("decision-pack --target", "preflight", "--proposal", "explore", "--as-of", "decision_preflight_explorer"):
+                self.assertIn(phrase, text, (where, phrase))
         # v2.3.0: multi-hop typed-graph impact analysis and the sensitivity keys
         for text, where in ((readme, "README"), (changelog, "CHANGELOG")):
             for phrase in ("impact --target", "--direction", "--max-depth", "trust_zone", "data_classification", "pii",

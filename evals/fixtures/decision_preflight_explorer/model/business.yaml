@@ -1,0 +1,62 @@
+layer: business
+elements:
+  - id: ou-fares
+    type: Organization Unit
+    name: Fares and Revenue
+    source: ticketing brief 3
+  - id: ou-digital
+    type: Organization Unit
+    name: Digital Services
+    source: ticketing brief 3
+relationships:
+  - source: ou-fares
+    type: association
+    target: cap-fare-collection
+    label: owns
+  - source: ou-fares
+    type: association
+    target: app-fare-engine
+    label: owns
+  - source: ou-fares
+    type: association
+    target: app-legacy-gateway
+    label: owns
+  - source: ou-digital
+    type: association
+    target: app-ticket-app
+    label: owns
+  - source: ou-digital
+    type: association
+    target: app-trip-planner
+    label: owns
+processes:
+  - id: PR1
+    name: Collect Fares
+    level: L1
+    owner: Fares and Revenue
+    capabilities: [cap-fare-collection]
+  - id: PR2
+    name: Buy a Ticket on the Phone
+    level: L2
+    parent: PR1
+    state: target
+    applications: [app-ticket-app, app-fare-engine]
+    data_objects: [data-rider-account]
+  - id: PR3
+    name: Plan a Journey
+    level: L1
+    owner: Digital Services
+    applications: [app-trip-planner]
+    data_objects: [data-timetable]
+adrs:
+  - id: ADR1
+    title: Fare engine keeps the nightly fare batch
+    status: accepted
+    governs: [app-fare-engine]
+    conflicts_with: [pr-real-time-fares]
+    dispensation: DS1
+  - id: ADR2
+    title: The ticketing app prices fares only through the fare engine
+    status: accepted
+    governs: [app-ticket-app, app-fare-engine]
+    review_date: 2026-10-01

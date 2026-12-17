@@ -1,0 +1,4 @@
+# Synthetic benchmark fixture: a fictional city transit authority moving fare sales to a mobile ticketing app.
+# Every review, expiry and sunset date is written relative to the eval reference date 2026-12-01; the eval runner
+# shifts them by the same number of days as the wall clock has moved past it, so the scenario never goes stale.
+tier: initiative

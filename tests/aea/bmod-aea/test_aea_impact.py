@@ -326,10 +326,10 @@ class ImpactFacadeTest(unittest.TestCase):
         self.assertIsNone(re.search(r"^\s*(import|from)\s+aea_model\b", source, re.MULTILINE))
         self.assertNotIn("\r\n", source)
 
-    def test_registered_in_bmod_toml_at_2_3_0(self):
+    def test_registered_in_bmod_toml_at_2_4_0(self):
         toml = (base.ROOT / "skills" / "aea" / "bmod-aea" / "bmod.toml").read_text(encoding="utf-8")
         self.assertIn('"scripts/aea_impact.py"', toml)
-        self.assertIn('version = "2.3.0"', toml)
+        self.assertIn('version = "2.4.0"', toml)
 
 
 class AnalyzeImpactTest(unittest.TestCase):

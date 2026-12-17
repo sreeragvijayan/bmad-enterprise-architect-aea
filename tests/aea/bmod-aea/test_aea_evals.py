@@ -3,7 +3,7 @@
 # dependencies = ["pyyaml>=6.0.2,<7"]
 # ///
 """Tests for v2.2.0 slice 3: the end-to-end benchmark suite (evals/run_evals.py and evals/fixtures/): every scenario
-passes (v2.3 adds `impact_trust_lineage`), the report is deterministic, the CLI's json and md output, a broken fixture is caught, the fixtures are never
+passes (v2.3 adds `impact_trust_lineage`, v2.4 `decision_preflight_explorer`), the report is deterministic, the CLI's json and md output, a broken fixture is caught, the fixtures are never
 changed, and LF line endings and trademark wording across evals/.
 Run: .venv/Scripts/python.exe -W error -m unittest tests/aea/bmod-aea/test_aea_evals.py"""
 
@@ -28,9 +28,10 @@ EVALS = ROOT / "evals"
 RUNNER = EVALS / "run_evals.py"
 FIXTURES = EVALS / "fixtures"
 BMOD_TOML = ROOT / "skills" / "aea" / "bmod-aea" / "bmod.toml"
-SCENARIOS = ["greenfield", "brownfield_modernization", "regulated_organization", "negative_evidence_unknown", "impact_trust_lineage"]
+SCENARIOS = ["greenfield", "brownfield_modernization", "regulated_organization", "negative_evidence_unknown", "impact_trust_lineage",
+             "decision_preflight_explorer"]
 TIERS = {"greenfield": "lite", "brownfield_modernization": "initiative", "regulated_organization": "enterprise", "negative_evidence_unknown": "lite",
-         "impact_trust_lineage": "initiative"}
+         "impact_trust_lineage": "initiative", "decision_preflight_explorer": "initiative"}
 
 spec = importlib.util.spec_from_file_location("run_evals", RUNNER)
 run_evals = importlib.util.module_from_spec(spec)
@@ -64,8 +65,8 @@ class FullRunTest(unittest.TestCase):
         failed = [(s["name"], a) for s in self.report["scenarios"] for a in s["assertions"] if not a["ok"]]
         self.assertEqual(failed, [])
         self.assertTrue(self.report["ok"])
-        self.assertEqual(self.report["counts"]["scenarios"], 5)
-        self.assertEqual((self.report["counts"]["passed"], self.report["counts"]["failed"], self.report["counts"]["assertions_failed"]), (5, 0, 0))
+        self.assertEqual(self.report["counts"]["scenarios"], 6)
+        self.assertEqual((self.report["counts"]["passed"], self.report["counts"]["failed"], self.report["counts"]["assertions_failed"]), (6, 0, 0))
 
     def test_scenarios_in_fixed_order_with_tiers(self):
         self.assertEqual([s["name"] for s in self.report["scenarios"]], SCENARIOS)
@@ -89,6 +90,22 @@ class FullRunTest(unittest.TestCase):
                          "lineage Data Entities map to ArchiMate® Data Objects through the rule pack",
                          "an all-unknown --target exits 2 with a suggestion",
                          "check flags the bad pii as an error and the unknown classification as a warning"} <= names["impact_trust_lineage"])
+        self.assertTrue({"check has 0 errors and flags the overdue ADR review", "tier resolves initiative",
+                         "decision-pack is critical with a full-board review route (score 15)",
+                         "decision-pack raises exactly the expected DEC signals",
+                         "decision-pack: ADR1's dispensation DS1 is expiring within the horizon, covering its departure",
+                         "decision-pack TIME: stated Migrate, derived Eliminate and Invest",
+                         "decision-pack sunset: the fare engine reaches its sunset within the horizon",
+                         "decision-pack --format md carries the tier, signals, dispensation, TIME, checklist and trademark notice",
+                         "preflight of a warnings-only proposal exits 0 (lenient)", "preflight --strict of the same proposal exits 1",
+                         "preflight of a blocking proposal exits 1 even when lenient",
+                         "blocking preflight: PF-12 on the eliminated gateway, PF-22 on rider data across a zone boundary",
+                         "blocking preflight drift: PF-11 for a material change with no gap declared",
+                         "preflight SARIF is 2.1.0 from bmad-aea at the module version, PF-12 and PF-22 as errors",
+                         "preflight never writes a proposal into the model",
+                         "explorer page is self-contained: a CSP meta tag and no external resource",
+                         "explorer embeds aea-explorer/1 JSON at the module version and the --as-of date",
+                         "explore with the same --as-of writes a byte-identical file"} <= names["decision_preflight_explorer"])
 
     def test_report_holds_no_paths_or_wall_clock(self):
         text = json.dumps(self.report)
@@ -218,7 +235,7 @@ class HygieneTest(unittest.TestCase):
             self.assertNotIn("/" + "Users/", text, path.name)
 
     def test_module_version_stays_pinned(self):
-        self.assertEqual(tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]["version"], "2.3.0")
+        self.assertEqual(tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]["version"], "2.4.0")
 
 
 if __name__ == "__main__":

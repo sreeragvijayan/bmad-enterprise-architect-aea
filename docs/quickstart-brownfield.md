@@ -1,6 +1,6 @@
 # Brownfield quickstart (5 minutes)
 
-You already have systems, a PRD and some service code. This quickstart puts an `architecture/` model beside them, ingests what you know, checks it, audits it against the code, hands it to the BMad agents and takes their decisions back. Every command below was run end to end on a scratch workspace against v2.3.0.
+You already have systems, a PRD and some service code. This quickstart puts an `architecture/` model beside them, ingests what you know, checks it, audits it against the code, hands it to the BMad agents and takes their decisions back. Steps 0 to 8 were run end to end on a scratch workspace against v2.3.0; step 5a adds the v2.4.0 pre-build commands, with the flags `aea_model.py <command> --help` lists.
 
 ## 0. Setup
 
@@ -128,6 +128,38 @@ $AEA impact --repository architecture --target app-orders-api --direction downst
 ```
 
 `--target` follows each relationship as written (`downstream` source → target, `upstream` target → source, `both` by default) to `--max-depth` hops (default 3), and takes several ids, comma separated. `impact app-orders-api`, the single-element form, follows dependency rules instead: there the Customer Order is *upstream* of the Orders API, because the API depends on it. JSON is the default output.
+
+## 5a. Before you build: `decision-pack`, `preflight`, `explore` (v2.4.0)
+
+What review does a change to the Orders API need? `decision-pack` turns its impact, the ADRs and dispensations governing what it reaches, and any TIME disposition or `sunset` date into a risk tier (`critical`, `high`, `moderate`, `low`) and a review route:
+
+```bash
+$AEA decision-pack --repository architecture --target app-orders-api --format md
+```
+
+Write the change you plan as a proposal and lint it before anyone builds it. The proposal is laid over a copy of the model; nothing is written:
+
+```bash
+cat > change.yaml <<'EOF'
+id: CR-1
+title: Expose order history to partners
+targets: [app-orders-api]
+changes:
+  data-customer-order: {data_classification: restricted}
+EOF
+$AEA preflight --repository architecture --proposal change.yaml --format md
+$AEA preflight --repository architecture --proposal change.yaml --strict --format sarif --out preflight.sarif
+```
+
+Findings are `PF-n` rules in four sections: principles, drift, boundaries and sunset. Here the Customer Order is personal data that the Orders API reaches across the `dmz` → `internal` boundary, which is `PF-22`, an error, so `preflight` exits `1`; the classification change is `PF-23`, a warning. `--strict` also fails on warnings, and `--format sarif` writes SARIF 2.1.0 for code scanning.
+
+To browse the whole model offline, including its processes, the impact of any element and the governing ADRs:
+
+```bash
+$AEA explore --repository architecture
+```
+
+It writes `architecture/views/explorer.html`, one self-contained page that makes no network requests. Add `--as-of YYYY-MM-DD` to fix the date sunset and dispensation states are judged on. The same model and date give the same file.
 
 ## 6. Hand off: `--target sa`, `--target ba`, `--target pm`
 

@@ -1,0 +1,12 @@
+layer: strategy
+elements:
+  - id: cap-fare-collection
+    type: Business Capability
+    name: Fare Collection
+    source: ticketing brief 4
+    gap: enhanced
+    gap_note: Sell fares in a mobile app beside the ticket machines.
+relationships:
+  - source: cap-fare-collection
+    type: realization
+    target: obj-mobile-share

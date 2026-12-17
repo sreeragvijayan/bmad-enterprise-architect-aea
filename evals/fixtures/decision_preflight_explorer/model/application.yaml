@@ -1,0 +1,61 @@
+layer: application
+elements:
+  - id: app-ticket-app
+    type: Logical Application Component
+    name: Mobile Ticketing App
+    source: ticketing brief 4
+    gap: new
+    trust_zone: dmz
+  - id: app-fare-engine
+    type: Logical Application Component
+    name: Fare Engine
+    source: ticketing brief 4
+    trust_zone: internal
+    attributes:
+      criticality: high
+      time_disposition: migrate
+      sunset: 2027-01-30
+  - id: app-legacy-gateway
+    type: Logical Application Component
+    name: Legacy Fare Gateway
+    source: ticketing brief 4
+    gap: eliminated
+    trust_zone: internal
+  - id: app-trip-planner
+    type: Logical Application Component
+    name: Trip Planner
+    source: ticketing brief 5
+    trust_zone: internal
+  - id: data-rider-account
+    type: Data Entity
+    name: Rider Account
+    source: ticketing brief 6
+    pii: true
+    attributes:
+      data_classification: restricted
+      trust_zone: restricted
+  - id: data-timetable
+    type: Data Entity
+    name: Timetable
+    source: ticketing brief 6
+    data_classification: internal
+    trust_zone: internal
+relationships:
+  - source: app-ticket-app
+    type: flow
+    target: app-fare-engine
+    label: fare request
+  - source: app-fare-engine
+    type: access
+    target: data-rider-account
+    access: read
+  - source: app-ticket-app
+    type: realization
+    target: cap-fare-collection
+  - source: app-fare-engine
+    type: realization
+    target: cap-fare-collection
+  - source: app-trip-planner
+    type: access
+    target: data-timetable
+    access: read

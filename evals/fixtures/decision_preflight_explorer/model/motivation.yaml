@@ -1,0 +1,41 @@
+layer: motivation
+elements:
+  - id: drv-ticket-queues
+    type: Driver
+    name: Queues at ticket machines
+    source: ticketing brief 1
+  - id: goal-mobile-tickets
+    type: Goal
+    name: Riders buy tickets on their phones
+    source: ticketing brief 1
+  - id: obj-mobile-share
+    type: Objective
+    name: Share of fares sold through the app above target
+    source: ticketing brief 1
+    attributes:
+      measures: ["30% of single fares sold in the app within a year"]
+  - id: pr-real-time-fares
+    type: Principle
+    name: Fares are priced at the moment of sale
+    source: ticketing brief 2
+    attributes:
+      code: P-03
+  - id: con-ds1-batch-fares
+    type: Constraint
+    name: Temporary nightly fare batch
+    source: Implementation Governance, Dispensations, DS1
+    attributes:
+      granted_by: Architecture Board
+      status: active
+      expires: 2027-01-20
+      conditions: Price fares at the moment of sale before expiry.
+relationships:
+  - source: drv-ticket-queues
+    type: influence
+    target: goal-mobile-tickets
+  - source: obj-mobile-share
+    type: realization
+    target: goal-mobile-tickets
+  - source: pr-real-time-fares
+    type: influence
+    target: goal-mobile-tickets

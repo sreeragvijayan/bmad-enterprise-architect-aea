@@ -84,11 +84,11 @@ class ExplorerFacadeTest(unittest.TestCase):
         self.assertNotRegex(source.lower(), r"certif|compliant with")
         self.assertLess(len(source.splitlines()), 800)
 
-    def test_registered_in_bmod_toml_without_a_version_bump(self):
+    def test_registered_in_bmod_toml_at_2_4_0(self):
         toml = (base.ROOT / "skills" / "aea" / "bmod-aea" / "bmod.toml").read_text(encoding="utf-8")
         self.assertIn('"scripts/aea_preflight.py", "scripts/aea_explorer.py"', toml)
-        self.assertIn('version = "2.3.0"', toml)
-        self.assertIn("`explore` (v2.3)", toml)
+        self.assertIn('version = "2.4.0"', toml)
+        self.assertIn("`explore` (v2.4)", toml)
         self.assertEqual(aea_model.aea_ci.SARIF_VERSION, "2.1.0")
 
     def test_works_unbound_on_a_plain_mapping(self):

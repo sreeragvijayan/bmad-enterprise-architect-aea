@@ -6,7 +6,7 @@ PilotEnterprise is a full worked omnichannel-retail model: Phases A to H, 242 el
 
 ## Rule: never write to the pilot
 
-Every read-only command (`check`, `audit`, `gate-check`, `impact`, `handoff --list`) can run against the pilot directly. Anything that writes (`render`, `handoff`, `publish`, `ingest*`, or the initiative edits in step 1) runs on a **scratch copy**:
+Every read-only command (`check`, `audit`, `gate-check`, `impact`, `decision-pack`, `preflight`, `handoff --list`) can run against the pilot directly. Anything that writes (`render`, `handoff`, `publish`, `ingest*`, `explore`, or the initiative edits in step 1) runs on a **scratch copy**:
 
 ```bash
 AEA_HOME=/path/to/bmad-aea          # your bmad-aea checkout
@@ -215,6 +215,18 @@ Then publish the board pack from the scratch copy:
 $AEA publish --repository architecture --pack all            # Architecture-Definition-and-Roadmap, Governance-and-Change-Log
 $AEA publish --repository architecture --pack brief          # Executive-Decision-Brief
 ```
+
+## 5. Before the next change (v2.4.0)
+
+The v2.4.0 commands read the same model. Their results are not quoted here: run them on your own checkout.
+
+```bash
+$AEA decision-pack --repository architecture --target node-pci-cde-segment --format md
+$AEA preflight --repository architecture --target node-pci-cde-segment --format md
+$AEA explore --repository architecture --as-of 2026-12-16       # writes views/explorer.html in the scratch copy
+```
+
+`decision-pack` gives the CDE change a risk tier and review route, from its reach, its trust zone crossings, the ADRs and dispensations governing what it reaches, and any TIME disposition or `sunset` date. `preflight` lints the same change in four sections (principles, drift, boundaries, sunset); add `--proposal <file>` to test a planned change without writing it, and `--strict` or `--format sarif` in CI. `explore` writes one offline page to browse the 242 elements, the process tree, the impact of any element and the governance records.
 
 ## Clean up
 
