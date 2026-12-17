@@ -138,7 +138,11 @@ Commands, each printing one JSON object on stdout:
             direct, indirect, potential and unknown impact, with trust zone crossings, data lineage and PII exposure,
             and the processes and ADRs that reference it; --format json or md. Unknown target ids are reported;
             if none is in the model it exits 2. `impact --help` contrasts the two direction rules
-  audit     drift between the model and a codebase --workspace (default: the repository's parent folder):
+  decision-pack  (v2.3, aea_decision.py) --target <id[,id...]>: a risk-tiered review pack for a proposed change,
+            from its impact, the ADRs and dispensations governing what it reaches, and the optional TIME disposition
+            and `sunset` date of what it reaches; tier critical, high, moderate or low, each with a review route.
+            --max-depth, --direction, --baseline <snapshot>, --horizon-days (default 90); --format json or md; --out
+  audit    drift between the model and a codebase --workspace (default: the repository's parent folder):
             `unmodeled-service` (services/* and apps/* folders, package.json, pyproject.toml, Cargo.toml, go.mod,
             pom.xml, Dockerfile and docker-compose services matching no Application Component or Node by id, name
             or alias attribute), `contract-drift` and `iac-drift` (ar-* references, aea_element names and trust-zone
@@ -2198,6 +2202,7 @@ def run_checks(model: Model, pack: RulePack, phase: str | None, findings: list, 
     findings += validate_adrs(model, today=today)  # none unless a layer file holds v2.1 `adrs:`
     findings += validate_processes(model)  # none unless a layer file holds v2.2 `processes:`
     findings += validate_tier_config(model)  # none unless manifest.yaml states a v2.2 `tier:` that is not valid
+    findings += validate_decision_fields(model, today=today)  # none unless sunset dates or a stated time_disposition are present
     if not phase:
         return []
     check_completeness(model, pack, phase, findings)
@@ -4519,6 +4524,67 @@ def emit_impact(args, text: str, summary: dict) -> int:
     print(json.dumps({"ok": True, **{k: v for k, v in summary.items() if k != "counts"}, "format": args.format, "out": args.out,
                       "counts": summary["counts"]}, indent=2))
     return 0
+
+
+# ---------------------------------------------------------------- decision-pack (aea_decision.py)
+
+DECISION_SCRIPT = Path(__file__).resolve().parent / "aea_decision.py"  # v2.3 risk-tiered decision review packs
+
+
+def load_decision_module():
+    """aea_decision.py beside this script, loaded once under the name `aea_decision` (it never imports this module)."""
+    if "aea_decision" in sys.modules and getattr(sys.modules["aea_decision"], "__file__", None) == str(DECISION_SCRIPT):
+        return sys.modules["aea_decision"]
+    spec = importlib.util.spec_from_file_location("aea_decision", DECISION_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# The v2.3 decision review packs live in aea_decision.py beside this script; it reads this module's helpers (and the
+# aea_impact and aea_adr modules) through `bind`, never by importing it. Its public names are re-exported here.
+aea_decision = load_decision_module()
+aea_decision.bind(globals())
+from aea_decision import (  # noqa: E402  (re-exports)
+    DECISION_FORMATS, DECISION_SIGNALS, DEFAULT_HORIZON_DAYS, REVIEW_ROUTES, RISK_TIERS, TIER_FLOORS, TIER_THRESHOLDS,
+    format_decision_markdown, governance_view, score_risk, sunset_flags, synthesize_decision, time_flags, validate_decision_fields,
+)
+
+
+def run_decision_pack(args) -> int:
+    """`decision-pack`: the risk-tiered review pack (aea_decision.py). Exit 0, 1 on schema errors, 2 on bad arguments."""
+    targets = [t.strip() for t in (args.target or "").split(",") if t.strip()]
+    if not targets:
+        raise InputError("name one or more element ids with --target <id[,id...]>")
+    max_depth = DEFAULT_MAX_DEPTH if args.max_depth is None else args.max_depth
+    if max_depth < 1:
+        raise InputError(f"--max-depth must be 1 or more, not {max_depth}")
+    if args.horizon_days < 0:
+        raise InputError(f"--horizon-days must be 0 or more, not {args.horizon_days}")
+    baseline = None
+    if args.baseline:
+        try:
+            baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise InputError(f"cannot read baseline snapshot {args.baseline}: {exc}") from exc
+        if not isinstance(baseline, dict) or not isinstance(baseline.get("elements"), dict):
+            raise InputError(f"baseline {args.baseline} is not a `snapshot` JSON file (no `elements` mapping)")
+    pack, model, findings = scoped_load(args, require_clean=True)
+    errors = [f for f in findings if f["severity"] == "error"]
+    if errors:
+        print(json.dumps({"ok": False, "reason": "the model has schema errors; fix them before a decision pack", "findings": errors}, indent=2))
+        return 1
+    if not any(t in model.elements for t in targets):
+        raise unknown_targets_error(model, list(dict.fromkeys(targets)))
+    pack_result = synthesize_decision(model, targets, max_depth=max_depth, direction=args.direction, pack=pack,
+                                      horizon_days=args.horizon_days, baseline=baseline)
+    if not pack_result["ok"]:
+        raise InputError(pack_result["error"])
+    result = {"ok": True, "repository": str(model.repository), **({"initiative": model.initiative} if model.initiative else {}), **pack_result}
+    text = json.dumps(result, indent=2, default=str) + "\n" if args.format == "json" else format_decision_markdown(result)
+    return emit_impact(args, text, {"targets": result["targets"], "unknown_targets": result["unknown_targets"],
+                                    "tier": result["risk"]["tier"], "route": result["risk"]["route"], "counts": result["impact"]["counts"]})
 
 
 # ---------------------------------------------------------------- export and import-archimate (aea_xml.py)
@@ -7625,6 +7691,19 @@ def main(argv=None) -> int:
     impact.add_argument("--format", default="json", choices=list(IMPACT_FORMATS),
                         help="json (the default), text or md; --target writes json or md")
     impact.add_argument("--out", help="write the result to this file; stdout then carries a short JSON summary")
+    decision_pack = sub.add_parser("decision-pack", help="a risk-tiered review pack for a proposed change: its impact, the ADRs and dispensations governing what it reaches, and the TIME disposition and sunset dates of what it reaches")
+    decision_pack.add_argument("--repository", required=True)
+    decision_pack.add_argument("--rule-pack")
+    decision_pack.add_argument("--initiative", help=INITIATIVE_HELP + "; the targets must be in that scope")
+    decision_pack.add_argument("--target", required=True, help="one or more element ids, comma separated: the elements the change touches")
+    decision_pack.add_argument("--max-depth", type=int, help="follow at most this many hops from the targets (default 3)")
+    decision_pack.add_argument("--direction", default="both", choices=list(IMPACT_DIRECTIONS),
+                               help="downstream follows each relationship source -> target as written, upstream target -> source, both (default) either way")
+    decision_pack.add_argument("--baseline", help="snapshot JSON written by `snapshot`: also flag the ADRs whose governed elements changed materially since it")
+    decision_pack.add_argument("--horizon-days", type=int, default=DEFAULT_HORIZON_DAYS,
+                               help=f"how many days ahead a dispensation expiry or sunset date counts as close (default {DEFAULT_HORIZON_DAYS})")
+    decision_pack.add_argument("--format", default="json", choices=list(DECISION_FORMATS), help="json (the default) or md")
+    decision_pack.add_argument("--out", help="write the pack to this file; stdout then carries a short JSON summary")
     audit = sub.add_parser("audit", help="drift between the model and a codebase workspace: unmodeled services, contract and IaC drift, trust-zone boundary violations, stale work packages")
     audit.add_argument("--repository", required=True, help="architecture repository folder holding model/")
     audit.add_argument("--workspace", help="codebase folder to scan (default: the repository's parent folder)")
@@ -7673,7 +7752,7 @@ def main(argv=None) -> int:
         handoff.error("one of the arguments --work-package --all --list is required (or --target ba or --target pm)")
     commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff, "promote": run_promote, "gate-check": run_gate_check, "impact": run_impact, "audit": run_audit,
                 "ingest": run_ingest, "import-archimate": run_import_archimate, "ingest-decision": run_ingest_decision, "migrate-rules": run_migrate_rules,
-                "pr-check": run_pr_check, "query": run_query, "process": run_process, "tier": run_tier}
+                "pr-check": run_pr_check, "query": run_query, "process": run_process, "tier": run_tier, "decision-pack": run_decision_pack}
     try:
         return commands[args.command](args)
     except InputError as exc:

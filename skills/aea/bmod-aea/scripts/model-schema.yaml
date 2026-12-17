@@ -30,6 +30,9 @@ elements:
                            # sunset, decommissioned, end of life...) and `time_disposition` (tolerate | invest | migrate |
                            # eliminate, overriding the derived TIME disposition), top level or here; and `trust_zone` or
                            # `zone` on any element. Also optional and never required.
+                           # `sunset` (v2.3), top level or here, optional: as a YYYY-MM-DD date it is the planned
+                           # switch-off date that `decision-pack` and `check` read (see decision review packs
+                           # below); as text it stays a lifecycle note and nothing new reads it.
                            # ArchiMate® exchange round trip (`export --format archimate-xml`, `import-archimate`):
                            # the governance keys trust_zone, maturity, criticality, owner, change_ref, code and
                            # basis are kept top level or under `attributes`, wherever they were, on elements and
@@ -216,6 +219,30 @@ open_questions:
 # relationship it is the source or target of added, removed or changed. Cosmetic, never material: `description`,
 # `notes`, `gap_note`, `source`, `evidence*`, relationship labels, YAML comments and key order. Snapshots written before
 # v2.1 hold no `material` map, so only type, gap, name and relationships are compared against them.
+
+# --- decision review packs (v2.3, decision-pack) ------------------------------------------
+# Nothing new is required: `aea_model.py decision-pack --target <id[,id...]>` reads what the model already holds about
+# the elements a change reaches (impact, ADRs and their dispensations, `trust_zone`, `data_classification`, `pii`,
+# `criticality`, the derived or stated `time_disposition` and an optional `sunset` date) and scores signals:
+#   DEC-1  4  an active ADR departs from a Principle or Constraint without a live dispensation
+#   DEC-2  3  a dispensation an ADR relies on is expired or closed
+#   DEC-3  1  a dispensation an ADR relies on expires within the horizon (--horizon-days, default 90)
+#   DEC-4  3  the change crosses between declared trust zones
+#   DEC-5  3  the change reaches personal data, or data classified confidential or restricted
+#   DEC-6  2  an accepted or reaffirmed ADR it touches is due for review (review_date passed, or --baseline material change)
+#   DEC-7  2  an impacted application's TIME disposition is Migrate or Eliminate
+#   DEC-8  3  an impacted element's sunset date has passed but it is not `gap: eliminated`
+#   DEC-9  1  an impacted element's sunset date falls within the horizon
+#   DEC-10 2  10 or more direct and indirect elements (1 point from 4)
+#   DEC-11 2  an impacted element states `criticality` high or critical
+#   DEC-12 1  unknown or unverified impact
+# Each signal counts once. Score 8+ critical (route full-board), 5-7 high (board), 2-4 moderate (design-authority),
+# 0-1 low (self-attest); DEC-1, or DEC-4 with DEC-5, holds the tier at high or above. A decision aid: the board decides.
+#
+# `check` reports, only when the fields are present: `sunset-date` (warning) for a `sunset` that looks like a date but is
+# not a real one; `sunset-passed` (warning) for a `sunset` date before today on an element without `gap: eliminated`;
+# `time-sunset-mismatch` (warning) for a stated `time_disposition: invest` whose `sunset` date has passed or falls within
+# 90 days. A `sunset` in words raises nothing.
 
 # --- business process architecture (v2.2, processes) --------------------------------------
 # Optional, in any layer file (business.yaml is the natural home): a light hierarchy of the processes the enterprise

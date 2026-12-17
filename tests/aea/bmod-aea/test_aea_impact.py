@@ -522,7 +522,7 @@ class ImpactHelpTest(unittest.TestCase):
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as exited:
             aea_model.main(["impact", "--help"])
         self.assertEqual(exited.exception.code, 0)
-        return out.getvalue()
+        return " ".join(out.getvalue().split())  # argparse wraps option help to the terminal width (COLUMNS)
 
     def test_help_contrasts_edge_direction_with_dependency_rules(self):
         text = self.help_text()
