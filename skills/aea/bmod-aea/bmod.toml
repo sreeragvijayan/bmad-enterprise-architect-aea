@@ -13,7 +13,7 @@ required_skills = [
 # Nice to have alongside. `bmad` mentions these once and does not insist.
 recommended_skills = [{ skill = "bmad-ingest", source = "github:bmad-code-org/BMAD-METHOD/skills/core-tools" }]
 # Shared by every member: the checker, the rule pack and the model schema, shipped into _bmad/aea/scripts.
-scripts = ["scripts/aea_model.py", "scripts/aea_diagrams.py", "scripts/aea_publish.py", "scripts/aea_xml.py", "scripts/aea_evidence.py", "scripts/aea_adr.py", "scripts/aea_ci.py", "scripts/aea_process.py", "scripts/aea_tier.py", "scripts/aea_impact.py", "scripts/aea_decision.py", "scripts/aea_preflight.py", "scripts/aea-rules.yaml", "scripts/model-schema.yaml"]
+scripts = ["scripts/aea_model.py", "scripts/aea_diagrams.py", "scripts/aea_publish.py", "scripts/aea_xml.py", "scripts/aea_evidence.py", "scripts/aea_adr.py", "scripts/aea_ci.py", "scripts/aea_process.py", "scripts/aea_tier.py", "scripts/aea_impact.py", "scripts/aea_decision.py", "scripts/aea_preflight.py", "scripts/aea_explorer.py", "scripts/aea-rules.yaml", "scripts/model-schema.yaml"]
 pre_install_message = ""
 post_install_message = '''
 Automated Enterprise Architecture (aea) is installed: ADM-style phases based on the TOGAF® Standard, with TOGAF® Content Metamodel entities mapped to ArchiMate® 3.2 element types and checked by a rule pack. aea is independent and not affiliated with The Open Group.
@@ -23,6 +23,7 @@ Every `render` draws the phase's diagrams into `{architecture_repository}/views/
 `publish --pack brief` writes the two-to-three page Executive Decision Brief. `gate-check` gives the review board's pass, warn or fail checklist per ADM gate, and `audit` compares the model with the codebase beside it. `impact <element-id>` shows what depends on one element; `impact --target <id[,id...]>` (v2.3) sorts what a change reaches into direct, indirect, potential and unknown impact, with the trust zones it crosses and the data and personal data it touches (from the optional `trust_zone`, `data_classification` and `pii` keys, which `check` validates). `pr-check` gates pull requests (JSON or SARIF), `query --touches` gives a delivery agent a small context slice, `process` shows the L1–L5 process hierarchy, `tier` sizes an engagement as lite, initiative or enterprise, `import-archimate` brings a model edited in Archi back, and `promote` makes a delivered plateau or initiative the new baseline.
 `decision-pack --target <id[,id...]>` (v2.3) turns a proposed change into a risk-tiered review pack (critical, high, moderate or low, each with a review route) from its impact, the ADRs and dispensations governing what it reaches, and the optional TIME disposition and `sunset` date of what it reaches.
 `preflight --target <id[,id...]> --proposal <file>` (v2.3) lints a proposed change before it is built, against the governing ADRs and their dispensations, drift since a baseline, trust zone and sensitive data boundaries, and reliance on elements being eliminated or sunset, as JSON, Markdown or SARIF.
+`explore` (v2.3) writes `{architecture_repository}/views/explorer.html`, one offline page to browse the model, the L1–L5 process tree, the impact of changing any element and the governing ADRs, principles and dispensations, with no network access.
 '''
 
 # Asked by `bmad setup` in this order. Members read each answer as modules.aea.<key>.

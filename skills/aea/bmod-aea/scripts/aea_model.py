@@ -149,7 +149,13 @@ Commands, each printing one JSON object on stdout:
             Migrate dispositions), with the decision-pack risk tier. --max-depth, --direction (upstream gives what the
             targets rely on), --horizon-days; --format json, md or sarif; --out. Exit 1 on an error finding (or a
             warning with --strict), 2 on bad arguments, an unusable proposal or no target in the model
-  audit   drift between the model and a codebase --workspace (default: the repository's parent folder):
+  explore   (v2.3, aea_explorer.py) writes one self-contained, offline HTML page (no network, inline CSS and
+            script) to <repository>/views/explorer.html, or --out: a model browser filtered by layer, type, gap,
+            trust zone, personal data, TIME and sunset; the L1-L5 process tree, baseline or target; an impact walk
+            from any element with trust zone crossings and sensitive data; and the ADRs, principles and
+            dispensations. --as-of fixes the date (the same date gives the same file), --horizon-days, --max-depth,
+            --title, --initiative. Exit 1 on schema errors, 2 on bad arguments
+  audit  drift between the model and a codebase --workspace (default: the repository's parent folder):
             `unmodeled-service` (services/* and apps/* folders, package.json, pyproject.toml, Cargo.toml, go.mod,
             pom.xml, Dockerfile and docker-compose services matching no Application Component or Node by id, name
             or alias attribute), `contract-drift` and `iac-drift` (ar-* references, aea_element names and trust-zone
@@ -4665,6 +4671,58 @@ def run_preflight(args) -> int:
     return 0 if result["verdict"] == "pass" else 1
 
 
+# ---------------------------------------------------------------- explore (aea_explorer.py)
+
+EXPLORER_SCRIPT = Path(__file__).resolve().parent / "aea_explorer.py"  # v2.3 offline interactive HTML explorer
+
+
+def load_explorer_module():
+    """aea_explorer.py beside this script, loaded once under the name `aea_explorer` (it never imports this module)."""
+    if "aea_explorer" in sys.modules and getattr(sys.modules["aea_explorer"], "__file__", None) == str(EXPLORER_SCRIPT):
+        return sys.modules["aea_explorer"]
+    spec = importlib.util.spec_from_file_location("aea_explorer", EXPLORER_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# The v2.3 HTML explorer lives in aea_explorer.py beside this script; it reads this module's helpers (and the aea_impact,
+# aea_process, aea_adr and aea_decision modules) through `bind`, never by importing it. Its public names are re-exported here.
+aea_explorer = load_explorer_module()
+aea_explorer.bind(globals())
+from aea_explorer import (  # noqa: E402  (re-exports)
+    EXPLORER_SCHEMA, EXPLORER_VIEWS, build_explorer_data, embed_json, explorer_html, explorer_reach, render_explorer,
+)
+
+
+def run_explore(args) -> int:
+    """`explore`: write the offline HTML explorer (aea_explorer.py). Exit 0 when written, 1 on schema errors, 2 on bad
+    arguments or a file that cannot be written."""
+    if args.max_depth < 1:
+        raise InputError(f"--max-depth must be 1 or more, not {args.max_depth}")
+    if args.horizon_days < 0:
+        raise InputError(f"--horizon-days must be 0 or more, not {args.horizon_days}")
+    today = None
+    if args.as_of is not None:
+        today = aea_adr.parse_iso_date(args.as_of)
+        if today is None:
+            raise InputError(f"--as-of must be a YYYY-MM-DD date, not {args.as_of!r}")
+    pack, model, findings = scoped_load(args, require_clean=True)
+    errors = [f for f in findings if f["severity"] == "error"]
+    if errors:
+        print(json.dumps({"ok": False, "reason": "the model has schema errors; fix them before exploring it", "findings": errors}, indent=2))
+        return 1
+    result = render_explorer(model, pack, today=today, horizon_days=args.horizon_days, max_depth=args.max_depth,
+                             scope={"initiative": model.initiative["id"]} if model.initiative else None, title=args.title)
+    if not result["ok"]:
+        raise InputError(result["error"])
+    out = args.out or str(initiative_folder(Path(args.repository) / "views", model) / "explorer.html")
+    write_or_print(result["html"], out, {"ok": True, "written": out, "as_of": result["as_of"], "counts": result["counts"],
+                                         "bytes": len(result["html"].encode("utf-8"))})
+    return 0
+
+
 # ---------------------------------------------------------------- export and import-archimate (aea_xml.py)
 
 # The ArchiMate® Model Exchange File Format lives in aea_xml.py beside this script; it reads this module's helpers through
@@ -7798,6 +7856,16 @@ def main(argv=None) -> int:
     preflight_cmd.add_argument("--format", default="json", choices=list(PREFLIGHT_FORMATS), help="json (the default), md or sarif (SARIF 2.1.0, for code scanning)")
     preflight_cmd.add_argument("--out", help="write the result to this file; stdout then carries a short JSON summary")
     preflight_cmd.add_argument("--strict", action="store_true", help="fail on warnings as well as errors")
+    explore = sub.add_parser("explore", help="write a self-contained, offline HTML explorer: model browser, process tree, impact walk and governance panel")
+    explore.add_argument("--repository", required=True)
+    explore.add_argument("--rule-pack")
+    explore.add_argument("--initiative", help=INITIATIVE_HELP + "; writes to <repository>/views/initiatives/<id>/explorer.html")
+    explore.add_argument("--out", help="HTML file to write (default: <repository>/views/explorer.html)")
+    explore.add_argument("--as-of", help="the date (YYYY-MM-DD) sunset and dispensation states are judged on (default: today); the same date gives the same file")
+    explore.add_argument("--horizon-days", type=int, default=DEFAULT_HORIZON_DAYS,
+                         help=f"how many days ahead a dispensation expiry or sunset date counts as close (default {DEFAULT_HORIZON_DAYS})")
+    explore.add_argument("--max-depth", type=int, default=3, help="the impact view's starting depth (default 3; the page lets you change it)")
+    explore.add_argument("--title", default=aea_explorer.DEFAULT_TITLE, help=f"page title (default {aea_explorer.DEFAULT_TITLE!r})")
     audit = sub.add_parser("audit", help="drift between the model and a codebase workspace: unmodeled services, contract and IaC drift, trust-zone boundary violations, stale work packages")
     audit.add_argument("--repository", required=True, help="architecture repository folder holding model/")
     audit.add_argument("--workspace", help="codebase folder to scan (default: the repository's parent folder)")
@@ -7847,7 +7915,7 @@ def main(argv=None) -> int:
     commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff, "promote": run_promote, "gate-check": run_gate_check, "impact": run_impact, "audit": run_audit,
                 "ingest": run_ingest, "import-archimate": run_import_archimate, "ingest-decision": run_ingest_decision, "migrate-rules": run_migrate_rules,
                 "pr-check": run_pr_check, "query": run_query, "process": run_process, "tier": run_tier, "decision-pack": run_decision_pack,
-                "preflight": run_preflight}
+                "preflight": run_preflight, "explore": run_explore}
     try:
         return commands[args.command](args)
     except InputError as exc:
