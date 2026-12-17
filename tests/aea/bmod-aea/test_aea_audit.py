@@ -3,14 +3,17 @@
 # dependencies = ["pyyaml>=6.0.2,<7"]
 # ///
 """Tests for v1.9.0: `aea_model.py audit` (unmodeled services, contract and IaC drift, trust-zone boundary violations,
-stale work packages; --format json | text | md, --out, schema refusal and input errors).
+stale work packages; --format json | text | md, --out, schema refusal and input errors), and v2.5.0 slice 1: the
+`aea_audit.py` extraction (facade parity, one-way imports, packaging).
 Run: uv run --with pytest --with pyyaml pytest tests/aea"""
 
 import contextlib
 import io
 import json
+import re
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -20,6 +23,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_aea_model as base  # noqa: E402
 
 aea_model = base.aea_model
+aea_audit = aea_model.aea_audit
+AUDIT_SCRIPT = Path(aea_model.__file__).resolve().parent / "aea_audit.py"
+BMOD_TOML = base.ROOT / "skills" / "aea" / "bmod-aea" / "bmod.toml"
+# every name v2.5.0 slice 1 moved from aea_model.py to aea_audit.py, each still re-exported by aea_model
+AUDIT_PUBLIC = (
+    "AUDIT_FORMATS", "AUDIT_CATEGORIES", "AUDIT_SKIP_DIRS", "AUDIT_MAX_BYTES", "SERVICE_MANIFESTS", "COMPOSE_FILE", "SERVICE_ROOTS",
+    "CONTRACT_DIRS", "IAC_DIRS", "IAC_SUFFIXES", "DATA_SUFFIXES", "SERVICE_TYPES", "SERVICE_SUFFIXES", "ELEMENT_PREFIX",
+    "AUDIT_ALIAS_KEYS", "AR_REF", "ELEMENT_REF", "ZONE_DECL", "CONTRACT_SNIFF", "PCI_WORDS", "UNENCRYPTED", "RESTRICTED_ZONE_WORDS",
+    "audit_key", "service_keys", "element_keys", "attribute_strings", "read_small", "manifest_service_name", "compose_services",
+    "scan_artifact", "scan_workspace", "restricted_zone", "audit_finding", "audit", "audit_markdown", "audit_text", "run_audit",
+)
 
 
 def audit_model(wp_status="in_progress"):
@@ -296,6 +310,46 @@ class AuditRefusalTest(AuditTestCase):
         result = self.audit(code=1)
         self.assertFalse(result["ok"])
         self.assertIn("schema errors", result["reason"])
+
+
+# ---------------------------------------------------------------- v2.5.0 slice 1: facade parity and packaging
+
+
+class AuditFacadeTest(unittest.TestCase):
+    def test_moved_names_are_re_exported_by_identity(self):
+        self.assertEqual(len(AUDIT_PUBLIC), 37)
+        for public in AUDIT_PUBLIC:
+            self.assertIs(getattr(aea_model, public), getattr(aea_audit, public), public)
+        self.assertIs(aea_model.aea_audit, sys.modules["aea_audit"])
+        self.assertEqual(Path(aea_audit.__file__).resolve(), AUDIT_SCRIPT)
+        self.assertIs(aea_model.main.__globals__["run_audit"], aea_audit.run_audit)
+        self.assertIs(aea_model.main.__globals__["AUDIT_FORMATS"], aea_audit.AUDIT_FORMATS)
+
+    def test_module_never_imports_aea_model_and_is_bound(self):
+        source = AUDIT_SCRIPT.read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"^\s*(import|from)\s+aea_model\b", source, re.MULTILINE))
+        self.assertIsNotNone(aea_audit.core)
+        self.assertIs(aea_audit.core.scoped_load, aea_model.scoped_load)
+
+    def test_module_size_and_line_endings(self):
+        raw = AUDIT_SCRIPT.read_bytes()
+        self.assertNotIn(b"\r", raw)
+        self.assertTrue(300 <= raw.count(b"\n") <= 600, raw.count(b"\n"))
+        for path in (Path(aea_model.__file__), BMOD_TOML, Path(__file__)):
+            self.assertNotIn(b"\r", path.read_bytes(), path)
+
+    def test_bmod_toml_ships_the_script_at_2_4_0(self):
+        bmod = tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]
+        self.assertIn("scripts/aea_audit.py", bmod["scripts"])
+        self.assertEqual(bmod["version"], "2.4.0")
+
+    def test_trademark_wording(self):
+        text = AUDIT_SCRIPT.read_text(encoding="utf-8")
+        for mark in ("TOGAF", "ArchiMate"):
+            start = 0
+            while (i := text.find(mark, start)) != -1:
+                self.assertEqual(text[i + len(mark)], "®", f"{mark} without ® in aea_audit.py")
+                start = i + 1
 
 
 if __name__ == "__main__":

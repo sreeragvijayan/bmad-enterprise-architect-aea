@@ -97,6 +97,7 @@ The model is stored as plain YAML—one file per architecture layer—under your
 | `aea_decision.py` | Decision review packs (v2.4): `decision-pack`, its `DEC-n` signals, risk tiers and review routes, and the `sunset` warnings in `check`. |
 | `aea_preflight.py` | The pre-flight spec linter (v2.4): `preflight` and its `PF-n` findings (JSON, Markdown, SARIF 2.1.0). |
 | `aea_explorer.py` | The offline HTML explorer (v2.4): `explore` and its embedded `aea-explorer/1` data. |
+| `aea_audit.py` | Codebase drift audit (v2.5): `audit` and its `unmodeled-service`, `contract-drift`, `iac-drift`, `trust-zone-violation` and `stale-work-package` findings. |
 
 The commands:
 
