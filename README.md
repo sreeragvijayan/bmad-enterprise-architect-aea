@@ -98,6 +98,7 @@ The model is stored as plain YAML—one file per architecture layer—under your
 | `aea_preflight.py` | The pre-flight spec linter (v2.4): `preflight` and its `PF-n` findings (JSON, Markdown, SARIF 2.1.0). |
 | `aea_explorer.py` | The offline HTML explorer (v2.4): `explore` and its embedded `aea-explorer/1` data. |
 | `aea_audit.py` | Codebase drift audit (v2.5): `audit` and its `unmodeled-service`, `contract-drift`, `iac-drift`, `trust-zone-violation` and `stale-work-package` findings. |
+| `aea_rulepack.py` | The rule pack commands (v2.5): `rules`, `schema` and `migrate-rules`, with `--extract-custom` house-rule extraction into an aea-rules.yaml overlay and `entity_aliases`. |
 
 The commands:
 
