@@ -64,7 +64,7 @@ class PortfolioFacadeTest(unittest.TestCase):
         source = Path(aea_model.__file__).read_text(encoding="utf-8")
         for public in PORTFOLIO_PUBLIC:
             self.assertIsNone(re.search(rf"^(def {public}\(|{public} = )", source, re.MULTILINE), public)
-        self.assertIs(aea_model.render_gap_analysis.__globals__["GAP_MATRIX_MAX"], aea_portfolio.GAP_MATRIX_MAX)
+        self.assertIs(aea_model.aea_views.core.GAP_MATRIX_MAX, aea_portfolio.GAP_MATRIX_MAX)
         self.assertIs(aea_model.RulePack.gap_types.__globals__["GAP_MATRIX_TYPES"], aea_portfolio.GAP_MATRIX_TYPES)
 
     def test_sibling_modules_read_the_moved_helpers(self):
