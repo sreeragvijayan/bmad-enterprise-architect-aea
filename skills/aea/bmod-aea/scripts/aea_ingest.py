@@ -7,7 +7,7 @@ ArchiMate® element type in the rule pack, given a kebab-case id (`slug`, `deriv
 id or by type and name, each relationship and open question resolved by id or unique name (`Resolver`). `apply_intake`
 checks the merged model against the rule pack and writes only the changed layer files, after archiving model/ into
 history/ (`archive_model`), or shows a unified diff on a dry run (`yaml_preview`). The `ingest-decision` return receipts
-stay in aea_model.py and reuse these helpers, as does `import-archimate` in aea_xml.py.
+in aea_receipts.py reuse these helpers, as does `import-archimate` in aea_xml.py.
 
 Extracted from aea_model.py in v2.5.0 without a change in behaviour. `core` is the aea_model namespace (its helper
 functions and constants), bound once by `bind` so this module never imports aea_model. `IntakeError` stays in

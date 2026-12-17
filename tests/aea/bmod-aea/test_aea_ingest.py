@@ -60,8 +60,8 @@ class IngestFacadeTest(unittest.TestCase):
         source = Path(aea_model.__file__).read_text(encoding="utf-8")
         self.assertIn('"ingest": run_ingest', source)
         self.assertIs(aea_model.main.__globals__["run_ingest"], aea_ingest.run_ingest)
-        self.assertIs(aea_model.run_ingest_decision.__globals__["apply_intake"], aea_ingest.apply_intake)
-        self.assertIs(aea_model.run_ingest_decision.__globals__["read_intake"], aea_ingest.read_intake)
+        self.assertIs(aea_model.aea_receipts.core.apply_intake, aea_ingest.apply_intake)  # ingest-decision (aea_receipts.py)
+        self.assertIs(aea_model.aea_receipts.core.read_intake, aea_ingest.read_intake)
 
     def test_xml_reads_the_moved_intake_helpers(self):
         for name in XML_INTAKE_HELPERS:
