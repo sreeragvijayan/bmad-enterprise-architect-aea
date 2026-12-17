@@ -101,6 +101,7 @@ The model is stored as plain YAML—one file per architecture layer—under your
 | `aea_rulepack.py` | The rule pack commands (v2.5): `rules`, `schema` and `migrate-rules`, with `--extract-custom` house-rule extraction into an aea-rules.yaml overlay and `entity_aliases`. |
 | `aea_gates.py` | ARB gate readiness (v2.5): `gate-check` and its TOGAF® ADM gate checklists (`a`, `bcd`, `ef`, `gh`), with first-class dispensation checks (`dispensation-expired`, `dispensation-unratified`). |
 | `aea_handoffs.py` | Role-targeted handoffs and change requests (v2.5): `handoff --target ba\|pm` and its EA guardrails pack (`ea-guardrails.md`), TOGAF® ADM Phase H change requests with their linked open questions and answers (`views/change-requests.md`), and the `ingest-decision` return receipt template. |
+| `aea_bootstrap.py` | Phase A trace and repository bootstrap (v2.5): `trace` against a TOGAF® ADM Phase A Architecture Vision, `init` scaffolding with one empty file per rule pack layer, and `init --with-routing-rule`, the architecture-first routing rule in CLAUDE.md and AGENTS.md. |
 
 The commands:
 
