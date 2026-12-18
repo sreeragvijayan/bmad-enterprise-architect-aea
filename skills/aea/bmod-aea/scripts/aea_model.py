@@ -237,14 +237,11 @@ handoff or trace finds problems, 2 on a usage or input error.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.util
 import json
-import os
 import re
 import sys
 import tomllib
-from collections import Counter, defaultdict, deque
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
@@ -2458,11 +2455,11 @@ def run_tier(args) -> int:
 
 
 def module_version() -> str:
-    """The aea module version bmod.toml states (the SARIF tool version); 2.4.0 when bmod.toml is not beside the scripts."""
+    """The aea module version bmod.toml states (the SARIF tool version); 2.5.0 when bmod.toml is not beside the scripts."""
     try:
         return tomllib.loads((Path(__file__).resolve().parent.parent / "bmod.toml").read_text(encoding="utf-8"))["bmod"]["version"]
     except (OSError, KeyError, tomllib.TOMLDecodeError):
-        return "2.4.0"
+        return "2.5.0"
 
 
 # ---------------------------------------------------------------- role-targeted handoffs (aea_handoffs.py)

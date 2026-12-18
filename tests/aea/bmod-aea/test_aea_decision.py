@@ -85,7 +85,7 @@ class DecisionFacadeTest(unittest.TestCase):
     def test_registered_in_bmod_toml_at_2_4_0(self):
         toml = (base.ROOT / "skills" / "aea" / "bmod-aea" / "bmod.toml").read_text(encoding="utf-8")
         self.assertIn('"scripts/aea_decision.py"', toml)
-        self.assertIn('version = "2.4.0"', toml)
+        self.assertIn('version = "2.5.0"', toml)
         self.assertIn("`decision-pack --target", toml)
 
     def test_schema_documents_signals_and_checks(self):

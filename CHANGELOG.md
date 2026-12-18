@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.5.0 - 2026-12-17
+
+A thin-facade modularization of `aea_model.py`, with no change to what any command does. Twelve slices moved the core's subsystems, unchanged, into sibling modules under `skills/aea/bmod-aea/scripts/`, leaving `aea_model.py` as the CLI and a thin facade that re-exports every public name: 7,930 lines before, 2,817 after. Every command keeps its flags, output, exit codes and findings, and the rule evaluation is identical.
+
+- **Twelve sibling modules.** `aea_audit.py` (codebase drift `audit`), `aea_rulepack.py` (`rules`, `schema`, `migrate-rules`), `aea_gates.py` (ARB `gate-check` against the TOGAF® ADM gate checklists), `aea_handoffs.py` (`handoff --target ba|pm`, Phase H change requests), `aea_bootstrap.py` (`trace`, `init`), `aea_ingest.py` (`ingest` and the shared intake helpers), `aea_receipts.py` (`ingest-decision` return receipts), `aea_lifecycle.py` (`snapshot`, `promote`, `diff`), `aea_portfolio.py` (TIME, trust zone crossings, traceability, business case), `aea_opmodel.py` (the operating model and four-tier interaction views), `aea_views.py` (capability map, gap matrix, ArchiMate® Plateau migration views) and `aea_checks.py` (the `check` engine).
+- **One-way dependency graph.** Each sibling imports nothing from `aea_model.py`. `aea_model.py` loads each one and calls its `bind(globals())`, which hands it the shared helpers it reads live through `core`; no sibling imports another through the facade, so the graph has no cycles.
+- **100% facade parity.** Every public name of each sibling is the same object on `aea_model` (`aea_model.<name> is <sibling>.<name>`), so scripts, tests and agents that import from `aea_model` keep working unchanged. Each slice has its own parity test file, `test_aea_audit.py` to `test_aea_checks.py`.
+- Tech-debt cleanup: the stdlib imports the extractions left unused in `aea_model.py` (`hashlib`, `os`, `collections.Counter`, `defaultdict` and `deque`) are gone, and `test_aea_tailoring_v2.py` now uses LF line endings like the rest of the suite.
+- `bmod.toml` ships the twelve new scripts. No rule pack change (still 0.9.0) and no schema change.
+- Docs: README (module table, known limits, test count) and the v2.5.0 release notes.
+- Module version 2.5.0 in `bmod.toml` (also the SARIF tool version for `pr-check` and `preflight`; the SARIF format itself stays 2.1.0).
+- Tests: 1383 in all, with the six E2E scenarios (134 assertions) and the PilotEnterprise regression unchanged.
+
 ## 2.4.0 - 2026-12-16
 
 Decisions before the build: a risk-tiered decision review pack, a pre-flight linter for proposed changes, and an offline HTML explorer, all read from the model as it is. Every v2.4 key is optional: a v2.3 repository checks, renders, exports and hands off exactly as before, and none of the three commands adds a finding to `check` or `pr-check`.
