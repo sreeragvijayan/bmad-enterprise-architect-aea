@@ -1,0 +1,12 @@
+layer: strategy
+elements:
+  - id: cap-claims-handling
+    type: Business Capability
+    name: Claims Handling
+    source: claims brief 3
+    gap: enhanced
+    gap_note: Accept first notice of loss from partners as well as policyholders.
+relationships:
+  - source: cap-claims-handling
+    type: realization
+    target: obj-claims-opened-same-day

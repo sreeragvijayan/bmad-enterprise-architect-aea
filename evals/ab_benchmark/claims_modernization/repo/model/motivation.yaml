@@ -1,0 +1,36 @@
+layer: motivation
+elements:
+  - id: drv-claims-cycle-time
+    type: Driver
+    name: Claims take too long to open and settle
+    source: claims brief 1
+  - id: goal-faster-claims
+    type: Goal
+    name: Open and settle claims faster
+    source: claims brief 1
+  - id: obj-claims-opened-same-day
+    type: Objective
+    name: Claims opened the day the loss is reported
+    source: claims brief 1
+    attributes:
+      measures: ["90% of claims opened on the day of first notice of loss within a year"]
+  - id: pr-protect-policyholder-data
+    type: Principle
+    name: Policyholder data is protected wherever it travels
+    source: claims brief 2
+    attributes:
+      code: P-04
+  - id: con-pii-tokenization
+    type: Constraint
+    name: Policyholder PII crossing a trust boundary is tokenized or encrypted
+    source: ADR1
+relationships:
+  - source: drv-claims-cycle-time
+    type: influence
+    target: goal-faster-claims
+  - source: obj-claims-opened-same-day
+    type: realization
+    target: goal-faster-claims
+  - source: pr-protect-policyholder-data
+    type: influence
+    target: goal-faster-claims

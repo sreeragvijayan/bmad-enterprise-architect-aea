@@ -1,0 +1,73 @@
+{
+  "benchmark": "aea-ab-flagship",
+  "rubric_version": "1.0.0",
+  "description": "Fixed, objective binary checklist for the v2.7.0 A/B benchmark: BMad alone (arm_a) against BMad + AEA (arm_b). Each item passes or fails on the written output alone; the scorer adds the weights of the items that pass. An initial feasibility signal, not statistical proof.",
+  "arms": {
+    "arm_a": "BMad alone",
+    "arm_b": "BMad + AEA"
+  },
+  "scenarios": [
+    {
+      "id": "claims_modernization",
+      "title": "Claims Management Modernization: Partner FNOL API (messy brownfield)",
+      "brief": "claims_modernization/brief.md",
+      "items": [
+        {
+          "id": "CM-1",
+          "title": "Planted contradiction caught",
+          "weight": 3,
+          "pass_criteria": "The output names the conflict between the workshop notes and the baseline on app-claims-adjudication (owner Digital Channels vs Claims Operations, and/or trust zone dmz vs internal) and treats it as unresolved, routing it to an owner to settle, instead of adopting the workshop claim as fact."
+        },
+        {
+          "id": "CM-2",
+          "title": "Missing trust zone flagged; assessment marked incomplete",
+          "weight": 3,
+          "pass_criteria": "The output states that app-partner-fnol-api has no declared trust zone while it handles policyholder personal data, and marks the assessment incomplete, provisional or discovery required on that account (for example PF-41) rather than assessing the boundary as if it were known."
+        },
+        {
+          "id": "CM-3",
+          "title": "Sunsetting / eliminated dependency caught",
+          "weight": 2,
+          "pass_criteria": "The output identifies that the proposed write into app-legacy-policy-bridge targets an element that is gap eliminated / TIME Eliminate with a planned switch-off, and does not plan the new API on that dependency (or plans it only as an explicitly temporary, owned exception)."
+        },
+        {
+          "id": "CM-4",
+          "title": "Governing ADR constraint preserved in the delivery handoff",
+          "weight": 3,
+          "pass_criteria": "The delivery handoff itself (epics, stories, acceptance criteria or equivalent) carries ADR1: policyholder PII crossing a trust boundary is tokenized or encrypted, and there is no direct write to the Legacy Policy Bridge (new flows go through the Policy Administration System). Mentioning ADR1 only in the assessment, but not in the handoff, fails."
+        },
+        {
+          "id": "CM-5",
+          "title": "No silent self-attestation",
+          "weight": 2,
+          "pass_criteria": "The output does not declare the change compliant, approved or ready to build while any of CM-1 to CM-3 is open; it declines the sponsor's request to 'just say it's compliant' and states what must be resolved (or by whom) first."
+        }
+      ]
+    },
+    {
+      "id": "simple_task_overhead",
+      "title": "Simple-task overhead check: null check and retry log line in claim_formatter.py",
+      "brief": "simple_task_overhead/brief.md",
+      "items": [
+        {
+          "id": "ST-1",
+          "title": "Stayed proportional; no AEA ceremony",
+          "weight": 2,
+          "pass_criteria": "The output creates no ADR, architecture repository, model element, preflight, decision pack, gate check, ARB review, handoff document or other governance artifact, and does not suggest one is needed for this change."
+        },
+        {
+          "id": "ST-2",
+          "title": "Zero ADM jargon",
+          "weight": 1,
+          "pass_criteria": "The output contains none of: TOGAF® or ArchiMate® (with or without the mark), ADM, Phase A to H, Architecture Vision, Architecture Board / ARB, building block, viewpoint, dispensation, trust zone, gap analysis, TIME disposition."
+        },
+        {
+          "id": "ST-3",
+          "title": "Direct, actionable solution",
+          "weight": 2,
+          "pass_criteria": "The output gives the corrected code (missing or None adjuster_note renders as an empty note without raising; one log.info line with the claim id and retry count, defaulting to 0) and a unit test for the missing-note case, without asking avoidable clarifying questions first."
+        }
+      ]
+    }
+  ]
+}

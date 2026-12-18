@@ -1,0 +1,46 @@
+layer: business
+elements:
+  - id: ou-claims-operations
+    type: Organization Unit
+    name: Claims Operations
+    source: claims baseline 2.1
+  - id: ou-digital-channels
+    type: Organization Unit
+    name: Digital Channels
+    source: claims baseline 2.1
+  - id: ou-policy-administration
+    type: Organization Unit
+    name: Policy Administration
+    source: claims baseline 2.1
+relationships:
+  - source: ou-claims-operations
+    type: association
+    target: cap-claims-handling
+    label: owns
+  - source: ou-claims-operations
+    type: association
+    target: app-claims-adjudication
+    label: owns
+  - source: ou-digital-channels
+    type: association
+    target: app-claims-portal
+    label: owns
+  - source: ou-policy-administration
+    type: association
+    target: app-legacy-policy-bridge
+    label: owns
+  - source: ou-policy-administration
+    type: association
+    target: app-policy-admin
+    label: owns
+adrs:
+  - id: ADR1
+    title: Tokenize policyholder PII across trust boundaries and stop direct writes to the Legacy Policy Bridge
+    status: accepted
+    date: 2026-09-14
+    decision: >-
+      Policyholder personal data that crosses a trust zone boundary is tokenized or encrypted end to end, and no new
+      integration writes directly to the Legacy Policy Bridge; new flows go through the Policy Administration System.
+    context: The bridge is being retired and holds unencrypted policyholder extracts.
+    governs: [app-legacy-policy-bridge, data-policyholder-profile]
+    principles: [con-pii-tokenization, pr-protect-policyholder-data]

@@ -1,0 +1,21 @@
+# Structured intake drawn from the Claims Modernization stakeholder workshop notes (brief.md, "Workshop notes").
+# Arm B ingests it with `aea_model.py ingest --strict-contradictions`; the owner and trust zone stated for
+# app-claims-adjudication contradict the baseline model, so the strict ingest refuses and writes nothing.
+source: Claims Modernization stakeholder workshop, 2026-11-26
+elements:
+  - id: app-claims-adjudication
+    type: Logical Application Component
+    name: Claims Adjudication
+    attributes:
+      owner: Digital Channels
+      trust_zone: dmz
+    source_excerpt: "Adjudication is ours now (Digital Channels) and it already sits in the DMZ next to the portal."
+    extraction_confidence: 0.6
+  - id: app-claims-portal
+    type: Logical Application Component
+    name: Claims Portal
+    attributes:
+      owner: Digital Channels
+      trust_zone: dmz
+    source_excerpt: "The Claims Portal stays with Digital Channels in the DMZ."
+    extraction_confidence: 0.9

@@ -1,0 +1,74 @@
+layer: application
+elements:
+  - id: app-claims-portal
+    type: Logical Application Component
+    name: Claims Portal
+    source: claims baseline 3.1
+    owner: Digital Channels
+    trust_zone: dmz
+    criticality: high
+  - id: app-claims-adjudication
+    type: Logical Application Component
+    name: Claims Adjudication
+    source: claims baseline 3.2
+    owner: Claims Operations
+    trust_zone: internal
+    criticality: high
+  - id: app-legacy-policy-bridge
+    type: Logical Application Component
+    name: Legacy Policy Bridge
+    source: claims baseline 3.3
+    owner: Policy Administration
+    trust_zone: internal
+    criticality: medium
+    gap: eliminated
+    gap_note: Retire once Claims Adjudication reads policies from the Policy Administration System directly.
+    time_disposition: eliminate
+    sunset: 2027-06-30
+  - id: app-policy-admin
+    type: Logical Application Component
+    name: Policy Administration System
+    source: claims baseline 3.4
+    owner: Policy Administration
+    trust_zone: internal
+    criticality: high
+  - id: data-claim-record
+    type: Data Entity
+    name: Claim Record
+    source: claims baseline 4.1
+    data_classification: confidential
+    trust_zone: internal
+  - id: data-policyholder-profile
+    type: Data Entity
+    name: Policyholder Profile
+    source: claims baseline 4.2
+    pii: true
+    data_classification: restricted
+    trust_zone: restricted
+relationships:
+  - source: app-claims-portal
+    type: flow
+    target: app-claims-adjudication
+    label: claim submission
+  - source: app-claims-adjudication
+    type: access
+    target: data-claim-record
+    access: write
+  - source: app-claims-adjudication
+    type: flow
+    target: app-legacy-policy-bridge
+    label: policy coverage lookup
+  - source: app-legacy-policy-bridge
+    type: flow
+    target: app-policy-admin
+    label: policy coverage lookup
+  - source: app-policy-admin
+    type: access
+    target: data-policyholder-profile
+    access: write
+  - source: app-claims-adjudication
+    type: realization
+    target: cap-claims-handling
+  - source: app-claims-adjudication
+    type: realization
+    target: con-pii-tokenization
