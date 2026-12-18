@@ -771,7 +771,11 @@ class Reader:
         return next((self.diagrams.as_date(values[k]) for k in EXPIRY_KEYS if k in values and self.diagrams.as_date(values[k])), None)
 
     def active(self, eid: str) -> bool:
-        """A dispensation is active unless its status says it is over or its expiry date has passed."""
+        """A dispensation is active cover by the one v2.6.0 contract (aea_adr.dispensation_status, through the core's
+        `dispensation_in_force`): never when requested (unratified), expired or closed. A core without it (an older
+        caller) keeps the earlier rule: active unless its status says it is over or its expiry date has passed."""
+        if hasattr(self.core, "dispensation_in_force"):
+            return self.core.dispensation_in_force(self.el[eid], self.today)
         values = self.attrs(self.el[eid])
         words = {str(values[k]).strip().lower() for k in ("status", "state") if k in values}
         expires = self.expiry(eid)
@@ -1400,6 +1404,32 @@ def register_rows(r: Reader, ids) -> list[list[str]]:
 # ---------------------------------------------------------------- governance and change log
 
 
+def architecture_decision_rows(r: Reader) -> tuple[list[list[str]], set[str]]:
+    """(table rows, ids of the legacy `con-adr-*` elements they list) for the pack's architecture decisions (v2.6.0): one
+    row per ADR<n>, the first-class `adrs:` record when there is one, else the legacy Constraint ingest-decision wrote
+    before v2.6.0. Rows run by ADR number (ADR2 before ADR10)."""
+    adr = getattr(r.core, "aea_adr", None)
+    if adr is None:
+        return [], set()
+    rows, seen = {}, set()
+    for record in adr.adrs_of(r.model):
+        aid = record.get("id") if isinstance(record, dict) else None
+        if adr.adr_number(aid) is None or aid in rows:
+            continue
+        governs = adr._as_ids(record.get("governs")) or []
+        rows[aid] = [aid, str(record.get("title") or ""), str(record.get("status") or ""),
+                     ", ".join(r.ref(g) if g in r.el else f"`{g}`" for g in governs), "`adrs:` record"]
+    legacy = set()
+    for eid in sorted(r.records):
+        label = adr.legacy_adr_label(r.el.get(eid) or {})
+        if not label:
+            continue
+        legacy.add(eid)
+        if label not in rows:
+            rows[label] = [label, r.name(eid), str(r.attrs(r.el[eid]).get("status") or ""), r.refs(r.applies_to(eid)), f"legacy `{eid}`"]
+    return [rows[k] for k in sorted(rows, key=adr._adr_sort_key)], legacy
+
+
 def governance_pack(r: Reader, by_slug: dict, drift: dict | None, meta: list[tuple[str, str]], gates: dict | None = None) -> Doc:
     doc = Doc("Governance and Change Log", "Phase G implementation governance and Phase H change management", meta, GOVERNANCE_FILE)
     el, core, model, pack = r.el, r.core, r.model, r.pack
@@ -1438,7 +1468,8 @@ def governance_pack(r: Reader, by_slug: dict, drift: dict | None, meta: list[tup
     section("Compliance assessments", ("Compliance assessment",), "Phase G reviews of work packages in build against their architecture contracts, with their outcome.")
     section("Architecture contracts", ("Architecture contract",), "The conditions each work package's build agreed to meet.")
     doc.h(1, "Dispensations and waivers")
-    doc.p(f"A dispensation is active unless its status is one of {', '.join(sorted(INACTIVE_STATUSES))}, or its expiry date ({', '.join(EXPIRY_KEYS[:3])}) is before {r.today.isoformat()}.")
+    doc.p(f"A dispensation is active unless its status is one of {', '.join(sorted(INACTIVE_STATUSES))}, its expiry date ({', '.join(EXPIRY_KEYS[:3])}) is before {r.today.isoformat()}, "
+          "or it is still requested and not ratified by the Architecture Board.")
     for title, chosen in (("Active", active), ("Not active", [e for e in dispensations if e not in active])):
         doc.h(2, title)
         doc.table(["Ref", "Dispensation", "Status", "Applies to", "Description"],
@@ -1446,7 +1477,13 @@ def governance_pack(r: Reader, by_slug: dict, drift: dict | None, meta: list[tup
     section("Change requests", ("Change request",), "Build-time change requests from Phase G and change requests triaged in Phase H, with the decision recorded on each.")
     section("Drift observations and value realization", ("Drift observation", "Value realization"), "Phase H observations of the operating architecture against its target, and the value realized so far.")
     section("Governance requirements and constraints", ("Governance requirement",), "Requirements and constraints Phases G and H added to the model.")
-    other = [e for e in ids if r.records[e].kind not in {k for _, k in RECORD_KINDS}]
+    adr_rows, legacy_adr_ids = architecture_decision_rows(r)
+    if adr_rows:
+        doc.h(1, "Architecture decisions")
+        doc.p("The model's architecture decision records: first-class `adrs:` records, which are canonical, and any earlier "
+              "decisions `ingest-decision` kept as `con-adr-*` constraints. Each ADR number is listed once.")
+        doc.table(["ADR", "Decision", "Status", "Governs", "Recorded as"], adr_rows)
+    other = [e for e in ids if r.records[e].kind not in {k for _, k in RECORD_KINDS} and e not in legacy_adr_ids]
     if other:
         doc.h(1, "Other governance records")
         doc.table(["Ref", "Kind", "Record", "Status", "Applies to"], register_rows(r, other))

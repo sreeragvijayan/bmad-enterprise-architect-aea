@@ -355,7 +355,8 @@ class IngestDecisionTest(IntakeMixin, PublishTestCase):
         self.assertTrue(result["dry_run"])
         self.assertEqual(result["receipt"], {"from": "sa", "by": "Winston", "date": "2026-12-12"})
         self.assertEqual([(r["id"], r["ref"]) for r in result["records_added"]],
-                         [("con-adr-event-driven-kyc-verdicts", "ADR1"), ("con-sbb-identity-provider-selection", "SBB1"), ("con-waiver-manual-kyc-fallback", "DS4")])  # DS1-DS3 are in the fixture
+                         [("ADR1", "ADR1"), ("con-sbb-identity-provider-selection", "SBB1"), ("con-waiver-manual-kyc-fallback", "DS4")])  # DS1-DS3 are in the fixture
+        self.assertEqual(result["records_added"][0]["form"], "adrs")  # v2.6.0: a first-class `adrs:` record
         self.assertEqual(result["work_packages"], [{"id": "wp-kyc", "from": None, "to": "in_progress"}])
         self.assertEqual(result["questions_closed"][0]["answer"], "Yes, by Group Operations.")
         self.assertTrue(result["check"]["ok"])
@@ -366,17 +367,19 @@ class IngestDecisionTest(IntakeMixin, PublishTestCase):
     def test_apply_writes_governance_records_gate_check_reads(self):
         result = self.decide(RECEIPT)
         self.assertIn("snapshot", result)
-        adr = element_on_disk(self.repo, "con-adr-event-driven-kyc-verdicts")
-        self.assertEqual(adr["source"], "Implementation Governance, Architecture decisions, ADR1")
-        self.assertEqual(adr["attributes"]["status"], "accepted")
-        self.assertEqual(adr["attributes"]["decided_by"], "Winston")
+        self.assertIsNone(element_on_disk(self.repo, "con-adr-event-driven-kyc-verdicts"))  # v2.6.0: no con-adr-* duplicate
+        adr = on_disk(self.repo)["motivation"]["adrs"][0]
+        self.assertEqual((adr["id"], adr["title"], adr["status"]), ("ADR1", "Event-driven KYC verdicts", "accepted"))
+        self.assertEqual((adr["decision"], adr["context"], adr["date"]), ("Publish verdicts on an event bus.", "Decouples the portal.", "2026-12-12"))
+        self.assertEqual((adr["governs"], adr["principles"]), (["wp-kyc"], ["pr-reuse"]))
+        self.assertEqual(adr["history"], [{"to": "accepted", "date": "2026-12-12", "by": "Winston"}])
         waiver = element_on_disk(self.repo, "con-waiver-manual-kyc-fallback")
         self.assertEqual(waiver["source"], "Implementation Governance, Dispensations, DS4")
         self.assertEqual(waiver["attributes"]["expires"], "2027-06-30")
         self.assertEqual(element_on_disk(self.repo, "wp-kyc")["attributes"]["status"], "in_progress")
         rels = on_disk(self.repo)["motivation"]["relationships"]
         self.assertIn({"source": "con-waiver-manual-kyc-fallback", "type": "association", "target": "pr-cloud", "label": "waives"}, rels)
-        self.assertIn({"source": "con-adr-event-driven-kyc-verdicts", "type": "association", "target": "wp-kyc", "label": "applies to"}, rels)
+        self.assertFalse(any(r["source"] == "con-adr-event-driven-kyc-verdicts" for r in rels))
         self.assertNotIn("Is KYC owned centrally?", json.dumps(on_disk(self.repo)))
         code, gates = self.run_cli("gate-check", "--repository", str(self.repo), "--gate", "gh")
         item = next(i for g in gates["gates"] for i in g["items"] if i["check"] == "dispensations")

@@ -6,7 +6,8 @@ and `gh`) from its checklist items (`gate_a_items`, `gate_bcd_items`, `gate_ef_i
 collision, sequencing, open decision and rule check items), and `run_gate_check` is the `gate-check` command with its
 Markdown report (`gate_report_markdown`). `check_dispensations` warns on lapsed or unratified dispensations
 (`is_dispensation`, `dispensation_fields`), and the Phase G and H record helpers (`governance_section`, `record_active`,
-`record_expiry`, `change_request_status`) serve the rest of the model too.
+`record_expiry`, `change_request_status`) serve the rest of the model too. From v2.6.0 `dispensation_in_force` (the one
+aea_adr.dispensation_status contract) decides which dispensations count as active cover.
 
 Extracted from aea_model.py in v2.5.0 without a change in behaviour. `core` is the aea_model namespace (its helper
 functions and constants), bound once by `bind` so this module never imports aea_model. aea_model re-exports every
@@ -102,7 +103,7 @@ def record_active(element: dict, today) -> bool:
 # (top level or under `attributes`). `check` warns when one has lapsed or was never ratified; a bare legacy record is left alone.
 DISPENSATION_FIELDS = ("principle", "principles", "granted_by", "conditions", "expires", "expiry", "status")
 DISPENSATION_APPROVER_KEYS = ("granted_by", "decided_by", "approved_by", "ratified_by")
-DISPENSATION_UNRATIFIED = {"unratified", "pending_ratification", "pending-ratification", "pending ratification", "requested", "pending", "proposed"}
+DISPENSATION_UNRATIFIED = {"unratified", "pending_ratification", "pending-ratification", "pending ratification", "requested", "pending", "proposed"}  # = aea_adr's (a test keeps them equal)
 DISPENSATION_CLOSED = RECORD_INACTIVE - {"expired"}
 DISPENSATION_REF = re.compile(r"^DS-?\d+$", re.IGNORECASE)
 
@@ -147,6 +148,13 @@ def check_dispensations(model: core.Model, findings: list, today=None):
             reason = f"its status is `{status}`" if status in DISPENSATION_UNRATIFIED else "it names no approver (`granted_by`)"
             findings.append(core.finding("warning", "dispensation-unratified", f"Dispensation is not ratified: {reason}; record who granted it and set `status: active`",
                                     file=el["_file"], element=eid))
+
+
+def dispensation_in_force(element: dict, today) -> bool:
+    """v2.6.0: a dispensation counts as active cover only by the one contract, aea_adr.dispensation_status (active or
+    expiring): a requested (unratified) waiver, an expired or a closed one never does. Gates, the publish register and
+    the handoffs read this; `check_dispensations` above still warns on the unratified and expired ones."""
+    return core.dispensation_covers(element, today)
 
 
 def gate_item(check: str, title: str, status: str, detail: str, elements=None) -> dict:
@@ -401,11 +409,11 @@ def change_request_undecided(element: dict) -> bool:
 def gate_gh_items(model: core.Model, pack: core.RulePack, records: dict, findings: list, today) -> list[dict]:
     section = lambda e: records[e][1]
     dispensations = sorted(e for e in records if section(e).startswith(("dispensation", "waiver")))
-    active = [e for e in dispensations if record_active(model.elements[e], today)]
+    active = [e for e in dispensations if dispensation_in_force(model.elements[e], today)]
     expiry = lambda e: record_expiry(model.elements[e])
     items = [gate_item("dispensations", "Active dispensations and waivers", "warn" if active else "pass",
                        f"{len(active)} active of {len(dispensations)}: " + ", ".join(f"`{e}`" + (f" (expires {expiry(e).isoformat()})" if expiry(e) else " (no expiry)") for e in active)
-                       if active else f"No dispensation is active ({len(dispensations)} recorded, all closed or expired)." if dispensations else "No dispensation is recorded.", active)]
+                       if active else f"No dispensation is active ({len(dispensations)} recorded, all closed, expired or not yet ratified)." if dispensations else "No dispensation is recorded.", active)]
     compliance = sorted(e for e in records if section(e).startswith("compliance"))
     failing = [e for e in compliance if NON_COMPLIANT.search(record_words(model.elements[e]))]
     conditional = [e for e in compliance if e not in failing and "condition" in record_words(model.elements[e])]

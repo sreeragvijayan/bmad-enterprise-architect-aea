@@ -233,7 +233,7 @@ def guardrails(model: core.Model, pack: core.RulePack, today=None) -> dict:
     for e in ids_of_types(model, ("Constraint", "Requirement")):
         kind = governance_kind(model.elements[e])
         if kind == "dispensation":
-            if core.record_active(model.elements[e], today):
+            if core.dispensation_in_force(model.elements[e], today):  # v2.6.0: a requested waiver is not in force
                 expires = core.record_expiry(model.elements[e])
                 dispensations.append({"id": e, "name": core.name(model, e), "expires": expires.isoformat() if expires else None})
         elif kind is None and model.elements[e]["type"] == "Constraint":
@@ -260,7 +260,8 @@ def return_receipt_template(origin: str, work_package: str | None = None) -> str
         f"by: {core.DECISION_ORIGINS.get(origin, '<name>')}",
         "date: <YYYY-MM-DD>",
         f"work_package: {wp}         # the default for entries that name none",
-        "decisions:                # Phase G: kind adr (architecture decision) or sbb (building block selection, needs product)",
+        "decisions:                # Phase G: kind adr (architecture decision, kept as an `adrs:` ADR<n> record) or sbb (building block selection, needs product);",
+        "                          # status proposed | under_review | accepted | rejected | superseded (needs superseded_by: ADR<n>)",
         "  - {kind: adr, title: <title>, status: accepted, decision: <what was decided>, rationale: <why>,",
         "     applies_to: [<element-id>], principles: [<principle-id>]}",
         "waivers:                  # dispensation requests; status requested, an approved one needs expires",

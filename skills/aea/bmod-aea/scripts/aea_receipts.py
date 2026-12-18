@@ -9,6 +9,11 @@ ArchiMate® motivation layer, linked by association to what it applies to. Nothi
 checks out; the merged model is then checked against the rule pack and written by the shared intake helpers of
 aea_ingest.py (`apply_intake`), after archiving model/ into history/, or shown as a diff on a dry run.
 
+From v2.6.0 an architecture decision (`kind: adr`) is written as a first-class `adrs:` record (aea_adr), the one
+canonical form, numbered after every ADR<n> of either form; a decision ingested earlier as a `con-adr-*` Constraint is
+matched by id, title or ADR<n> and still updated in place. Building block selections, waivers and change requests are
+governance elements as before.
+
 Extracted from aea_model.py in v2.5.0 without a change in behaviour. `core` is the aea_model namespace (its helper
 functions and constants), bound once by `bind` so this module never imports aea_model. `IntakeError` stays in
 aea_model.py and is read here as `core.IntakeError`. aea_model re-exports every public name here, so
@@ -49,7 +54,7 @@ def bind(namespace) -> None:
 DECISION_ORIGINS = {"sa": "Winston (Solution Architect)", "po": "Sofia (Product Owner)", "arb": "Architecture Review Board"}
 DECISION_TOP_KEYS = {"from", "by", "date", "work_package", "summary", "decisions", "waivers", "change_requests", "work_packages", "questions_closed"}
 DECISION_SECTIONS = ("decisions", "waivers", "change_requests", "work_packages", "questions_closed")
-DECISION_KEYS = {"kind", "id", "ref", "title", "status", "decision", "rationale", "product", "applies_to", "principles", "date"}
+DECISION_KEYS = {"kind", "id", "ref", "title", "status", "decision", "rationale", "product", "applies_to", "principles", "date", "superseded_by"}
 WAIVER_KEYS = {"id", "ref", "title", "status", "expires", "principles", "applies_to", "rationale", "conditions", "date"}
 WP_STATUS_KEYS = {"id", "status", "note"}
 QUESTION_CLOSE_KEYS = {"about", "question", "answer"}
@@ -70,7 +75,10 @@ CHANGE_REQUEST_TRANSITIONS = {
     "implemented": ("implemented",),
 }
 DECISION_KINDS = {"adr": ("Architecture decisions", "ADR", "con-adr"), "sbb": ("Building block selections", "SBB", "con-sbb")}
-DECISION_STATUSES = ("proposed", "accepted", "rejected", "superseded")
+DECISION_STATUSES = ("proposed", "under_review", "accepted", "rejected", "superseded")
+# v2.6.0: a `kind: adr` decision is written as a first-class `adrs:` record (aea_adr) in model/motivation.yaml, the one
+# canonical form; an ADR ingested before v2.6.0 as a `con-adr-*` Constraint is still matched and updated in place.
+ADR_RECORD_LAYER = "motivation"
 WAIVER_STATUSES = ("requested", "approved", "rejected", "revoked", "expired", "closed")
 WORK_PACKAGE_STATUSES = ("planned", "in_progress", "completed")
 
@@ -94,8 +102,14 @@ def status_word(value) -> str:
 
 
 def record_label(files: dict, section: str, prefix: str) -> str:
-    """The next `<prefix><n>` label among the governance records of one section, such as ADR3."""
+    """The next `<prefix><n>` label among the governance records of one section, such as ADR3. ADR numbers are shared
+    by both forms (v2.6.0): the first-class `adrs:` records of every layer file count as well as legacy `con-adr-*`."""
     taken = []
+    if prefix == "ADR":
+        for record in adr_records(files):
+            m = re.match(r"^ADR([1-9][0-9]*)$", str(record[1].get("id", "")))
+            if m:
+                taken.append(int(m.group(1)))
     for data in files.values():
         for item in (data.get("elements") or []) if isinstance(data, dict) else []:
             parts = [p.strip() for p in str(item.get("source", "")).split(",")] if isinstance(item, dict) else []
@@ -104,6 +118,20 @@ def record_label(files: dict, section: str, prefix: str) -> str:
                 if m:
                     taken.append(int(m.group(1)))
     return f"{prefix}{max(taken, default=0) + 1}"
+
+
+def adr_records(files: dict):
+    """(layer, record) for each first-class `adrs:` mapping in the raw layer files, in file order."""
+    for layer, data in files.items():
+        for record in (data.get("adrs") or []) if isinstance(data, dict) and isinstance(data.get("adrs"), list) else []:
+            if isinstance(record, dict):
+                yield layer, record
+
+
+def _adr_label(value) -> str | None:
+    """`ADR<n>` for `ADR3`, `adr-3` or `ADR03`; None for anything else."""
+    m = re.fullmatch(r"\s*ADR-?0*([1-9][0-9]*)\s*", value, re.IGNORECASE) if isinstance(value, str) else None
+    return f"ADR{int(m.group(1))}" if m else None
 
 
 def plan_decisions(model: core.Model, pack: core.RulePack, data, label: str, today: str) -> dict:
@@ -158,9 +186,9 @@ def plan_decisions(model: core.Model, pack: core.RulePack, data, label: str, tod
         return eid, (eid if eid in by_id else by_name.get((type_, title.casefold())))
 
     def record(at: str, entry: dict, section: str, prefix: str, id_prefix: str, attrs: dict, links: list[tuple[str, str]], description,
-               type_: str = "Constraint", document: str = "Implementation Governance") -> str | None:
+               type_: str = "Constraint", document: str = "Implementation Governance", found: str | None = None) -> str | None:
         title = entry["title"].strip()
-        eid, existing = existing_record(entry, id_prefix, type_)
+        eid, existing = (found, found) if found else existing_record(entry, id_prefix, type_)
         if existing and (kind_of(existing) != type_ or not core.governance_section(by_id[existing][1])):
             problems.append(f"{at}: id {existing!r} is already a {kind_of(existing)} in the model that is not a governance record; give it another id")
             return None
@@ -193,6 +221,79 @@ def plan_decisions(model: core.Model, pack: core.RulePack, data, label: str, tod
         if existing and not added_links and not any(u["id"] == eid for u in plan["records_updated"]):
             plan["unchanged"].append(eid)
         return eid
+
+    def legacy_adr(entry: dict, id_prefix: str) -> str | None:
+        """The id of the pre-v2.6.0 `con-adr-*` Constraint this decision names (by its id, its title or its ADR<n> `ref`),
+        so a re-ingest updates it in place; None when the decision has no legacy record."""
+        adr_module = core.aea_adr
+        eid, existing = existing_record(entry, id_prefix, "Constraint")
+        if existing and adr_module.legacy_adr_label(by_id[existing][1]):
+            return existing
+        ref = _adr_label(entry.get("ref")) or _adr_label(entry.get("id"))
+        if ref:
+            return next((e for e, (_, item) in by_id.items() if adr_module.legacy_adr_label(item) == ref), None)
+        return None
+
+    def adr_record(at: str, entry: dict, status: str, decided_on: str, governs: list, principles: list, superseded_by: str | None):
+        """Writes (or updates) the first-class `adrs:` record a `kind: adr` decision makes (v2.6.0). A new record takes the
+        next ADR<n> across both forms; an existing one (by ADR<n> `ref` or `id`, else by title) moves status only as the
+        ADR lifecycle allows, appending to `history`, and gains any new `governs` and `principles` ids."""
+        adr_module = core.aea_adr
+        title = entry["title"].strip()
+        wanted = _adr_label(entry.get("ref")) or _adr_label(entry.get("id"))
+        if entry.get("id") is not None and wanted is None:
+            problems.append(f"{at}: `id` is {entry['id']!r}; an architecture decision's id is its ADR<n> (or leave `id` out)")
+            return
+        found = next(((layer, r) for layer, r in adr_records(files) if wanted and r.get("id") == wanted), None) or \
+            next(((layer, r) for layer, r in adr_records(files) if not wanted and str(r.get("title", "")).strip().casefold() == title.casefold()), None)
+        text = {"decision": entry.get("decision"), "context": entry.get("rationale")}
+        if found is None:
+            if status == "superseded" and not superseded_by:
+                problems.append(f"{at}: a superseded architecture decision needs `superseded_by`, the ADR<n> that replaces it")
+                return
+            aid = wanted or record_label(files, "Architecture decisions", "ADR")
+            item = {"id": aid, "title": title, "status": status,
+                    **{k: v for k, v in text.items() if isinstance(v, str) and v.strip()},
+                    "date": decided_on, **({"governs": list(governs)} if governs else {}), **({"principles": list(principles)} if principles else {}),
+                    **({"superseded_by": superseded_by} if superseded_by else {}),
+                    "history": [{"to": status, "date": decided_on, "by": by}]}
+            data = core.layer_data(files, ADR_RECORD_LAYER)
+            if not isinstance(data.get("adrs"), list):
+                data["adrs"] = []
+            data["adrs"].append(item)
+            plan["records_added"].append({"id": aid, "section": "Architecture decisions", "ref": aid, "name": title, "status": status, "form": "adrs"})
+            plan["changed"].add(ADR_RECORD_LAYER)
+            return
+        layer, item = found
+        aid, changes = item.get("id"), {}
+        current = item.get("status")
+        if status != current:
+            ok, reason = adr_module.validate_adr_transition(current, status)
+            if not ok:
+                problems.append(f"{at}: {aid} is `{current}`; {reason}")
+                return
+            if status == "superseded" and not (superseded_by or item.get("superseded_by")):
+                problems.append(f"{at}: a superseded architecture decision needs `superseded_by`, the ADR<n> that replaces it")
+                return
+            changes["status"] = {"from": current, "to": status}
+            item["status"] = status
+            history = item.get("history") if isinstance(item.get("history"), list) else []
+            item["history"] = history + [{"from": current, "to": status, "date": decided_on, "by": by}]
+        for key, value in [*text.items(), ("superseded_by", superseded_by)]:
+            if isinstance(value, str) and value.strip() and item.get(key) != value:
+                changes[key] = {"from": item.get(key), "to": value}
+                item[key] = value
+        for key, ids in (("governs", governs), ("principles", principles)):
+            have = adr_module._as_ids(item.get(key)) or []
+            new = [i for i in ids if i not in have]
+            if new:
+                changes[key] = {"from": item.get(key), "to": have + new}
+                item[key] = have + new
+        if changes:
+            plan["records_updated"].append({"id": aid, "section": "Architecture decisions", "changes": changes, "form": "adrs"})
+            plan["changed"].add(layer)
+        elif aid not in plan["unchanged"]:
+            plan["unchanged"].append(aid)
 
     def open_in_files():
         for layer, layer_file_data in files.items():
@@ -286,10 +387,24 @@ def plan_decisions(model: core.Model, pack: core.RulePack, data, label: str, tod
         principles = refs(at, entry, "principles", "Principle")
         if len(problems) > n:
             continue
+        superseded_by = None
+        if entry.get("superseded_by") is not None:
+            superseded_by = _adr_label(entry["superseded_by"])
+            if kind != "adr" or superseded_by is None:
+                problems.append(f"{at}: `superseded_by` is {entry['superseded_by']!r}; give the ADR<n> that replaces this architecture decision")
+                continue
         section, prefix, id_prefix = DECISION_KINDS[kind]
+        decided_on = iso_date(entry["date"]) if entry.get("date") else date
+        legacy = None
+        if kind == "adr":
+            legacy = legacy_adr(entry, id_prefix)
+            if legacy is None:
+                adr_record(at, entry, status, decided_on, applies, principles, superseded_by)
+                continue
         attrs = {"kind": kind, "status": status, "product": entry.get("product"), "rationale": entry.get("rationale"), "decided_by": by,
-                 "decided_on": iso_date(entry["date"]) if entry.get("date") else date}
-        record(at, entry, section, prefix, id_prefix, attrs, [(a, "applies to") for a in applies] + [(p, "upholds") for p in principles], entry.get("decision"))
+                 "decided_on": decided_on, "superseded_by": superseded_by}
+        record(at, entry, section, prefix, id_prefix, attrs, [(a, "applies to") for a in applies] + [(p, "upholds") for p in principles], entry.get("decision"),
+               found=legacy if kind == "adr" else None)
     for i, entry in enumerate(sections["waivers"]):
         at = f"waivers[{i}]"
         if not common(at, entry, WAIVER_KEYS):

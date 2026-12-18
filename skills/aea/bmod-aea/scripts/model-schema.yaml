@@ -157,6 +157,14 @@ open_questions:
 # `check` warns `dispensation-expired` when `expires` has passed or status is `expired`, and `dispensation-unratified`
 # when a live one is unratified, pending_ratification (or requested) or names no approver. Revoked (or otherwise
 # closed) dispensations raise nothing, and so does a record that carries none of these fields.
+#
+# One dispensation state (v2.6.0), read the same way by `check`, decision-pack, preflight, explore, pr-check/query,
+# gate-check, publish and handoffs; the first match wins: `closed` (revoked, withdrawn, ...), `expired` (status
+# `expired` or an expiry date before today), `requested` (an unratified status: requested, pending, proposed,
+# unratified, pending_ratification), then `expiring` (within the horizon, where a command has one) or `active`. Only
+# `active` and `expiring` cover a departure; a requested waiver never does until it is ratified. A dispensation with no
+# expiry date is `active` (open-ended), and one that names no approver still covers but keeps its
+# `dispensation-unratified` warning.
 
 # --- architecture decision records (v2.1, ADR<n>) -----------------------------------------
 # Optional, in any layer file beside `elements`: first-class ADRs kept in the same governed model as the elements they
@@ -206,9 +214,16 @@ open_questions:
 # Principle conflicts (v2.1): `adr-principle-conflict` (error) for an active ADR (proposed, under_review, accepted,
 # review_required or reaffirmed) whose `conflicts_with` is not empty and whose `dispensation` is missing, names no
 # dispensation in the model, or names one that is expired (its `expires`/`expiry` date, top level or under
-# `attributes`, is before today, or `status: expired`) or closed (revoked, withdrawn, ...). Rejected, superseded and
+# `attributes`, is before today, or `status: expired`), requested but not ratified (v2.6.0) or closed (revoked,
+# withdrawn, ...). Rejected, superseded and
 # deprecated ADRs raise no conflict. A `conflicts_with` id the model lacks, or that is not a Principle or Constraint, is
 # `adr-broken-ref` (error).
+#
+# One ADR<n>, one record (v2.6.0): `adrs:` records are the canonical form, and `ingest-decision` writes a `kind: adr`
+# decision as one (numbered after every ADR<n> of either form). A decision it wrote before v2.6.0 as a `con-adr-*`
+# Constraint (source `..., Architecture decisions, ADR<n>`) stays valid and is updated in place. When the model has
+# `adrs:`, `check` raises `adr-duplicate` (warning) for a legacy Constraint that mirrors an `adrs:` record (same title
+# and status), and `adr-id-conflict` (error) when the two disagree or two legacy Constraints share one ADR<n>.
 #
 # Review triggers (v2.1): `adr-review-required` (warning) flags an accepted or reaffirmed ADR for review; it never
 # changes its status or marks it invalid. `check` raises it when `review_date` is before today. `diff --since <snapshot>`

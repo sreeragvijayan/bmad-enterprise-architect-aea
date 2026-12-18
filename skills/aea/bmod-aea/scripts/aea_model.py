@@ -334,6 +334,8 @@ aea_adr.bind(globals())
 from aea_adr import (  # noqa: E402  (re-exports)
     ADR_STATUSES, ADR_TRANSITIONS, OPTION_STATUSES, detect_material_changes, flag_adrs_for_review, transition_adr,
     validate_adr_transition, validate_adrs,
+    DISPENSATION_STATES, DISPENSATION_COVER_STATES, dispensation_status, dispensation_covers,  # v2.6.0 one dispensation-state contract
+    legacy_adr_label, legacy_adrs, adr_representation_findings,  # v2.6.0 adr-duplicate / adr-id-conflict
 )
 CI_SCRIPT = Path(__file__).resolve().parent / "aea_ci.py"  # v2.1 pr-check (SARIF 2.1.0) and query --touches
 
@@ -1685,7 +1687,7 @@ from aea_gates import (  # noqa: E402  (re-exports)
     NON_COMPLIANT, UNDECIDED, DISPENSATION_FIELDS, DISPENSATION_APPROVER_KEYS, DISPENSATION_UNRATIFIED,
     DISPENSATION_CLOSED, DISPENSATION_REF,
     governance_section, record_words, record_expiry, record_active, is_dispensation, dispensation_fields,
-    check_dispensations, gate_item, id_list, every, worst, gate_reached, current_gate, gate_check_phase,
+    check_dispensations, dispensation_in_force, gate_item, id_list, every, worst, gate_reached, current_gate, gate_check_phase,
     decisions_item, collision_item, sequence_item, rule_check_item, gate_a_items, gate_bcd_items, gate_ef_items,
     evidence_item, s2e_item, change_request_status, change_request_undecided, gate_gh_items, gate_readiness,
     gate_report_markdown, run_gate_check,
@@ -2581,7 +2583,7 @@ from aea_receipts import (  # noqa: E402  (re-exports)
     DECISION_ORIGINS, DECISION_TOP_KEYS, DECISION_SECTIONS, DECISION_KEYS, WAIVER_KEYS, WP_STATUS_KEYS, QUESTION_CLOSE_KEYS,
     CHANGE_REQUEST_KEYS, CHANGE_REQUEST_KINDS, CHANGE_REQUEST_KIND_ALIASES, CHANGE_REQUEST_STATUSES, CHANGE_REQUEST_UNDECIDED,
     CHANGE_REQUEST_TRANSITIONS, DECISION_KINDS, DECISION_STATUSES, WAIVER_STATUSES, WORK_PACKAGE_STATUSES,
-    iso_date, status_word, record_label, plan_decisions, run_ingest_decision,
+    iso_date, status_word, record_label, adr_records, ADR_RECORD_LAYER, plan_decisions, run_ingest_decision,
 )
 
 

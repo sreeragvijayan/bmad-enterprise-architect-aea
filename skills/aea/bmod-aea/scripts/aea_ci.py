@@ -245,14 +245,14 @@ def _neighbours(model, eid: str) -> list:
 
 
 def _dispensation_state(elements: dict, label: str, today) -> str:
-    """active, expired or closed for the dispensation an ADR cites (the most favourable when several match), missing
-    when none of the model's dispensations is cited by it."""
+    """active, requested, expired or closed (aea_adr.dispensation_status) for the dispensation an ADR cites (the most
+    favourable when several match), missing when none of the model's dispensations is cited by it."""
     adr = core.aea_adr
     cited = adr.dispensations_cited(elements, label)
     if not cited:
         return "missing"
     states = {adr._dispensation_state(elements[c], today)[0] for c in cited}
-    return next(s for s in ("active", "expired", "closed") if s in states)
+    return next(s for s in ("active", "requested", "expired", "closed") if s in states)
 
 
 def query_touches(model, touched_ids, max_bytes: int = DEFAULT_MAX_BYTES, today=None) -> dict:

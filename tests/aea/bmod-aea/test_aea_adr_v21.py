@@ -26,7 +26,9 @@ aea_model = base.aea_model
 ADR_SCRIPT = base.SCRIPT.with_name("aea_adr.py")
 BMOD_TOML = base.SCRIPT.parent.parent / "bmod.toml"
 TODAY = dt.date(2026, 12, 14)
-RE_EXPORTS = ("ADR_STATUSES", "ADR_TRANSITIONS", "OPTION_STATUSES", "validate_adr_transition", "validate_adrs", "transition_adr")
+RE_EXPORTS = ("ADR_STATUSES", "ADR_TRANSITIONS", "OPTION_STATUSES", "validate_adr_transition", "validate_adrs", "transition_adr",
+              "DISPENSATION_STATES", "DISPENSATION_COVER_STATES", "dispensation_status", "dispensation_covers",  # v2.6.0
+              "legacy_adr_label", "legacy_adrs", "adr_representation_findings")
 ELEMENTS = [
     {"id": "app-kyc", "type": "Application Component", "name": "KYC service"},
     {"id": "pr-cloud-first", "type": "Principle", "name": "Cloud first"},

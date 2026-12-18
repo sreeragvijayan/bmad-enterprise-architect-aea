@@ -28,6 +28,7 @@ RECEIPTS_PUBLIC = (
     "CHANGE_REQUEST_STATUSES", "CHANGE_REQUEST_UNDECIDED", "CHANGE_REQUEST_TRANSITIONS", "DECISION_KINDS",
     "DECISION_STATUSES", "WAIVER_STATUSES", "WORK_PACKAGE_STATUSES",
     "iso_date", "status_word", "record_label", "plan_decisions", "run_ingest_decision",
+    "adr_records", "ADR_RECORD_LAYER",  # v2.6.0 slice 3: first-class ADR write path
 )
 # the moved names the sibling modules read through `core`
 GATES_READS = ("CHANGE_REQUEST_STATUSES", "CHANGE_REQUEST_UNDECIDED", "status_word")
@@ -43,7 +44,7 @@ BOUND_HELPERS = (
 
 class ReceiptsFacadeTest(unittest.TestCase):
     def test_moved_names_are_re_exported_by_identity(self):
-        self.assertEqual(len(RECEIPTS_PUBLIC), 22)
+        self.assertEqual(len(RECEIPTS_PUBLIC), 24)
         for public in RECEIPTS_PUBLIC:
             self.assertIs(getattr(aea_model, public), getattr(aea_receipts, public), public)
         self.assertIs(aea_model.aea_receipts, sys.modules["aea_receipts"])
@@ -87,7 +88,7 @@ class ReceiptsFacadeTest(unittest.TestCase):
     def test_module_size_and_line_endings(self):
         raw = RECEIPTS_SCRIPT.read_bytes()
         self.assertNotIn(b"\r", raw)
-        self.assertTrue(380 <= raw.count(b"\n") <= 460, raw.count(b"\n"))
+        self.assertTrue(480 <= raw.count(b"\n") <= 600, raw.count(b"\n"))  # v2.6.0 slice 3 adds the first-class ADR write path
         for path in (Path(aea_model.__file__), BMOD_TOML, Path(__file__), base.ROOT / "README.md"):
             self.assertNotIn(b"\r", path.read_bytes(), path)
 

@@ -26,7 +26,7 @@ GATES_PUBLIC = (
     "NON_COMPLIANT", "UNDECIDED", "DISPENSATION_FIELDS", "DISPENSATION_APPROVER_KEYS", "DISPENSATION_UNRATIFIED",
     "DISPENSATION_CLOSED", "DISPENSATION_REF",
     "governance_section", "record_words", "record_expiry", "record_active", "is_dispensation", "dispensation_fields",
-    "check_dispensations", "gate_item", "id_list", "every", "worst", "gate_reached", "current_gate", "gate_check_phase",
+    "check_dispensations", "dispensation_in_force", "gate_item", "id_list", "every", "worst", "gate_reached", "current_gate", "gate_check_phase",
     "decisions_item", "collision_item", "sequence_item", "rule_check_item", "gate_a_items", "gate_bcd_items", "gate_ef_items",
     "evidence_item", "s2e_item", "change_request_status", "change_request_undecided", "gate_gh_items", "gate_readiness",
     "gate_report_markdown", "run_gate_check",
@@ -35,7 +35,7 @@ GATES_PUBLIC = (
 
 class GatesFacadeTest(unittest.TestCase):
     def test_moved_names_are_re_exported_by_identity(self):
-        self.assertEqual(len(GATES_PUBLIC), 43)
+        self.assertEqual(len(GATES_PUBLIC), 44)  # v2.6.0 slice 3 adds dispensation_in_force
         for public in GATES_PUBLIC:
             self.assertIs(getattr(aea_model, public), getattr(aea_gates, public), public)
         self.assertIs(aea_model.aea_gates, sys.modules["aea_gates"])

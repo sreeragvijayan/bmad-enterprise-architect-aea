@@ -21,7 +21,8 @@ A model with no `adrs:` (or an empty one) checks exactly as before. `ADR_TRANSIT
 `validate_adr_transition` judges one move and `transition_adr` applies it to a copy, appending to `history` without
 touching what is already there. `validate_adrs` returns the deterministic findings `aea_model.py check` reports (rules
 `schema`, `adr-broken-ref`, `adr-superseded-link`, `adr-options`, `adr-lifecycle`, `adr-principle-conflict` and
-`adr-review-required`). `detect_material_changes` tells a material change to an element (type, gap, trust zone,
+`adr-review-required`, and from v2.6.0 `adr-duplicate` and `adr-id-conflict`). `dispensation_status` is the one
+dispensation-state contract every consumer reads. `detect_material_changes` tells a material change to an element (type, gap, trust zone,
 lifecycle, sunset, its relationships, removal) from a cosmetic edit, and `flag_adrs_for_review` flags the accepted or
 reaffirmed ADRs a material change or an overdue `review_date` puts up for review (`diff` and `check`). Every function is pure: it reads
 what it is given and returns sorted data, never printing, exiting or writing.
@@ -333,9 +334,11 @@ def validate_adrs(model, today=None) -> list[dict]:
     - adr-lifecycle (error): a `history` entry recording a move ADR_TRANSITIONS refuses;
     - adr-principle-conflict (error): an active ADR (proposed, under_review, accepted, review_required, reaffirmed)
       whose `conflicts_with` names a Principle or Constraint and that relies on no active, unexpired dispensation
-      (`dispensation` missing, unknown, expired before `today` or closed); `conflicts_with` ids are `adr-broken-ref`
-      checked like `principles`;
-    - adr-review-required (warning): an accepted or reaffirmed ADR whose `review_date` is before `today`.
+      (`dispensation` missing, unknown, requested but not ratified, expired before `today` or closed; see
+      dispensation_status); `conflicts_with` ids are `adr-broken-ref` checked like `principles`;
+    - adr-review-required (warning): an accepted or reaffirmed ADR whose `review_date` is before `today`;
+    - adr-duplicate (warning) and adr-id-conflict (error): an ADR<n> held both as an `adrs:` record and as a legacy
+      `con-adr-*` Constraint (adr_representation_findings); only reported when the model has `adrs:`.
 
     A model with no `adrs` gets no finding. `today` defaults to the system date."""
     today = resolve_today(today)
@@ -409,6 +412,7 @@ def validate_adrs(model, today=None) -> list[dict]:
                 findings.append(_finding("error", "adr-options", f"{label}: an {status} ADR's `options_considered` selects no option; "
                                          "mark the chosen option `status: selected`", **where))
     findings += principle_conflict_findings(records, elements, today)
+    findings += adr_representation_findings(model)
     findings += flag_adrs_for_review(model, None, today)  # the overdue review_date trigger; `diff` adds material change
     return sorted(findings, key=_sort_key)
 
@@ -422,6 +426,11 @@ MATERIAL_ALIASES = {"trust_zone": ("trust_zone", "zone"), "lifecycle": ("lifecyc
 SNAPSHOT_FIELDS = ("type", "gap")  # what a pre-v2.1 `snapshot` holds without its `material` map
 DISPENSATION_EXPIRY_KEYS = ("expires", "expiry", "expiry_date", "until", "valid_until", "end", "end_date")
 DISPENSATION_CLOSED_WORDS = {"closed", "revoked", "withdrawn", "resolved", "rejected", "retired", "lifted", "superseded", "done", "complete", "completed"}
+# v2.6.0: an unratified (requested) waiver is never cover; aea_gates keeps the same words for `dispensation-unratified`.
+DISPENSATION_UNRATIFIED = {"unratified", "pending_ratification", "pending-ratification", "pending ratification", "requested", "pending", "proposed"}
+DISPENSATION_APPROVER_KEYS = ("granted_by", "decided_by", "approved_by", "ratified_by")
+DISPENSATION_STATES = ("active", "expiring", "requested", "expired", "closed", "missing")
+DISPENSATION_COVER_STATES = ("active", "expiring")
 
 
 def _attributes(item: dict) -> dict:
@@ -429,9 +438,20 @@ def _attributes(item: dict) -> dict:
     return {str(k): v for k, v in values.items() if v not in (None, "", [], {})}
 
 
-def _dispensation_state(element: dict, today: dt.date) -> tuple[str, dt.date | None]:
-    """(`active`, `expired` or `closed`, the expiry date if stated) for a dispensation element. Its fields are read from
-    the top level and `attributes` (which wins), as aea_model's dispensation check reads them."""
+def dispensation_status(element: dict, today: dt.date, horizon_days: int | None = None) -> dict:
+    """The one dispensation-state contract (v2.6.0) every consumer reads: {state, expires, ratified, status}.
+
+    Its fields are read from the top level and `attributes` (which wins), as aea_model's dispensation check reads them;
+    `status` (and an `attributes.state`) words decide first, then the expiry date. In order, the first match wins:
+
+      closed     a closed word (DISPENSATION_CLOSED_WORDS: revoked, withdrawn, rejected...)   no cover
+      expired    status `expired`, or an expiry date before `today`                          no cover
+      requested  an unratified word (DISPENSATION_UNRATIFIED: requested, pending...)         no cover
+      expiring   live, and its expiry date within `horizon_days` (only when one is given)   cover
+      active     live, with no expiry date (open-ended) or a later one                       cover
+
+    `ratified` is False for `requested`, or when no approver (DISPENSATION_APPROVER_KEYS) is named; a live but unnamed
+    approval still covers (warning only, `dispensation-unratified`). `missing` is an ADR's state when it cites none."""
     if core is not None and hasattr(core, "dispensation_fields"):
         fields = core.dispensation_fields(element)
     else:
@@ -445,11 +465,30 @@ def _dispensation_state(element: dict, today: dt.date) -> tuple[str, dt.date | N
         if expires is not None:
             break
     status = str(fields.get("status", "")).strip().lower()
-    if status in DISPENSATION_CLOSED_WORDS:
-        return "closed", expires
-    if status == "expired" or (expires is not None and expires < today):
-        return "expired", expires
-    return "active", expires
+    words = {status, str(fields.get("state", "")).strip().lower()} - {""}
+    approver = any(fields.get(k) not in (None, "", [], {}) for k in DISPENSATION_APPROVER_KEYS)
+    if words & DISPENSATION_CLOSED_WORDS:
+        state = "closed"
+    elif "expired" in words or (expires is not None and expires < today):
+        state = "expired"
+    elif words & DISPENSATION_UNRATIFIED:
+        state = "requested"
+    elif horizon_days is not None and expires is not None and (expires - today).days <= horizon_days:
+        state = "expiring"
+    else:
+        state = "active"
+    return {"state": state, "expires": expires, "ratified": state != "requested" and approver, "status": status or None}
+
+
+def dispensation_covers(element: dict, today: dt.date) -> bool:
+    """True when the dispensation is live cover for a departure: `active` or `expiring` (never requested, expired or closed)."""
+    return dispensation_status(element, today)["state"] in DISPENSATION_COVER_STATES
+
+
+def _dispensation_state(element: dict, today: dt.date) -> tuple[str, dt.date | None]:
+    """(`active`, `requested`, `expired` or `closed`, the expiry date if stated): dispensation_status without a horizon."""
+    status = dispensation_status(element, today)
+    return status["state"], status["expires"]
 
 
 def dispensations_cited(elements: dict, label: str) -> list[str]:
@@ -490,10 +529,12 @@ def principle_conflict_findings(adrs_with_where, elements: dict, today: dt.date)
         else:
             cited = dispensations_cited(elements, dispensation)
             states = [_dispensation_state(elements[c], today) for c in cited]
-            if any(state == "active" for state, _ in states):
+            if any(state in DISPENSATION_COVER_STATES for state, _ in states):
                 continue  # the conflict is governed by a live dispensation
             if not cited:
                 reason = f"its dispensation {dispensation!r} is not in the model (missing)"
+            elif any(state == "requested" for state, _ in states):
+                reason = f"its dispensation {dispensation!r} is requested (not ratified), so it is no cover yet"
             elif any(state == "expired" for state, _ in states):
                 when = max((d for s, d in states if s == "expired" and d is not None), default=None)
                 reason = f"its dispensation {dispensation!r} is expired" + (f" (since {when.isoformat()})" if when else "")
@@ -502,6 +543,86 @@ def principle_conflict_findings(adrs_with_where, elements: dict, today: dt.date)
         findings.append(_finding("error", "adr-principle-conflict",
                                  f"{label}: conflicts with {named} but {reason}; grant or renew a DS<n> dispensation "
                                  "and cite it in `dispensation`, or change the decision", **where))
+    return findings
+
+
+# ---------------------------------------------------------------- v2.6.0 slice 3: one ADR<n>, one record
+
+LEGACY_ADR_SECTION = "architecture decision"  # source `Implementation Governance, Architecture decisions, ADR<n>`
+LEGACY_ADR_LABEL = re.compile(r"^ADR-?0*([1-9][0-9]*)$", re.IGNORECASE)
+
+
+def _words(value) -> str:
+    return re.sub(r"[\s-]+", "_", str(value or "").strip().lower())
+
+
+def _title_key(value) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
+def legacy_adr_label(element: dict) -> str | None:
+    """`ADR<n>` for a pre-v2.6.0 ingest-decision ADR (a governance Constraint, `con-adr-*`, whose source reads
+    `<document>, Architecture decisions, ADR<n>`); None for any other element."""
+    if not isinstance(element, dict):
+        return None
+    parts = [p.strip() for p in str(element.get("source", "")).split(",")]
+    if len(parts) < 3 or not parts[1].lower().startswith(LEGACY_ADR_SECTION):
+        return None
+    m = LEGACY_ADR_LABEL.match(parts[2])
+    return f"ADR{int(m.group(1))}" if m else None
+
+
+def legacy_adrs(model) -> dict[str, list[str]]:
+    """ADR<n> -> the ids of the legacy `con-adr-*` elements labelled with it, ids sorted."""
+    found: dict[str, list[str]] = {}
+    for eid, el in elements_of(model).items():
+        label = legacy_adr_label(el)
+        if label:
+            found.setdefault(label, []).append(eid)
+    return {k: sorted(v) for k, v in found.items()}
+
+
+def adr_representation_findings(model) -> list[dict]:
+    """Deterministic findings for an ADR<n> held twice: as a first-class `adrs:` record and as a legacy `con-adr-*`
+    Constraint, or by two legacy Constraints. A repository holding only one form gets none.
+
+    - adr-duplicate (warning): the legacy Constraint mirrors the first-class record (same title, same status); the
+      first-class record is the canonical one, so remove the mirror;
+    - adr-id-conflict (error): the two disagree on title or status, or two legacy Constraints share one ADR<n>: two
+      decisions claim one number, so renumber one of them."""
+    legacy = legacy_adrs(model)
+    if not legacy:
+        return []
+    elements = elements_of(model)
+    first_class = {}
+    for adr in adrs_of(model):
+        if isinstance(adr, dict) and adr_number(adr.get("id")) is not None:
+            first_class.setdefault(adr["id"], adr)
+    findings = []
+    for label in sorted(legacy, key=_adr_sort_key):
+        ids = legacy[label]
+        if len(ids) > 1:
+            findings.append(_finding("error", "adr-id-conflict", f"{label}: {len(ids)} legacy decision records share this number ("
+                                     + ", ".join(f"`{i}`" for i in ids) + "); give each decision its own ADR<n>",
+                                     file=elements[ids[0]].get("_file"), element=ids[0], adr=label))
+        record = first_class.get(label)
+        if record is None:
+            continue
+        for eid in ids:
+            el = elements[eid]
+            legacy_status = _words(_attributes(el).get("status") or el.get("status"))
+            differences = []
+            if _title_key(el.get("name")) != _title_key(record.get("title")):
+                differences.append(f"title {el.get('name')!r} vs {record.get('title')!r}")
+            if legacy_status and legacy_status != _words(record.get("status")):
+                differences.append(f"status `{legacy_status}` vs `{record.get('status')}`")
+            where = {"file": record.get("_file"), "adr": label, "element": eid}
+            if differences:
+                findings.append(_finding("error", "adr-id-conflict", f"{label}: the `adrs:` record and the legacy decision `{eid}` "
+                                         f"disagree ({'; '.join(differences)}); two decisions claim one number, so renumber one of them", **where))
+            else:
+                findings.append(_finding("warning", "adr-duplicate", f"{label}: the legacy decision `{eid}` mirrors the `adrs:` record, "
+                                         "which is canonical; remove the legacy Constraint", **where))
     return findings
 
 

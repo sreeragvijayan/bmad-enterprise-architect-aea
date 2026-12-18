@@ -233,7 +233,8 @@ def sunset_flags(elements: dict, ids, today, horizon_days: int = DEFAULT_HORIZON
 
 
 def _dispensation_view(elements: dict, label, today: dt.date, horizon_days: int) -> dict | None:
-    """{label, state: active | expiring | expired | closed | missing, expires, cited} for an ADR's `dispensation`."""
+    """{label, state: active | expiring | requested | expired | closed | missing, expires, cited} for an ADR's
+    `dispensation` (aea_adr.dispensation_status: a requested, unratified waiver is never cover)."""
     adr = _sibling("aea_adr")
     if not (isinstance(label, str) and label.strip()):
         return None
@@ -241,7 +242,7 @@ def _dispensation_view(elements: dict, label, today: dt.date, horizon_days: int)
     states = [(cid, *adr._dispensation_state(elements[cid], today)) for cid in cited]
     if not states:
         return {"label": label, "state": "missing", "expires": None, "cited": []}
-    order = {"active": 0, "expired": 1, "closed": 2}
+    order = {"active": 0, "requested": 1, "expired": 2, "closed": 3}
     _, state, expires = min(states, key=lambda s: (order[s[1]], _natural(s[0])))
     if state == "active" and expires is not None and expires <= today + dt.timedelta(days=horizon_days):
         state = "expiring"
@@ -266,7 +267,7 @@ def governance_view(model, adr_ids, today=None, baseline=None, horizon_days: int
         seen.add(aid)
         conflicts = sorted(adr._as_ids(record.get("conflicts_with")) or [], key=_natural)
         dispensation = _dispensation_view(elements, record.get("dispensation"), today, horizon_days)
-        covered = dispensation is not None and dispensation["state"] in ("active", "expiring")
+        covered = dispensation is not None and dispensation["state"] in adr.DISPENSATION_COVER_STATES
         rows.append({"id": aid, "title": record.get("title"), "status": record.get("status"),
                      "governs": sorted(adr._as_ids(record.get("governs")) or [], key=_natural), "conflicts_with": conflicts,
                      "dispensation": dispensation, "review_required": aid in due,

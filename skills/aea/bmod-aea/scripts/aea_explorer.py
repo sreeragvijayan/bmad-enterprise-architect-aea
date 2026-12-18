@@ -158,9 +158,8 @@ def _governance(model, elements: dict, today, horizon_days: int) -> tuple[list, 
         el = elements.get(did)
         if not isinstance(el, dict):
             continue
-        state, expires = adr._dispensation_state(el, today)
-        if state == "active" and expires is not None and (expires - today).days <= horizon_days:
-            state = "expiring"
+        status = adr.dispensation_status(el, today, horizon_days)  # one contract: requested is never active
+        state, expires = status["state"], status["expires"]
         dispensations.append({"id": did, "name": _str(el.get("name")), "state": state,
                               "expires": expires.isoformat() if expires else None, "cited_by": sorted(cited_by.get(did, ()), key=_natural)})
     return view["adrs"], reviews, principles, dispensations
