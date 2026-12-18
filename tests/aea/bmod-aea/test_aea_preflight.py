@@ -87,7 +87,7 @@ class PreflightFacadeTest(unittest.TestCase):
     def test_registered_in_bmod_toml_at_2_4_0(self):
         toml = (base.ROOT / "skills" / "aea" / "bmod-aea" / "bmod.toml").read_text(encoding="utf-8")
         self.assertIn('"scripts/aea_decision.py", "scripts/aea_preflight.py"', toml)
-        self.assertIn('version = "2.5.0"', toml)
+        self.assertIn('version = "2.6.0"', toml)
         self.assertIn("`preflight --target", toml)
         self.assertIn("TOGAF®", toml)
         self.assertIn("not affiliated with The Open Group", toml)
@@ -719,10 +719,10 @@ class AssessmentPreflightTest(unittest.TestCase):
 
     def test_sarif_run_properties_are_optional(self):
         findings = run(unzoned_model())["findings"]
-        plain = aea_model.aea_ci.findings_to_sarif(findings, tool_version="2.5.0")
+        plain = aea_model.aea_ci.findings_to_sarif(findings, tool_version="2.6.0")
         self.assertNotIn("properties", plain["runs"][0])
         bag = {"aea": {"assessment": {"status": "discovery_required", "provisional": True, "reasons": ["no-trust-zone-in-scope"]}}}
-        tagged = aea_model.aea_ci.findings_to_sarif(findings, tool_version="2.5.0", run_properties=bag)
+        tagged = aea_model.aea_ci.findings_to_sarif(findings, tool_version="2.6.0", run_properties=bag)
         self.assertEqual(tagged["runs"][0]["properties"], bag)
         self.assertEqual(tagged["runs"][0]["results"], plain["runs"][0]["results"])
         self.assertEqual(tagged["version"], "2.1.0")

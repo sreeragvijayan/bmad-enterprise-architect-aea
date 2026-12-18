@@ -11,6 +11,7 @@
 
 ## Release notes
 
+- [v2.6.0: Assessment Integrity & Brownfield Reconciliation](docs/releases/v2.6.0.md)
 - [v2.5.0: Thin-Facade Modularization](docs/releases/v2.5.0.md)
 - [v2.4.0: Decision Packs, Pre-flight & Explorer](docs/releases/v2.4.0.md)
 - [v2.3.0: Impact Analysis & Data Sensitivity](docs/releases/v2.3.0.md)
@@ -149,6 +150,14 @@ The commands:
 
 It requires Python 3.11+, `pyyaml` and, for `publish` and `handoff`, `python-docx`; `uv run` resolves them. PDF copies and embedded diagram pictures use what the machine already has (Microsoft Word or LibreOffice; Edge, Chrome, cairosvg or svglib) and are skipped, with a notice, when it has none.
 
+### ArchiMate® 3.2 exchange boundaries
+
+`export --format archimate-xml` and `import-archimate` carry the architecture graph, not the whole repository. What a round trip keeps and what it leaves behind (pinned by `tests/aea/bmod-aea/test_aea_xml_boundaries.py`):
+
+- **Carried both ways, without loss.** Elements (id, TOGAF® entity, name and documentation), relationships (type, label and access mode), the exchange properties `export` always defines (`togaf_entity`, `source`, `gap`, `gap_note`, `basis`), the business fields, every `attributes` key, the governance keys (`trust_zone`, `maturity`, `criticality`, `owner`, `change_ref`, `code`, `basis`) and the evidence fields (`evidence`, `validation`, `evidence_as_of`, `verified_by`, `verified_date`), each restored top level or under `attributes` as the model held it. Exporting a freshly imported model gives the same bytes again.
+- **Never written to the XML.** First-class `adrs:` records, `processes`, `open_questions`, element `aliases`, diagrams and views (the file has no `views` or `organizations` section) and `manifest.yaml`. An export imported into an empty repository comes back without them; imported into the model it came from, it leaves them exactly as they were, because the import only sets the fields the exchange carries.
+- **Skipped on import, and listed in the result.** Elements whose ArchiMate® type the rule pack maps to no TOGAF® entity (such as Grouping, Meaning or a Junction) go to `skipped`, and every relationship that touches one to `relationships_skipped`; so does a relationship type the model does not hold. A property that names a structural or exchange field no element or relationship can take from the file (`id`, `type`, `label`, or `togaf_entity` on a relationship, say) goes to `ignored_properties`; any other unknown property is kept under `attributes`.
+
 ### Impact analysis with `--target`
 
 Since v2.6, `impact <element-id>` and `impact --target <id>` read relationship direction by one **dependency** rule: a change to a provider reaches its dependents. Serving, realization, assignment, triggering, flow, influence and association have the provider at the source; access, composition, aggregation and specialization at the target. So for `app -access-> data`, the app depends on the data, and `data` is **upstream** of `app` in both forms; `--direction downstream` from `data` reaches `app`. `--direction both` (the default for `--target`, `decision-pack` and `preflight`) lets each hop go either way.
@@ -255,7 +264,7 @@ Then ask your agent to run `bmad setup aea`. It asks one question, where the arc
 - `examples/messy-memo/`: an unstructured CEO memo taken through Phase A, then Phase B, then a messy CIO email taken through Phase C, then infrastructure notes taken through Phase D, then the gap analysis taken through Phases E and F into a migration roadmap, with zero reformatting between them. Its `views/` include the operating model, traceability and application portfolio (TIME) views.
 - `examples/northbridge-business-architecture/`: a Phase B business architecture built from a written vision, with an Architecture Review Board Charter and a business-only capability-gap roadmap (Phases E and F on the business layer alone). It also serves as the checker's regression baseline.
 
-## Known limits (v2.5.0)
+## Known limits (v2.6.0)
 
 - Evidence staleness, ADR `review_date` and dispensation expiry are judged against today's date. `adr-review-required` from a material change needs a baseline: `diff --since` or `pr-check --baseline` with a snapshot taken before the change; `check` alone flags only an overdue `review_date`.
 - `query --touches` walks one hop of neighbours only and leaves out prose and diagrams; for a wider view use `impact` or a work-package `handoff`.
@@ -277,7 +286,7 @@ Then ask your agent to run `bmad setup aea`. It asks one question, where the arc
 - `promote`, `ingest`, `import-archimate` and `ingest-decision` re-serialize the layer files they rewrite, so YAML comments in them are not kept (the snapshot under `history/` holds the originals).
 - `migrate-rules` reads only `_bmad/config.toml` and `manifest.yaml`, and only `rule_pack` keys on one line; a reference elsewhere (a user config, a customization file, a multi-line string) is left as it is, and the load-time fallback still covers it.
 - `ingest` matches duplicates by id, or by type and exact name (case and surrounding spaces ignored); a renamed or misspelled element is added as new. CSV cells are read as text, except `true`/`false` and whole numbers.
-- `ingest-decision` records ADRs, building block selections and waivers as Phase G governance Constraints with `association` links, not as dedicated element types; a closed open question is removed, and its answer is kept only when it is linked to a change request (as that request's `attributes.answers`), otherwise only reported in the result. Work package status lives in the Work Package's `attributes.status`. Change requests are Requirements sourced `Change Management, Change requests, CR<n>`; their status moves forward only (`rejected` and `implemented` are final), and triage into a targeted update or a new ADM cycle is recorded as `kind`, not carried out.
+- `ingest-decision` records ADRs as first-class `adrs:` records (v2.6.0; one it wrote earlier as a `con-adr-*` Constraint is updated in place), and building block selections and waivers as Phase G governance Constraints with `association` links, not as dedicated element types; a closed open question is removed, and its answer is kept only when it is linked to a change request (as that request's `attributes.answers`), otherwise only reported in the result. Work package status lives in the Work Package's `attributes.status`. Change requests are Requirements sourced `Change Management, Change requests, CR<n>`; their status moves forward only (`rejected` and `implemented` are final), and triage into a targeted update or a new ADM cycle is recorded as `kind`, not carried out.
 - The four-tier interaction model reads only relationships the model records: a channel that no relationship links to a process, service or enabler shows unconnected, and paths longer than two steps are not collapsed. A capped picture names how many elements each tier leaves out; operating-model.md lists them all.
 - `audit` reads files by name and pattern, not by parsing code: services are found from folders, manifests, Dockerfiles and compose files, and references from `ar-*` ids, `aea_element` tags and `trust_zone`-style keys, so a service or zone named only inside code is not seen.
 - `flow-hop-budget` sums only the `latency_ms` the model states (an unstated hop counts as 0) and walks at most a bounded number of paths; dispensation expiry is judged against today's date, and `change_ref` is taken as given, not checked against the change requests in the model.
@@ -291,7 +300,7 @@ uv run --with pytest --with pyyaml --with python-docx pytest tests/aea
 python -m unittest discover -s tests/aea/bmod-aea
 ```
 
-The suite holds 1383 tests.
+The suite holds 1496 tests.
 
 `evals/run_evals.py` is the end-to-end benchmark suite (v2.2): it drives the real CLI against six synthetic repositories, `greenfield`, `brownfield_modernization`, `regulated_organization`, `negative_evidence_unknown`, `impact_trust_lineage` (v2.3: `impact --target`, trust zone crossings, PII lineage and the sensitivity checks) and `decision_preflight_explorer` (v2.4: `decision-pack` tiers and signals, `preflight` lenient, `--strict` and SARIF exits with PF-12 and PF-22, and a byte-identical `explore --as-of` page), 134 assertions in all, and exits 0 when every scenario passes (`--format json|md`, `--scenario <name>`). See [evals/README.md](evals/README.md).
 
