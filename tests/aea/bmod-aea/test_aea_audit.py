@@ -341,7 +341,7 @@ class AuditFacadeTest(unittest.TestCase):
     def test_bmod_toml_ships_the_script_at_2_4_0(self):
         bmod = tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]
         self.assertIn("scripts/aea_audit.py", bmod["scripts"])
-        self.assertEqual(bmod["version"], "2.6.0")
+        self.assertEqual(bmod["version"], "2.7.0")
 
     def test_trademark_wording(self):
         text = AUDIT_SCRIPT.read_text(encoding="utf-8")
