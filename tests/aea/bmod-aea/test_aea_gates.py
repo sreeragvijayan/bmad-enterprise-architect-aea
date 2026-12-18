@@ -48,7 +48,7 @@ class GatesFacadeTest(unittest.TestCase):
         self.assertEqual(own - set(GATES_PUBLIC), set())
 
     def test_model_callers_and_adr_read_the_moved_helpers(self):
-        self.assertIs(aea_model.run_checks.__globals__["check_dispensations"], aea_gates.check_dispensations)
+        self.assertIs(aea_model.aea_checks.core.check_dispensations, aea_gates.check_dispensations)  # run_checks moved to aea_checks.py (slice 12)
         self.assertIs(aea_model.run_publish.__globals__["gate_readiness"], aea_gates.gate_readiness)
         self.assertIs(aea_model.aea_adr.core.is_dispensation, aea_gates.is_dispensation)
         self.assertIs(aea_model.aea_adr.core.dispensation_fields, aea_gates.dispensation_fields)

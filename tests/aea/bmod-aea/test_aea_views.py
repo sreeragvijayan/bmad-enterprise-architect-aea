@@ -66,7 +66,7 @@ class ViewsFacadeTest(unittest.TestCase):
         source = Path(aea_model.__file__).read_text(encoding="utf-8")
         for public in VIEWS_PUBLIC:
             self.assertIsNone(re.search(rf"^(def {public}\(|{public} = )", source, re.MULTILINE), public)
-        self.assertIs(aea_model.report_markdown.__globals__["cell_text"], aea_views.cell_text)
+        self.assertIs(aea_model.aea_checks.core.cell_text, aea_views.cell_text)  # report_markdown moved to aea_checks.py (slice 12)
         self.assertIs(aea_model.run_render.__globals__["render_roadmap"], aea_views.render_roadmap)
         self.assertIs(aea_model.run_render.__globals__["render_pack_view"], aea_views.render_pack_view)
 

@@ -489,7 +489,7 @@ class ReleaseDocsTest(unittest.TestCase):
         for script in ("aea_evidence.py", "aea_adr.py", "aea_ci.py", "aea_process.py", "aea_tier.py", "aea_impact.py", "aea_decision.py",
                        "aea_preflight.py", "aea_explorer.py", "aea_audit.py", "aea_rulepack.py", "aea_gates.py", "aea_handoffs.py",
                        "aea_bootstrap.py", "aea_ingest.py", "aea_receipts.py", "aea_lifecycle.py", "aea_portfolio.py", "aea_opmodel.py",
-                       "aea_views.py"):
+                       "aea_views.py", "aea_checks.py"):
             self.assertIn(f'"scripts/{script}"', toml)
         self.assertIn("Known limits (v2.4.0)", readme)
         # v2.4.0: decision review packs, the pre-flight linter, the offline explorer and their E2E scenario

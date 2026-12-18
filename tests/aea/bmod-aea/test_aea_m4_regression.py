@@ -69,7 +69,8 @@ class FindingTrademarkTest(PublishTestCase):
     def test_checker_finding_messages_mark_the_names(self):
         """Every f-string message the checker builds marks the names (comments and docstrings are not output)."""
         import re
-        source = (Path(publisher.__file__).parent / "aea_model.py").read_text(encoding="utf-8")
+        scripts = Path(publisher.__file__).parent  # the check engine moved to aea_checks.py in v2.5.0 slice 12
+        source = "\n".join((scripts / script).read_text(encoding="utf-8") for script in ("aea_model.py", "aea_checks.py"))
         messages = re.findall(r'finding\("[a-z]+", [^,]+, f?"([^"]*)"', source) + re.findall(r'InputError\(f?"([^"]*)"', source)
         self.assertGreater(len(messages), 20)
         for message in messages:
