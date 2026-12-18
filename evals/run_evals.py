@@ -14,7 +14,8 @@ changed) and driven through the real CLI, one subprocess per command:
                              under an active dispensation, and a lossless evidence round trip through the exchange file
   negative_evidence_unknown  `evidence: unknown`, missing accountability and stale evidence: flagged deterministically,
                              never a crash and never a silent pass
-  impact_trust_lineage       initiative tier (v2.3): `impact --target` across dmz, internal and restricted trust zones,
+  impact_trust_lineage       initiative tier (v2.3; dependency direction since v2.6): `impact --target` downstream,
+                             upstream and both across dmz, internal and restricted trust zones,
                              PII data lineage over TOGAF® Data Entities the pack writes as ArchiMate® Data Objects,
                              process and ADR co-mentions, its exit codes, and `check` validation of the sensitivity keys
   decision_preflight_explorer
@@ -71,16 +72,24 @@ NEGATIVE_FINDINGS = [  # (severity, rule, subject): what `check` must report on 
 ]
 NEGATIVE_UNKNOWN = ["app-loans-kiosk -[access]-> data-loan", "drv-long-queues", "goal-self-checkout"]
 IMPACT_TARGET = "app-refill-portal"
+# v2.6: `--direction` follows the dependency contract. The portal and the dispensing core *access* their data objects, so
+# those are their providers (upstream); downstream the refill order is reached only as a PR2 co-mention.
 IMPACT_EXPECTED = {  # downstream from IMPACT_TARGET, --max-depth 3: {bucket: [(id, hop)]}, each in report order
-    "direct": [("app-dispensing-core", 1), ("asvc-refill-api", 1), ("data-refill-order", 1), ("req-encrypt-patient-data", 1)],
-    "indirect": [("cap-prescription-fulfilment", 2), ("data-patient-profile", 2), ("obj-online-share", 3)],
-    "potential": [("app-refill-notifier", 1), ("node-edge-gateway", 1), ("app-stock-analytics", 2)],
+    "direct": [("app-dispensing-core", 1), ("asvc-refill-api", 1), ("req-encrypt-patient-data", 1)],
+    "indirect": [("cap-prescription-fulfilment", 2), ("obj-online-share", 3)],
+    "potential": [("app-refill-notifier", 1), ("data-refill-order", 1), ("node-edge-gateway", 1), ("app-stock-analytics", 2)],
     "unknown": [],
 }
-IMPACT_CROSSINGS = [("app-refill-portal", "app-dispensing-core", "dmz", "internal", "flow", 1),
-                    ("app-refill-portal", "data-refill-order", "dmz", "internal", "access", 1),
-                    ("app-dispensing-core", "data-patient-profile", "internal", "restricted", "access", 2)]
-IMPACT_LINEAGE = [("data-refill-order", False, "internal", 1), ("data-patient-profile", True, "restricted", 2)]
+IMPACT_CROSSINGS = [("app-refill-portal", "app-dispensing-core", "dmz", "internal", "flow", 1)]  # downstream
+IMPACT_LINEAGE = [("data-refill-order", False, "internal", 1)]  # downstream: the co-mentioned refill order only
+# --direction both (each hop either way): the whole dmz -> internal -> restricted chain, and each boundary crossed back
+IMPACT_BOTH_CROSSINGS = [("app-refill-portal", "app-dispensing-core", "dmz", "internal", "flow", 1),
+                         ("app-refill-portal", "data-refill-order", "dmz", "internal", "access", 1),
+                         ("app-dispensing-core", "app-refill-portal", "internal", "dmz", "flow", 2),
+                         ("app-dispensing-core", "data-patient-profile", "internal", "restricted", "access", 2),
+                         ("data-refill-order", "app-refill-portal", "internal", "dmz", "access", 2),
+                         ("data-patient-profile", "app-dispensing-core", "restricted", "internal", "access", 3)]
+IMPACT_BOTH_LINEAGE = [("data-refill-order", False, "internal", 1), ("data-patient-profile", True, "restricted", 2)]
 DECISION_TARGET = "app-ticket-app"
 DECISION_SIGNALS = ["DEC-3", "DEC-4", "DEC-5", "DEC-6", "DEC-7", "DEC-9", "DEC-10", "DEC-11"]  # 1+3+3+2+2+1+1+2 = 15: critical
 DECISION_CROSSINGS = [  # --direction both (the default): each boundary is also crossed on the way back, one hop later
@@ -359,34 +368,47 @@ def impact_trust_lineage(s: Scenario):
                      for r in data.get("impacted", {}).get("potential", []) if r.get("path"))
         s.expect("potential impact names its weak edge or its process and ADR co-mention",
                  via == [("app-refill-notifier", "process-reference", "PR2"), ("app-stock-analytics", "association", None),
-                         ("node-edge-gateway", "adr-reference", "ADR2")], via)
+                         ("data-refill-order", "process-reference", "PR2"), ("node-edge-gateway", "adr-reference", "ADR2")], via)
+        s.expect("impact --target states the dependency direction contract", data.get("direction_semantics") == "dependency",
+                 data.get("direction_semantics"))
         crossings = [(c.get("from_id"), c.get("to_id"), c.get("from_zone"), c.get("to_zone"), c.get("relationship_type"), c.get("hop"))
                      for c in data.get("trust_zone_crossings", [])]
-        s.expect("trust zone crossings dmz -> internal -> restricted", crossings == IMPACT_CROSSINGS, crossings)
+        s.expect("downstream trust zone crossing dmz -> internal", crossings == IMPACT_CROSSINGS, crossings)
         lineage = [(d.get("id"), d.get("pii"), d.get("data_classification"), d.get("hop")) for d in data.get("data_lineage", [])]
-        s.expect("data lineage lists both Data Entities, the patient profile as restricted PII", lineage == IMPACT_LINEAGE, lineage)
+        s.expect("downstream data lineage lists the co-mentioned refill order", lineage == IMPACT_LINEAGE, lineage)
         s.expect("affected processes in natural order", [p.get("id") for p in data.get("affected_processes", [])] == ["PR1", "PR2", "PR3", "PR10"],
                  data.get("affected_processes"))
         s.expect("affected ADRs name the governed elements", {a.get("id"): a.get("matched") for a in data.get("affected_adrs", [])}
-                 == {"ADR1": ["app-dispensing-core", "data-patient-profile"], "ADR2": ["app-refill-portal", "node-edge-gateway"]},
+                 == {"ADR1": ["app-dispensing-core"], "ADR2": ["app-refill-portal", "node-edge-gateway"]},
                  data.get("affected_adrs"))
+        rows = [r for bucket in data.get("impacted", {}).values() for r in bucket]
+        s.expect("every impact row carries an evidence summary", bool(rows) and all("evidence_status" in r and "evidence_flags" in r for r in rows),
+                 [r.get("id") for r in rows if "evidence_status" not in r])
         again = s.cli(*argv, "--format", "json")
         s.expect("impact --target JSON is deterministic and json is the default", again.stdout == run.stdout, "stdout differs")
         xml = s.work / "impact-exchange.xml"
         exported = s.cli("export", "--repository", s.repo, "--format", "archimate-xml", "--out", xml)
         if s.expect_clean("export --format archimate-xml exits 0", exported) and xml.is_file():
             text = xml.read_text(encoding="utf-8")
-            mapped = [d[0] for d in IMPACT_LINEAGE if f'identifier="id-{d[0]}" xsi:type="DataObject"' in text]
+            mapped = [d[0] for d in IMPACT_BOTH_LINEAGE if f'identifier="id-{d[0]}" xsi:type="DataObject"' in text]
             s.expect("lineage Data Entities map to ArchiMate® Data Objects through the rule pack",
-                     mapped == [d[0] for d in IMPACT_LINEAGE], mapped)
+                     mapped == [d[0] for d in IMPACT_BOTH_LINEAGE], mapped)
+    both = s.cli("impact", "--repository", s.repo, "--target", IMPACT_TARGET, "--direction", "both", "--max-depth", 3)
+    if s.expect_clean("impact --target both exits 0", both):
+        crossings = [(c.get("from_id"), c.get("to_id"), c.get("from_zone"), c.get("to_zone"), c.get("relationship_type"), c.get("hop"))
+                     for c in both.data.get("trust_zone_crossings", [])]
+        s.expect("both: trust zone crossings dmz -> internal -> restricted", crossings == IMPACT_BOTH_CROSSINGS, crossings)
+        lineage = [(d.get("id"), d.get("pii"), d.get("data_classification"), d.get("hop")) for d in both.data.get("data_lineage", [])]
+        s.expect("both: data lineage lists both Data Entities, the patient profile as restricted PII", lineage == IMPACT_BOTH_LINEAGE, lineage)
     md = s.cli("impact", "--repository", s.repo, "--target", IMPACT_TARGET, "--direction", "downstream", "--format", "md")
     s.expect("impact --format md has every section", md.code == 0 and all(h in md.stdout for h in (
-        "## Direct (4)", "## Trust zone crossings", "## Data lineage and PII exposure", "## Affected processes", "## Affected ADRs")),
+        "## Direct (3)", "## Trust zone crossings", "## Data lineage and PII exposure", "## Affected processes", "## Affected ADRs")),
         f"exit {md.code}: {md.stderr.strip()[-200:]}")
     up = s.cli("impact", "--repository", s.repo, "--target", IMPACT_TARGET, "--direction", "upstream", "--max-depth", 2)
     if s.expect_clean("impact --target upstream exits 0", up):
         direct = [r.get("id") for r in up.data.get("impacted", {}).get("direct", [])]
-        s.expect("upstream walks edges as written: hosting serves the portal", direct == ["tsvc-edge-hosting"], direct)
+        s.expect("upstream follows dependency: the portal relies on its hosting and on the refill order it accesses",
+                 direct == ["data-refill-order", "tsvc-edge-hosting"], direct)
     partial = s.cli("impact", "--repository", s.repo, "--target", f"{IMPACT_TARGET},no-such-element")
     s.expect("a partly unknown --target exits 0 and lists the unknown id",
              partial.code == 0 and partial.data is not None and partial.data.get("unknown_targets") == ["no-such-element"],

@@ -59,7 +59,7 @@ def bind(namespace) -> None:
 
 
 def _sibling(name: str):
-    """A sibling module (aea_impact, aea_adr or aea_decision): from the bound namespace, else already loaded, else loaded
+    """A sibling module (aea_impact, aea_adr, aea_decision or aea_evidence): from the bound namespace, else already loaded, else loaded
     from beside this file under its own name, as aea_model loads it."""
     if core is not None:
         module = getattr(core, name, None)
@@ -353,7 +353,10 @@ def preflight(model, target_ids=(), proposal=None, *, pack=None, baseline=None, 
         return {"ok": False, "error": "name at least one target: element ids, or a proposal with targets, changes or new elements"}
 
     overlay = _overlay(model, p)
-    analysis = impact.analyze_impact(overlay, wanted, impact.DEFAULT_MAX_DEPTH if max_depth is None else max_depth, direction, pack=pack)
+    # The overlay is a plain mapping with no manifest: the evidence age window is read from the model itself.
+    max_age, _ = _sibling("aea_evidence").max_evidence_age(impact._manifest_of(model))
+    analysis = impact.analyze_impact(overlay, wanted, impact.DEFAULT_MAX_DEPTH if max_depth is None else max_depth, direction, pack=pack,
+                                   today=today, max_evidence_age=max_age)
     if not analysis.get("ok"):
         return analysis
     if not analysis["targets"]:

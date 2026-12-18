@@ -133,11 +133,12 @@ Commands, each printing one JSON object on stdout:
             shortest path, the trust zones and channel tags of everything affected, and the Plateaus the affected Work
             Packages complete towards. --initiative scopes the model first; --format json (default), text or md;
             --out writes to a file. Reads the model as it is: no schema additions. An unknown id exits 2
-            --target <id[,id...]> (v2.3, aea_impact.py) instead walks the relationships as written, --direction
+            --target <id[,id...]> (v2.3, aea_impact.py) walks by the same dependency rule (v2.6), --direction
             downstream, upstream or both (default), to --max-depth hops (default 3), and sorts what it reaches into
-            direct, indirect, potential and unknown impact, with trust zone crossings, data lineage and PII exposure,
-            and the processes and ADRs that reference it; --format json or md. Unknown target ids are reported;
-            if none is in the model it exits 2. `impact --help` contrasts the two direction rules
+            direct, indirect, potential and unknown impact, with an evidence summary on each row (status, flags,
+            staleness as of --as-of), trust zone crossings, data lineage and PII exposure, and the processes and ADRs
+            that reference it; --format json or md. Unknown target ids are reported;
+            if none is in the model it exits 2. `impact --help` states the shared direction rule
   decision-pack  (v2.3, aea_decision.py) --target <id[,id...]>: a risk-tiered review pack for a proposed change,
             from its impact, the ADRs and dispensations governing what it reaches, and the optional TIME disposition
             and `sunset` date of what it reaches; tier critical, high, moderate or low, each with a review route.
@@ -1695,29 +1696,33 @@ from aea_gates import (  # noqa: E402  (re-exports)
 aea_impact = load_impact_module()
 aea_impact.bind(globals())
 from aea_impact import (  # noqa: E402  (re-exports)
-    DEFAULT_MAX_DEPTH, IMPACT_CATEGORIES, IMPACT_CLASSIFICATIONS, IMPACT_DIRECTIONS, IMPACT_FORMATS, IMPACT_PROVIDER_END,
-    IMPACT_TERMINAL_TYPES, STRONG_RELATIONSHIPS, WEAK_RELATIONSHIPS, analyze_impact, data_classification, element_property,
-    format_impact_markdown, impact_analysis, impact_category, impact_graph, impact_markdown, impact_path_text, impact_text,
-    impact_walk, is_pii, trust_zone,
+    DEFAULT_MAX_DEPTH, EVIDENCE_STATUSES, IMPACT_CATEGORIES, IMPACT_CLASSIFICATIONS, IMPACT_DIRECTION_SEMANTICS,
+    IMPACT_DIRECTIONS, IMPACT_FORMATS, IMPACT_PROVIDER_END, IMPACT_TERMINAL_TYPES, STRONG_RELATIONSHIPS, WEAK_RELATIONSHIPS,
+    analyze_impact, data_classification, dependency_ends, element_property, evidence_status_of, format_impact_markdown,
+    impact_analysis, impact_category, impact_graph, impact_markdown, impact_path_text, impact_text, impact_walk, is_pii,
+    trust_zone,
 )
 
-IMPACT_HELP_DESCRIPTION = """What a change to one or more elements touches. Two forms, which read relationship direction differently:
+IMPACT_HELP_DESCRIPTION = """What a change to one or more elements touches. Both forms follow one dependency direction
+rule (v2.6), not the arrow as written: a change to a provider reaches its dependents. Serving, realization,
+assignment, triggering, flow, influence and association run source -> target; access, composition, aggregation and
+specialization run target -> source (the accessor, the whole and the specialized element depend on the data, the
+part and the general element). Downstream is what depends on the target; upstream is what the target depends on.
 
-  impact <id>                 the single-element form (v1.4). Follows dependency rules, not the arrow as written:
-                              a change to a provider reaches its dependents. Serving, realization, assignment,
-                              triggering, flow, influence and association run source -> target; access, composition,
-                              aggregation and specialization run target -> source (the accessor, the whole and the
-                              specialized element depend on the data, the part and the general element). Upstream is
-                              what it depends on, downstream what depends on it; --depth, --format json|text|md.
+  impact <id>                 the single-element form (v1.4): upstream and downstream as two separate walks, to
+                              --depth steps (default: no limit), not walking on through actors, roles, stakeholders
+                              and Plateaus, summarized by operating model category; --format json|text|md.
 
-  impact --target <id[,id]>   the multi-hop typed-graph form (v2.3). Follows each relationship as written, whatever
-                              its type: --direction downstream walks source -> target, upstream target -> source, both
-                              (default) either way, to --max-depth hops (default 3). Sorts what it reaches into direct,
-                              indirect, potential and unknown impact, with trust zone crossings, data lineage and PII
-                              exposure, and the processes and ADRs that reference it; --format json|md.
+  impact --target <id[,id]>   the multi-hop typed-graph form (v2.3): --direction downstream or upstream, or both
+                              (default), where each hop may go either way, to --max-depth hops (default 3). Sorts what
+                              it reaches into direct, indirect, potential and unknown impact; each row also carries an
+                              evidence summary (evidence_status, evidence_flags; stale is judged as of --as-of,
+                              default today) that never changes its bucket. With trust zone crossings, data lineage and
+                              PII exposure, and the processes and ADRs that reference it; --format json|md. The JSON
+                              states `direction_semantics: dependency`.
 
-So for `app -access-> data`, `impact app` lists data UPSTREAM (the app depends on it), while
-`impact --target app --direction downstream` lists data DOWNSTREAM (the arrow points to it)."""
+So for `app -access-> data`, both `impact app` and `impact --target app --direction upstream` list data UPSTREAM
+(the app depends on it), and `--direction downstream` from data lists the app."""
 IMPACT_HELP_EPILOG = """exit codes:
   0  the analysis ran. With --target, at least one target is in the model; ids it does not hold are listed in
      `unknown_targets` and in the unknown bucket
@@ -1728,7 +1733,8 @@ IMPACT_HELP_EPILOG = """exit codes:
 examples:
   impact app-kyc --repository architecture --depth 2 --format md
   impact --repository architecture --target app-kyc,data-customer --direction downstream --max-depth 2
-  impact --repository architecture --target app-kyc --format md --out views/impact-app-kyc.md"""
+  impact --repository architecture --target app-kyc --format md --out views/impact-app-kyc.md
+  impact --repository architecture --target app-kyc --as-of 2026-12-31"""
 
 
 def unknown_targets_error(model: Model, targets: list[str]) -> InputError:
@@ -1755,10 +1761,15 @@ def run_impact(args) -> int:
     if targets and args.format == "text":
         raise InputError("--target writes json or md; --format text is for the single-element form")
     max_depth, direction = getattr(args, "max_depth", None), getattr(args, "direction", None)
+    as_of = getattr(args, "as_of", None)
     if targets and args.depth is not None:
         raise InputError("--depth is for the single-element form; with --target use --max-depth")
     if not targets and (max_depth is not None or direction is not None):
         raise InputError("--max-depth and --direction go with --target; the single-element form uses --depth and walks both ways")
+    if not targets and as_of is not None:
+        raise InputError("--as-of goes with --target; the single-element form reports no evidence staleness")
+    if as_of is not None and aea_evidence.parse_iso_date(as_of) is None:
+        raise InputError(f"--as-of must be a YYYY-MM-DD date, not {as_of!r}")
     max_depth, direction = (DEFAULT_MAX_DEPTH if max_depth is None else max_depth), (direction or "both")
     if max_depth < 1:
         raise InputError(f"--max-depth must be 1 or more, not {max_depth}")
@@ -1771,7 +1782,7 @@ def run_impact(args) -> int:
         # unless none resolves: then there is nothing to analyse, and exit 2 matches the single-element form's unknown id
         if not any(t in model.elements for t in targets):
             raise unknown_targets_error(model, list(dict.fromkeys(targets)))
-        analysis = analyze_impact(model, targets, max_depth, direction, pack=pack)
+        analysis = analyze_impact(model, targets, max_depth, direction, pack=pack, today=as_of)
         result = {"ok": analysis["ok"], "repository": str(model.repository), **({"initiative": model.initiative} if model.initiative else {}), **analysis}
         text = json.dumps(result, indent=2, default=str) + "\n" if args.format == "json" else format_impact_markdown(result)
         return emit_impact(args, text, {"targets": result["targets"], "unknown_targets": result["unknown_targets"], "counts": result.get("counts")})
@@ -2700,12 +2711,14 @@ def main(argv=None) -> int:
     impact = sub.add_parser("impact", help="what a change to one or more elements touches: upstream and downstream elements, by operating model category (one element), or direct, indirect, potential and unknown impact (--target)",
                             description=IMPACT_HELP_DESCRIPTION, epilog=IMPACT_HELP_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     impact.add_argument("element", nargs="?", help="the element id (the single-element form; dependency rules, see above)")
-    impact.add_argument("--target", help="one or more element ids, comma separated: the multi-hop typed-graph form (v2.3; edges as written, "
-                                         "see above)")
+    impact.add_argument("--target", help="one or more element ids, comma separated: the multi-hop typed-graph form (v2.3; the shared "
+                                         "dependency direction rule, see above)")
     impact.add_argument("--max-depth", type=int, help="with --target: follow at most this many hops (default 3)")
     impact.add_argument("--direction", choices=list(IMPACT_DIRECTIONS),
-                        help="with --target only: downstream follows each relationship source -> target as written, upstream "
-                             "target -> source, both (default) either way. Not the single-element form's dependency direction")
+                        help="with --target only: downstream gives what depends on the targets, upstream what they depend on, "
+                             "both (default) either way at each hop; the same dependency direction as the single-element form")
+    impact.add_argument("--as-of", help="with --target only: the date (YYYY-MM-DD) evidence staleness is judged on (default: today); "
+                                        "the same date gives the same output")
     impact.add_argument("--repository", required=True)
     impact.add_argument("--rule-pack")
     impact.add_argument("--initiative", help=INITIATIVE_HELP + "; the element must be in that scope")

@@ -7,10 +7,13 @@
 `aea_impact.py`: facade parity, `analyze_impact` (direct / indirect / potential / unknown, depth, direction, cycles,
 processes and ADRs, trust zone crossings, data lineage and PII), `format_impact_markdown` and `impact --target`; and
 v2.3 slice 2: `impact --help` contrasting the two direction rules, exit codes for unknown and mixed-form arguments, the
---target JSON contract, and `check` validation of the optional trust_zone, data_classification and pii properties.
+--target JSON contract, and `check` validation of the optional trust_zone, data_classification and pii properties; and
+v2.6 slice 1: the one dependency direction contract (`dependency_ends`, both engines agreeing) and the evidence summary
+on each impact row (status, flags, staleness), orthogonal to its bucket.
 Run: uv run --with pytest --with pyyaml --with python-docx pytest tests/aea"""
 
 import contextlib
+import copy
 import io
 import json
 import re
@@ -272,12 +275,13 @@ aea_impact = aea_model.aea_impact
 IMPACT_PUBLIC = ("analyze_impact", "format_impact_markdown", "impact_analysis", "impact_category", "impact_graph", "impact_walk",
                  "impact_markdown", "impact_text", "impact_path_text", "trust_zone", "data_classification", "is_pii",
                  "element_property", "IMPACT_CATEGORIES", "IMPACT_PROVIDER_END", "IMPACT_TERMINAL_TYPES", "IMPACT_FORMATS",
-                 "IMPACT_CLASSIFICATIONS", "IMPACT_DIRECTIONS", "STRONG_RELATIONSHIPS", "WEAK_RELATIONSHIPS", "DEFAULT_MAX_DEPTH")
+                 "IMPACT_CLASSIFICATIONS", "IMPACT_DIRECTIONS", "STRONG_RELATIONSHIPS", "WEAK_RELATIONSHIPS", "DEFAULT_MAX_DEPTH",
+                 "dependency_ends", "evidence_status_of", "IMPACT_DIRECTION_SEMANTICS", "EVIDENCE_STATUSES")
 
 
 def graph_model() -> dict:
     """A plain mapping: A serves B, B flows to C, C triggers A (a cycle), A is associated with D, D and C serve E, F realizes
-    A, and B accesses a data object the model lacks. Zones: A internal, B and C dmz, E restricted (under attributes)."""
+    A, and B accesses a data object the model lacks (so, by dependency, that dangling end is upstream of B). Zones: A internal, B and C dmz, E restricted (under attributes)."""
     return {
         "elements": [
             {"id": "A", "name": "Alpha", "type": "Application Component", "_layer": "application", "trust_zone": "internal"},
@@ -339,26 +343,28 @@ class AnalyzeImpactTest(unittest.TestCase):
         self.assertEqual(ids(result["impacted"]["direct"]), ["B"])
         self.assertEqual(ids(result["impacted"]["indirect"]), ["C", "E"])  # E: strong hop 3 beats weak hop 2
         self.assertEqual(ids(result["impacted"]["potential"]), ["D"])
-        self.assertEqual(ids(result["impacted"]["unknown"]), ["GHOST"])
+        self.assertEqual(ids(result["impacted"]["unknown"]), [])  # B -access-> GHOST: GHOST is B's provider, upstream
         found = by_id(result)
         self.assertEqual((found["E"]["hop"], [s["to"] for s in found["E"]["path"]]), (3, ["B", "C", "E"]))
         self.assertEqual(found["B"]["path"], [{"from": "A", "to": "B", "relationship_type": "serving", "direction": "downstream"}])
         self.assertEqual((found["B"]["name"], found["B"]["type"], found["B"]["layer"]), ("Beta", "Application Service", "application"))
         self.assertNotIn("F", found)  # F realizes A: incoming, so upstream only
         self.assertNotIn("A", found)  # a target is never its own impact, even round the cycle
-        self.assertEqual(result["counts"], {"direct": 1, "indirect": 2, "potential": 1, "unknown": 1, "total": 5})
+        self.assertEqual(result["counts"], {"direct": 1, "indirect": 2, "potential": 1, "unknown": 0, "total": 4})
+        self.assertEqual(result["direction_semantics"], "dependency")
 
     def test_unverified_flags_unknown_evidence_on_element_or_path(self):
         found = by_id(aea_impact.analyze_impact(graph_model(), ["A"], direction="downstream"))
         self.assertTrue(found["D"]["unverified"])  # the element says evidence: unknown
         self.assertTrue(found["C"]["unverified"])  # the B -flow-> C hop says evidence: unknown
         self.assertFalse(found["B"]["unverified"])
-        self.assertTrue(found["GHOST"]["unverified"])
+        self.assertTrue(by_id(aea_impact.analyze_impact(graph_model(), ["A"], direction="both"))["GHOST"]["unverified"])
 
     def test_upstream_and_both(self):
         up = aea_impact.analyze_impact(graph_model(), "A", direction="upstream")
         self.assertEqual(ids(up["impacted"]["direct"]), ["C", "F"])
         self.assertEqual(ids(up["impacted"]["indirect"]), ["B"])
+        self.assertEqual(ids(up["impacted"]["unknown"]), ["GHOST"])  # A <- C <- B <- GHOST (B accesses it): 3 hops up
         self.assertEqual(by_id(up)["C"]["path"][0]["direction"], "upstream")
         both = aea_impact.analyze_impact(graph_model(), "A", direction="both")
         self.assertEqual(ids(both["impacted"]["direct"]), ["B", "C", "F"])  # C now one hop away over triggering
@@ -448,7 +454,7 @@ class AnalyzeImpactTest(unittest.TestCase):
 
     def test_markdown_sections(self):
         text = aea_impact.format_impact_markdown(aea_impact.analyze_impact(graph_model(), ["A", "NOPE"], direction="downstream"))
-        for heading in ("# Impact analysis", "## Direct (1)", "## Indirect (2)", "## Potential (2)", "## Unknown (2)",
+        for heading in ("# Impact analysis", "## Direct (1)", "## Indirect (2)", "## Potential (2)", "## Unknown (1)",
                         "## Trust zone crossings", "## Data lineage and PII exposure", "## Affected processes", "## Affected ADRs"):
             self.assertIn(heading, text)
         self.assertIn("Not in the model: `NOPE`", text)
@@ -457,15 +463,205 @@ class AnalyzeImpactTest(unittest.TestCase):
         self.assertTrue(text.endswith("\n") and "\r" not in text)
 
 
+# ---------------------------------------------------------------- v2.6 slice 1: one direction contract
+
+
+def contract_model() -> dict:
+    """The four types whose provider is the target, one each: app accesses data, whole is composed of part, special
+    specializes general, whole aggregates bit."""
+    return {"elements": [{"id": i, "name": i, "type": "Node"} for i in ("app", "data", "whole", "part", "special", "general", "bit")],
+            "relationships": [{"source": "app", "type": "access", "target": "data"},
+                              {"source": "whole", "type": "composition", "target": "part"},
+                              {"source": "special", "type": "specialization", "target": "general"},
+                              {"source": "whole", "type": "aggregation", "target": "bit"}]}
+
+
+class DirectionContractTest(unittest.TestCase):
+    def test_dependency_ends_for_every_listed_type(self):
+        for kind in ("serving", "realization", "assignment", "triggering", "flow", "influence", "association"):
+            self.assertEqual(aea_impact.dependency_ends({"source": "s", "type": kind, "target": "t"}), ("s", "t"), kind)
+        for kind in ("access", "composition", "aggregation", "specialization"):
+            self.assertEqual(aea_impact.dependency_ends({"source": "s", "type": kind, "target": "t"}), ("t", "s"), kind)
+        self.assertEqual(aea_impact.dependency_ends({"source": "s", "type": "made-up", "target": "t"}), ("s", "t"))
+        self.assertEqual(aea_impact.dependency_ends({"source": "s", "target": "t"}), ("s", "t"))
+        self.assertEqual(aea_impact.IMPACT_DIRECTION_SEMANTICS, "dependency")
+
+    def test_table_covers_every_strong_and_weak_type(self):
+        for kind in aea_impact.STRONG_RELATIONSHIPS + aea_impact.WEAK_RELATIONSHIPS:
+            self.assertIn(kind, aea_impact.IMPACT_PROVIDER_END, kind)
+
+    def test_reversed_types_run_from_provider_to_dependent(self):
+        def reached(start, direction):
+            return sorted(by_id(aea_impact.analyze_impact(contract_model(), start, direction=direction)))
+        self.assertEqual(reached("data", "downstream"), ["app"])  # the accessor depends on the data
+        self.assertEqual(reached("app", "downstream"), [])
+        self.assertEqual(reached("app", "upstream"), ["data"])
+        self.assertEqual(reached("part", "downstream"), ["whole"])
+        self.assertEqual(reached("bit", "downstream"), ["whole"])
+        self.assertEqual(reached("whole", "upstream"), ["bit", "part"])
+        self.assertEqual(reached("general", "downstream"), ["special"])
+        self.assertEqual(reached("special", "downstream"), [])
+        step = by_id(aea_impact.analyze_impact(contract_model(), "data", direction="downstream"))["app"]["path"]
+        self.assertEqual(step, [{"from": "data", "to": "app", "relationship_type": "access", "direction": "downstream"}])
+
+    def test_both_keeps_its_result_sets(self):
+        # `both` lets each hop go either way, so the dependency contract only relabels steps over reversed types.
+        both = aea_impact.analyze_impact(graph_model(), "A", direction="both", include_processes=False, include_adrs=False)
+        self.assertEqual({b: [(r["id"], r["hop"]) for r in rows] for b, rows in both["impacted"].items()},
+                         {"direct": [("B", 1), ("C", 1), ("F", 1)], "indirect": [("E", 2), ("D", 3)], "potential": [],
+                          "unknown": [("GHOST", 2)]})
+        self.assertEqual([s["direction"] for s in by_id(both)["GHOST"]["path"]], ["downstream", "upstream"])
+
+    def test_both_engines_agree_one_hop_out(self):
+        pack, model, _ = aea_model.load(str(EXAMPLE), None)
+        for eid in sorted(model.elements):
+            single = aea_model.impact_analysis(model, pack, eid, 1)
+            for direction in ("upstream", "downstream"):
+                multi = aea_impact.analyze_impact(model, [eid], 1, direction, include_processes=False, include_adrs=False)
+                walked = {r["id"] for c in ("direct", "indirect", "potential") for r in multi["impacted"][c]}
+                self.assertEqual({i["id"] for i in single[direction]}, walked, (eid, direction))
+
+
+# ---------------------------------------------------------------- v2.6 slice 1: evidence on impact rows
+
+EVIDENCE_TODAY = "2026-12-16"
+
+
+def evidence_model() -> dict:
+    """T serves V, I, M, X and O; V serves S. Element evidence: V verified (current), I inferred, S assumed, M none, X an
+    invalid value, O verified but gathered 2025-01-01 (stale at a 365-day window); the T -serving-> M hop is assumed."""
+    return {
+        "elements": [
+            {"id": "T", "name": "Target", "type": "Application Component", "evidence": "verified"},
+            {"id": "V", "name": "Verified", "type": "Application Service", "evidence": "verified", "evidence_as_of": "2026-01-01"},
+            {"id": "I", "name": "Inferred", "type": "Application Service", "evidence": "inferred"},
+            {"id": "S", "name": "Assumed", "type": "Business Process", "evidence": "assumed"},
+            {"id": "M", "name": "Missing", "type": "Business Process"},
+            {"id": "X", "name": "Odd", "type": "Business Process", "evidence": "guess"},
+            {"id": "O", "name": "Old", "type": "Business Process", "evidence": "verified", "evidence_as_of": "2025-01-01"},
+        ],
+        "relationships": [
+            {"source": "T", "type": "serving", "target": "V", "evidence": "verified"},
+            {"source": "T", "type": "serving", "target": "I", "evidence": "verified"},
+            {"source": "V", "type": "serving", "target": "S", "evidence": "verified"},
+            {"source": "T", "type": "serving", "target": "M", "evidence": "assumed"},
+            {"source": "T", "type": "serving", "target": "X", "evidence": "verified"},
+            {"source": "T", "type": "serving", "target": "O", "evidence": "verified", "evidence_as_of": "2026-06-01"},
+        ],
+        "manifest": {"max_evidence_age_days": 365},
+    }
+
+
+def strip_evidence(model: dict) -> dict:
+    model = copy.deepcopy(model)
+    for item in model.get("elements", []) + model.get("relationships", []):
+        for key in ("evidence", "evidence_as_of", "validation", "verified_by", "verified_date"):
+            item.pop(key, None)
+    return model
+
+
+class ImpactEvidenceTest(unittest.TestCase):
+    def found(self, model=None, **kw):
+        kw.setdefault("today", EVIDENCE_TODAY)
+        kw.setdefault("direction", "downstream")
+        return by_id(aea_impact.analyze_impact(evidence_model() if model is None else model, "T", **kw))
+
+    def test_status_of_one_item(self):
+        for value, status in (("verified", "verified"), ("inferred", "inferred"), ("assumed", "assumed"), ("unknown", "unknown"),
+                              (None, "missing"), ("guess", "unknown"), ("missing", "unknown"), (3, "unknown")):
+            item = {} if value is None else {"evidence": value}
+            self.assertEqual(aea_impact.evidence_status_of(item), status, value)
+        self.assertEqual(aea_impact.evidence_status_of(None), "unknown")
+        self.assertEqual(aea_impact.EVIDENCE_STATUSES, ("verified", "inferred", "assumed", "missing", "unknown"))
+
+    def test_weakest_status_and_flags_across_element_and_path(self):
+        rows = self.found()
+        got = {eid: (r["evidence_status"], r["evidence_flags"]) for eid, r in rows.items()}
+        self.assertEqual(got, {"V": ("verified", []), "I": ("inferred", ["inferred"]), "S": ("assumed", ["assumed"]),
+                               "M": ("missing", ["assumed", "missing"]), "X": ("unknown", ["unknown"]),
+                               "O": ("verified", ["stale"])})
+        self.assertEqual(rows["S"]["path_evidence"], [{"status": "verified", "stale": False}, {"status": "verified", "stale": False}])
+        self.assertEqual(rows["O"]["element_evidence"], {"status": "verified", "stale": True, "as_of": "2025-01-01"})
+        self.assertEqual(rows["V"]["element_evidence"], {"status": "verified", "stale": False, "as_of": "2026-01-01"})
+        self.assertEqual(rows["M"]["element_evidence"], {"status": "missing", "stale": False, "as_of": None})
+
+    def test_evidence_never_changes_the_bucket_or_unverified(self):
+        rows = self.found()
+        plain = self.found(strip_evidence(evidence_model()))
+        for eid, row in rows.items():
+            self.assertEqual((row["classification"], row["hop"], row["path"]), (plain[eid]["classification"], plain[eid]["hop"], plain[eid]["path"]), eid)
+        # `unverified` keeps its pre-v2.6 meaning: a literal `evidence: unknown` (or a dangling end), nothing else
+        self.assertEqual({eid: r["unverified"] for eid, r in rows.items()}, {e: False for e in rows})
+        self.assertEqual({r["evidence_status"] for r in plain.values()}, {"missing"})
+
+    def test_staleness_window(self):
+        self.assertEqual(self.found(max_evidence_age=1000)["O"]["evidence_flags"], [])
+        model = evidence_model()
+        model["manifest"] = {"max_evidence_age_days": 1000}
+        self.assertEqual(self.found(model)["O"]["evidence_flags"], [])
+        model["manifest"] = {}
+        self.assertEqual(self.found(model)["O"]["evidence_flags"], ["stale"])  # the default window, 365 days
+        model = evidence_model()
+        model["elements"][1]["evidence_as_of"] = "2026-12-06"  # ten days before EVIDENCE_TODAY
+        self.assertFalse(self.found(model, max_evidence_age=10)["V"]["element_evidence"]["stale"])  # exactly the limit
+        self.assertTrue(self.found(model, max_evidence_age=9)["V"]["element_evidence"]["stale"])
+        model["relationships"][0]["evidence_as_of"] = "2020-01-01"  # a stale hop flags the row too
+        v = self.found(model)["V"]
+        self.assertEqual((v["evidence_status"], v["evidence_flags"], v["path_evidence"]), ("verified", ["stale"], [{"status": "verified", "stale": True}]))
+
+    def test_dangling_ends_unknown_targets_and_cross_references(self):
+        up = by_id(aea_impact.analyze_impact(graph_model(), "A", direction="upstream", today=EVIDENCE_TODAY))
+        ghost = up["GHOST"]
+        self.assertEqual((ghost["evidence_status"], ghost["element_evidence"]), ("unknown", None))
+        self.assertEqual(ghost["evidence_flags"], ["missing", "unknown"])  # the B -flow-> C hop says unknown, the rest nothing
+        self.assertEqual(len(ghost["path_evidence"]), len(ghost["path"]))
+        found = by_id(aea_impact.analyze_impact(graph_model(), ["A", "NOPE"], today=EVIDENCE_TODAY))
+        self.assertEqual((found["NOPE"]["evidence_status"], found["NOPE"]["element_evidence"], found["NOPE"]["path_evidence"]),
+                         ("unknown", None, []))
+        g = found["G"]  # a co-mention in process PR2: the step is not a relationship
+        self.assertEqual((g["path_evidence"], g["evidence_status"], g["evidence_flags"]), ([{"status": None, "stale": False}], "missing", ["missing"]))
+
+    def test_bad_today_and_window_are_structured_errors(self):
+        for kw in ({"today": "yesterday"}, {"today": "2026-02-30"}, {"max_evidence_age": 0}, {"max_evidence_age": True},
+                   {"max_evidence_age": "30"}):
+            result = aea_impact.analyze_impact(evidence_model(), "T", **kw)
+            self.assertEqual(result["ok"], False, kw)
+
+    def test_deterministic_for_a_fixed_date_and_input_untouched(self):
+        model = evidence_model()
+        before = json.dumps(model, sort_keys=True)
+        first = aea_impact.analyze_impact(model, "T", today=EVIDENCE_TODAY)
+        self.assertEqual(json.dumps(aea_impact.analyze_impact(model, "T", today=EVIDENCE_TODAY)), json.dumps(first))
+        self.assertEqual(json.dumps(model, sort_keys=True), before)
+
+    def test_markdown_evidence_column_only_when_evidence_is_used(self):
+        text = aea_impact.format_impact_markdown(aea_impact.analyze_impact(evidence_model(), "T", today=EVIDENCE_TODAY))
+        self.assertIn("| Hop | Element | Type | Evidence | Path |", text)
+        self.assertIn("| assumed, missing |", text)
+        self.assertIn("| stale |", text)
+        plain = aea_impact.format_impact_markdown(aea_impact.analyze_impact(strip_evidence(evidence_model()), "T", today=EVIDENCE_TODAY))
+        self.assertNotIn("Evidence", plain)
+        self.assertIn("| Hop | Element | Type | Path |", plain)
+
+    def test_evidence_module_never_imports_impact(self):
+        source = (Path(aea_impact.__file__).resolve().parent / "aea_evidence.py").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"^\s*(import|from)\s+aea_impact\b", source, re.MULTILINE))
+        self.assertNotIn("aea_impact", source)
+
+
 class ImpactTargetCliTest(ImpactTestCase):
     def test_json_target_on_a_checked_model(self):
         self.write(phase_ef_model(), None)
         rc, result = self.run_cli("impact", "--repository", str(self.repo), "--target", "app-kyc,nope", "--direction", "downstream", "--max-depth", "1")
         self.assertEqual(rc, 0, result)
         self.assertEqual((result["targets"], result["unknown_targets"], result["direction"], result["max_depth"]), (["app-kyc"], ["nope"], "downstream", 1))
-        self.assertIn("data-customer", ids(result["impacted"]["direct"]))
-        self.assertIn("data-customer", ids(result["data_lineage"]))  # a Data Entity, a Data Object by the rule pack
+        self.assertEqual(ids(result["impacted"]["direct"]), ["cap-kyc", "pl-target"])  # what depends on app-kyc
+        self.assertNotIn("data-customer", ids(result["data_lineage"]))  # app-kyc accesses it: a provider, so upstream
         self.assertTrue(all(r["hop"] == 1 for r in result["impacted"]["direct"]))
+        rc, up = self.run_cli("impact", "--repository", str(self.repo), "--target", "app-kyc", "--direction", "upstream", "--max-depth", "1")
+        self.assertEqual(rc, 0, up)
+        self.assertIn("data-customer", ids(up["impacted"]["direct"]))
+        self.assertIn("data-customer", ids(up["data_lineage"]))  # a Data Entity, a Data Object by the rule pack
 
     def test_md_target_and_out(self):
         self.write(phase_ef_model(), None)
@@ -524,14 +720,16 @@ class ImpactHelpTest(unittest.TestCase):
         self.assertEqual(exited.exception.code, 0)
         return " ".join(out.getvalue().split())  # argparse wraps option help to the terminal width (COLUMNS)
 
-    def test_help_contrasts_edge_direction_with_dependency_rules(self):
+    def test_help_states_one_dependency_direction_rule(self):
         text = self.help_text()
-        self.assertIn("Follows dependency rules, not the arrow as written", text)
-        self.assertIn("Follows each relationship as written", text)
-        self.assertIn("access, composition,", text)  # the reversed dependency types are named
-        self.assertIn("lists data UPSTREAM", text)
-        self.assertIn("lists data DOWNSTREAM", text)
-        self.assertIn("dependency direction", text)  # --direction disclaims the single-element form's rule
+        self.assertIn("Both forms follow one dependency direction rule (v2.6), not the arrow as written", text)
+        self.assertNotIn("Follows each relationship as written", text)
+        self.assertIn("access, composition, aggregation and specialization run target -> source", text)
+        self.assertIn("list data UPSTREAM", text)
+        self.assertNotIn("lists data DOWNSTREAM", text)
+        self.assertIn("the same dependency direction as the single-element form", text)  # --direction agrees with it
+        self.assertIn("direction_semantics: dependency", text)
+        self.assertIn("--as-of", text)
 
     def test_help_documents_exit_codes_and_examples(self):
         text = self.help_text()
@@ -570,6 +768,8 @@ class ImpactTargetEdgeCaseTest(ImpactTestCase):
         for argv, message in ((("--target", "app-kyc", "--depth", "2"), "--depth is for the single-element form"),
                               (("app-kyc", "--direction", "upstream"), "go with --target"),
                               (("app-kyc", "--max-depth", "2"), "go with --target"),
+                              (("app-kyc", "--as-of", "2026-12-16"), "--as-of goes with --target"),
+                              (("--target", "app-kyc", "--as-of", "yesterday"), "--as-of must be a YYYY-MM-DD date"),
                               (("--target", " , "), "name an element id")):
             code, err = self.errors_of("impact", "--repository", str(self.repo), *argv)
             self.assertEqual(code, 2, argv)
@@ -580,6 +780,26 @@ class ImpactTargetEdgeCaseTest(ImpactTestCase):
         rc, result = self.run_cli("impact", "app-kyc", "--repository", str(self.repo), "--depth", "1")
         self.assertEqual(rc, 0, result)
         self.assertIn("data-customer", ids(result["upstream"]))  # dependency rule: the accessor depends on the data
+        self.assertNotIn("evidence_status", json.dumps(result))  # the evidence summary is a --target addition only
+
+    def test_as_of_fixes_evidence_staleness(self):
+        model = phase_ef_model()
+        for layer in model.values():
+            for el in layer.get("elements", []):
+                if el["id"] == "cap-kyc":
+                    el.update({"evidence": "inferred", "evidence_as_of": "2025-01-01"})
+        self.write(model, None)
+        argv = ("impact", "--repository", str(self.repo), "--target", "app-kyc", "--direction", "downstream", "--max-depth", "1")
+        rc, early = self.run_cli(*argv, "--as-of", "2025-06-01")
+        self.assertEqual(rc, 0, early)
+        rc, late = self.run_cli(*argv, "--as-of", "2026-12-16")
+        self.assertEqual(rc, 0, late)
+        # the app-kyc -> cap-kyc relationship states no evidence, so the path adds `missing` on both dates
+        self.assertEqual(by_id(early)["cap-kyc"]["evidence_flags"], ["inferred", "missing"])
+        self.assertEqual(by_id(late)["cap-kyc"]["evidence_flags"], ["inferred", "missing", "stale"])
+        self.assertEqual((by_id(early)["cap-kyc"]["element_evidence"]["stale"], by_id(late)["cap-kyc"]["element_evidence"]["stale"]), (False, True))
+        self.assertEqual(by_id(late)["cap-kyc"]["classification"], by_id(early)["cap-kyc"]["classification"])
+        self.assertEqual(self.raw(*argv, "--as-of", "2026-12-16"), self.raw(*argv, "--as-of", "2026-12-16"))
 
     def test_json_is_the_default_and_matches_explicit_json(self):
         self.write(phase_ef_model(), None)
@@ -589,8 +809,9 @@ class ImpactTargetEdgeCaseTest(ImpactTestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(default_text, explicit_text)
         result = json.loads(explicit_text)
-        self.assertEqual(set(result), {"ok", "repository", "targets", "unknown_targets", "max_depth", "direction", "counts", "impacted",
-                                       "trust_zone_crossings", "data_lineage", "affected_processes", "affected_adrs"})
+        self.assertEqual(set(result), {"ok", "repository", "targets", "unknown_targets", "max_depth", "direction", "direction_semantics",
+                                       "counts", "impacted", "trust_zone_crossings", "data_lineage", "affected_processes", "affected_adrs"})
+        self.assertEqual(result["direction_semantics"], "dependency")
         self.assertEqual(set(result["impacted"]), set(aea_model.IMPACT_CLASSIFICATIONS))
         self.assertEqual(result["counts"]["total"], sum(len(v) for v in result["impacted"].values()))
         self.assertEqual(result["targets"], ["app-kyc", "data-customer"])

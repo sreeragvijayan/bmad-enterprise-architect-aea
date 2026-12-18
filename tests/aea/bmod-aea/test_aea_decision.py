@@ -16,6 +16,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_aea_model as base  # noqa: E402
@@ -126,6 +127,23 @@ class DecisionPurityTest(unittest.TestCase):
         result = synth(decision_model("DS1", {"expires": "2027-06-30"}), ["nope", "app-a"])
         self.assertEqual((result["targets"], result["unknown_targets"]), (["app-a"], ["nope"]))
         self.assertIn("DEC-12", rules(result))
+
+    def test_today_reaches_the_impact_analysis_and_signals_hold(self):
+        impact_module = aea_model.aea_impact
+        real, seen = impact_module.analyze_impact, []
+
+        def spy(*args, **kw):
+            seen.append(kw)
+            return real(*args, **kw)
+
+        model = decision_model("DS1", {"expires": "2027-06-30"})
+        before = synth(model)
+        with mock.patch.object(impact_module, "analyze_impact", spy):
+            during = synth(model)
+        self.assertEqual([str(kw.get("today")) for kw in seen], [TODAY])
+        self.assertEqual((rules(during), during["impact"]), (rules(before), before["impact"]))
+        # the default `both` walk reaches the same elements under the v2.6 dependency contract
+        self.assertEqual((during["impact"]["direct"], during["impact"]["indirect"]), (["app-b"], ["data-c"]))
 
 
 # ---------------------------------------------------------------- scoring

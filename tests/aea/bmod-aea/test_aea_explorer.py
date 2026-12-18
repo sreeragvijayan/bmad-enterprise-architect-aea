@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_aea_model as base  # noqa: E402
 from test_aea_decision import decision_model  # noqa: E402
-from test_aea_impact import ImpactTestCase, graph_model, with_props  # noqa: E402
+from test_aea_impact import ImpactTestCase, contract_model, graph_model, with_props  # noqa: E402
 from test_aea_initiatives import REGISTRY, tagged  # noqa: E402
 from test_aea_model_phase_ef import phase_ef_model  # noqa: E402
 
@@ -272,7 +272,9 @@ class ExplorerReachTest(unittest.TestCase):
                         self.assertEqual([(s["id"], s["hop"], s["crosses_zone"]) for s in twin["sensitive"]], sensitive_of(ref), where)
 
     def test_crossing_into_personal_data(self):
-        twin = aea_explorer.explorer_reach(data_of(decision_model()), "app-a", "downstream", 3)
+        # app-b accesses data-c, so data-c is app-b's provider: reached from app-a only when hops may run either way
+        self.assertEqual(aea_explorer.explorer_reach(data_of(decision_model()), "app-a", "downstream", 3)["reached"]["indirect"], [])
+        twin = aea_explorer.explorer_reach(data_of(decision_model()), "app-a", "both", 3)
         self.assertEqual([r["id"] for r in twin["reached"]["direct"]], ["app-b"])
         self.assertEqual([r["id"] for r in twin["reached"]["indirect"]], ["data-c"])
         self.assertEqual(twin["sensitive"], [{"id": "data-c", "hop": 2, "crosses_zone": True}])
@@ -287,6 +289,17 @@ class ExplorerReachTest(unittest.TestCase):
         for marker in ("function reach(", "D.strong_types", '"potential"', '"indirect"', '"direct"'):
             self.assertIn(marker, html)
         self.assertEqual(embedded(html)["strong_types"], list(aea_impact.STRONG_RELATIONSHIPS))
+        self.assertIn('r.provider==="target"', html)  # the page walks by the shared dependency direction contract
+
+    def test_relationship_rows_carry_their_provider_end(self):
+        rows = data_of(contract_model())["relationships"]
+        self.assertEqual({(r["source"], r["type"], r["provider"]) for r in rows},
+                         {("app", "access", "target"), ("whole", "composition", "target"), ("special", "specialization", "target"),
+                          ("whole", "aggregation", "target")})
+        self.assertEqual([r["provider"] for r in data_of(graph_model())["relationships"] if r["type"] == "serving"], ["source"] * 3)
+        for start, direction, expected in (("data", "downstream", ["app"]), ("app", "upstream", ["data"]), ("app", "downstream", [])):
+            reach = aea_explorer.explorer_reach(data_of(contract_model()), start, direction, 3)
+            self.assertEqual(sorted(r["id"] for b in reach["reached"].values() for r in b), expected, (start, direction))
 
 
 # ---------------------------------------------------------------- CLI

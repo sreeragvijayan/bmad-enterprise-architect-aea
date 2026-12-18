@@ -12,8 +12,10 @@ browser with no network: inline CSS, vanilla JavaScript and the model data embed
   governance  the ADRs with their status, what they govern, the Principles and Constraints they depart from, the state of
               the dispensation they rely on and any review due; the Principles, Constraints and dispensations themselves
 
-The impact walk runs in the browser over the embedded relationships, following each one as written, as
-aea_impact.analyze_impact does (without its process and ADR co-mentions). `explorer_reach` is the same walk in Python,
+The impact walk runs in the browser over the embedded relationships, following each one by the shared dependency
+direction contract (each relationship row carries its `provider` end from aea_impact.dependency_ends: downstream runs
+provider to dependent, upstream the reverse), as aea_impact.analyze_impact does (without its process and ADR
+co-mentions). `explorer_reach` is the same walk in Python,
 so tests can hold the two to the same rules. TIME and sunset come from aea_decision, so the explorer agrees with
 `decision-pack`; nothing here adds a finding to `check`.
 
@@ -121,8 +123,9 @@ def _relationship_rows(model, strong) -> list[dict]:
         if r["source"] == r["target"]:
             continue
         kind = str(r.get("type") or "")
+        provider = "source" if impact.dependency_ends(r)[0] == r["source"] else "target"
         rows.append({"source": r["source"], "target": r["target"], "type": kind, "strong": kind in strong,
-                     "unverified": r.get("evidence") == "unknown"})
+                     "unverified": r.get("evidence") == "unknown", "provider": provider})
     return sorted(rows, key=lambda r: (_natural(r["source"]), r["type"], _natural(r["target"]), r["unverified"]))
 
 
@@ -219,10 +222,11 @@ def explorer_reach(data: dict, start: str, direction: str = "both", max_depth: i
     strong = set(data["strong_types"])
     adjacency: dict[str, list] = {}
     for r in data["relationships"]:
+        provider, dependent = (r["source"], r["target"]) if r.get("provider", "source") == "source" else (r["target"], r["source"])
         if direction in ("both", "downstream"):
-            adjacency.setdefault(r["source"], []).append((r["target"], r, "downstream"))
+            adjacency.setdefault(provider, []).append((dependent, r, "downstream"))
         if direction in ("both", "upstream"):
-            adjacency.setdefault(r["target"], []).append((r["source"], r, "upstream"))
+            adjacency.setdefault(dependent, []).append((provider, r, "upstream"))
     for pairs in adjacency.values():
         pairs.sort(key=lambda p: (_natural(p[0]), p[1]["type"], p[2]))
 
@@ -359,8 +363,9 @@ if(!tree.roots.length){out.appendChild(el("p",null,"The model records no "+s.val
 s.addEventListener("change",draw);draw();})();
 // ---- impact
 function reach(start,direction,depth){var adj={},best={},cross={},seen={},queue=[[start,false,0,[],false]];
-D.relationships.forEach(function(r){if(direction!=="upstream")(adj[r.source]=adj[r.source]||[]).push([r.target,r,"downstream"]);
-if(direction!=="downstream")(adj[r.target]=adj[r.target]||[]).push([r.source,r,"upstream"]);});
+D.relationships.forEach(function(r){var pv=r.provider==="target"?r.target:r.source,dp=r.provider==="target"?r.source:r.target;
+if(direction!=="upstream")(adj[pv]=adj[pv]||[]).push([dp,r,"downstream"]);
+if(direction!=="downstream")(adj[dp]=adj[dp]||[]).push([pv,r,"upstream"]);});
 Object.keys(adj).forEach(function(k){adj[k].sort(function(a,b){return nat(a[0],b[0])||cmpStr(a[1].type,b[1].type)||cmpStr(a[2],b[2]);});});
 function rank(a,b){var d=CLS.indexOf(a.classification)-CLS.indexOf(b.classification)||a.hop-b.hop;if(d)return d;
 for(var i=0;i<Math.min(a.path.length,b.path.length);i++){d=nat(a.path[i].from,b.path[i].from)||nat(a.path[i].to,b.path[i].to)||cmpStr(a.path[i].relationship_type,b.path[i].relationship_type);if(d)return d;}

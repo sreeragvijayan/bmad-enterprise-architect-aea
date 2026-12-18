@@ -104,19 +104,20 @@ Unmodeled services (1):
 Step 2 gave the Orders API a `trust_zone` and the Customer Order data entity a `trust_zone`, a `data_classification` and `pii: true`. All three keys are optional (top level or under `attributes`); `check` validates them when present and warns `sensitivity-attribute` on a classification other than `public`, `internal`, `confidential` or `restricted`, a quoted `pii` such as `"yes"`, or two different zones on one element.
 
 ```bash
-$AEA impact --repository architecture --target app-orders-api --direction downstream --format md
+$AEA impact --repository architecture --target app-orders-api --direction upstream --format md
 ```
 
 ```markdown
 - Targets: `app-orders-api`
-- Direction: downstream; max depth: 3
-- Impacted: 1 (direct 1, indirect 0, potential 0, unknown 0)
+- Direction: upstream; max depth: 3
+...
 
-## Direct (1)
+## Direct
 
 | Hop | Element | Type | Path |
 |---|---|---|---|
 | 1 | Customer Order `data-customer-order` | Data Entity | app-orders-api -access-> data-customer-order |
+...
 
 ## Trust zone crossings
 
@@ -127,7 +128,7 @@ $AEA impact --repository architecture --target app-orders-api --direction downst
 - `data-customer-order` Customer Order: PII, classification confidential, zone internal, hop 1
 ```
 
-`--target` follows each relationship as written (`downstream` source → target, `upstream` target → source, `both` by default) to `--max-depth` hops (default 3), and takes several ids, comma separated. `impact app-orders-api`, the single-element form, follows dependency rules instead: there the Customer Order is *upstream* of the Orders API, because the API depends on it. JSON is the default output.
+`--target` follows the same dependency rule as `impact app-orders-api`, the single-element form (v2.6): a change to a provider reaches its dependents, so `upstream` lists what the target depends on and `downstream` what depends on it, and `both` (the default) lets each hop go either way. The Orders API accesses the Customer Order, so the order is *upstream* of the API in both forms. It walks to `--max-depth` hops (default 3), takes several ids, comma separated, and puts an evidence summary (`evidence_status`, `evidence_flags`) on each row; `--as-of` fixes the date staleness is judged on. JSON is the default output.
 
 ## 5a. Before you build: `decision-pack`, `preflight`, `explore` (v2.4.0)
 

@@ -18,6 +18,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -284,6 +285,19 @@ class PrinciplesRulesTest(unittest.TestCase):
         found = hits(run(model_of(extra_adrs=[pending])), "PF-5")
         self.assertEqual([(f["adr"], f["severity"]) for f in found], [("ADR3", "info")])
         self.assertNotIn("PF-5", rules(run(model_of())))
+
+    def test_impact_reads_today_and_the_model_evidence_window(self):
+        real, seen = aea_impact.analyze_impact, []
+
+        def spy(*args, **kw):
+            seen.append(kw)
+            return real(*args, **kw)
+
+        model = model_of()
+        model["manifest"] = {"max_evidence_age_days": 30}
+        with mock.patch.object(aea_impact, "analyze_impact", spy):
+            run(model)
+        self.assertEqual([(str(kw.get("today")), kw.get("max_evidence_age")) for kw in seen], [(TODAY, 30)])
 
     def test_cited_adrs_are_governing(self):
         other = {"id": "ADR4", "title": "Unrelated", "status": "proposed", "governs": ["pr-p"]}

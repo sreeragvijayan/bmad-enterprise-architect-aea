@@ -102,7 +102,7 @@ $AEA impact --repository architecture --target node-pci-cde-segment --max-depth 
 ...
 ```
 
-`--target` follows each relationship as written, to three hops by default (`--max-depth 2` cuts it to 33 elements), and sorts what it reaches into `direct`, `indirect`, `potential` (a weak hop such as `association`, or a co-mention in a process or ADR) and `unknown`. Unlike `impact <element-id>`, it reports a trust zone crossing only between two elements that each *declare* a zone. In the pilot only the nodes do, so the crossings section is empty here, and the data entities read `classification unstated`. Adding `trust_zone`, `data_classification` and `pii` to the scratch copy's data entities and applications fills both sections; `check` then validates those keys and warns `sensitivity-attribute` on an unknown classification or a quoted `pii`.
+`--target` walks `both` directions by default, each hop either way, to three hops (`--max-depth 2` cuts it to 33 elements); since v2.6 `--direction downstream` and `upstream` follow the same dependency rule as `impact <element-id>`. It sorts what it reaches into `direct`, `indirect`, `potential` (a weak hop such as `association`, or a co-mention in a process or ADR) and `unknown`. Unlike `impact <element-id>`, it reports a trust zone crossing only between two elements that each *declare* a zone. In the pilot only the nodes do, so the crossings section is empty here, and the data entities read `classification unstated`. Adding `trust_zone`, `data_classification` and `pii` to the scratch copy's data entities and applications fills both sections; `check` then validates those keys and warns `sensitivity-attribute` on an unknown classification or a quoted `pii`.
 
 **Model against code:**
 

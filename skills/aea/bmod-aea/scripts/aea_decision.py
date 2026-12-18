@@ -290,7 +290,7 @@ def synthesize_decision(model, target_ids, *, max_depth=None, direction="both", 
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     analysis = impact_module.analyze_impact(model, target_ids, impact_module.DEFAULT_MAX_DEPTH if max_depth is None else max_depth,
-                                            direction, pack=pack)
+                                            direction, pack=pack, today=today)
     if not analysis.get("ok"):
         return analysis
     elements = impact_module._elements(model)

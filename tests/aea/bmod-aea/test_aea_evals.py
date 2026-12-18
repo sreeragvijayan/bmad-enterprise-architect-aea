@@ -84,8 +84,8 @@ class FullRunTest(unittest.TestCase):
                          "pr-check --format sarif --strict exits 0", "exchange round trip keeps every evidence field"} <= names["regulated_organization"])
         self.assertTrue({"check does not crash", "check flags exactly the expected evidence findings", "pr-check --format json --strict exits 1",
                          "pr-check --format sarif --strict exits 1", "gate ef warns on every `evidence: unknown` item"} <= names["negative_evidence_unknown"])
-        self.assertTrue({"check ok with 0 errors and 0 warnings", "impact direct bucket is exact", "trust zone crossings dmz -> internal -> restricted",
-                         "data lineage lists both Data Entities, the patient profile as restricted PII",
+        self.assertTrue({"check ok with 0 errors and 0 warnings", "impact direct bucket is exact", "both: trust zone crossings dmz -> internal -> restricted",
+                         "both: data lineage lists both Data Entities, the patient profile as restricted PII",
                          "potential impact names its weak edge or its process and ADR co-mention",
                          "lineage Data Entities map to ArchiMate® Data Objects through the rule pack",
                          "an all-unknown --target exits 2 with a suggestion",

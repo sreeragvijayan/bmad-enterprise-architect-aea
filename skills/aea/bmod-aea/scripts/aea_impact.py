@@ -1,15 +1,26 @@
 #!/usr/bin/env python3
-"""aea_impact: impact analysis for the aea architecture model (v2.3).
+"""aea_impact: impact analysis for the aea architecture model (v2.3; one direction contract since v2.6).
+
+Direction contract (v2.6). Every impact walk here reads a relationship by dependency, not by the way its arrow is
+drawn: `dependency_ends(rel)` names its provider end and its dependent end from `IMPACT_PROVIDER_END`, and a change to
+the provider reaches the dependent. `downstream` is what depends on a target (what a change to it can affect);
+`upstream` is what the target depends on. Serving, realization, assignment, triggering, flow, influence and association
+run provider = source; access, composition, aggregation and specialization run provider = target (the accessor, the
+whole and the specialized element lean on the data, the part and the general element). Unlisted types count as
+provider = source. `impact`, `decision-pack`, `preflight` and `explore` share this one rule
+(`IMPACT_DIRECTION_SEMANTICS`, "dependency").
 
 Two analyses live here, both pure (they read what they are given and return new, sorted data; they never print, exit,
 write or mutate their input):
 
 - `impact_analysis(model, pack, eid, depth)`, the v1.4 single-element analysis behind `aea_model.py impact <id>`: what a
-  change to one element touches upstream (what it depends on) and downstream (what depends on it), summarized by
-  operating model category. Moved here from aea_model.py unchanged, with its text and Markdown formatters.
+  change to one element touches upstream (what it depends on) and downstream (what depends on it), as two separate
+  walks, summarized by operating model category. Moved here from aea_model.py unchanged, with its text and Markdown
+  formatters.
 - `analyze_impact(model, target_ids, ...)`, the v2.3 multi-hop typed-graph analysis behind `impact --target`. It walks
-  the relationships as written (downstream: source to target; upstream: target to source; or both) up to `max_depth`
-  hops from one or more targets, and sorts every element it reaches into a confidence bucket:
+  the relationships by the direction contract (downstream: provider to dependent; upstream: dependent to provider; or
+  both, where each hop may go either way) up to `max_depth` hops from one or more targets, and sorts every element it
+  reaches into a confidence bucket:
 
     direct     reached in one hop over a strong structural or behavioural relationship (STRONG_RELATIONSHIPS)
     indirect   reached in 2..max_depth hops with every hop strong
@@ -18,21 +29,29 @@ write or mutate their input):
     unknown    a dangling relationship end met on the way, or a target id the model does not hold
 
   The best bucket wins (direct, indirect, potential, unknown), then the fewest hops, then the path that sorts first.
-  Each record carries `unverified: true` when the element, or a relationship on its path, says `evidence: unknown`.
-  The analysis also reports the processes and ADRs that reference a target or impacted element, the traversed edges
+  Each record carries `unverified: true` when the element, or a relationship on its path, says `evidence: unknown`
+  (or an end is dangling). Since v2.6 it also carries an evidence summary that never changes its bucket:
+  `evidence_status`, the weakest of verified < inferred < assumed < missing < unknown across the element and every
+  relationship on its path (`missing`: no `evidence` field); `evidence_flags`, every non-verified status seen plus
+  `stale` (evidence_as_of older than manifest `max_evidence_age_days`, read through aea_evidence); and
+  `element_evidence` and `path_evidence` with the detail. The analysis also reports the processes and ADRs that reference a target or impacted element, the traversed edges
   that cross between two declared trust zones, and the data lineage it touches: data objects and artifacts, and any
   element marked `pii: true` or classified confidential or restricted. `trust_zone` (or `zone`), `data_classification`
   and `pii` are optional and read at the top level of an element or under its `attributes`; absent, nothing changes.
 
 `core` is the aea_model namespace (its helper functions and constants), bound once by `bind` so this module never
-imports aea_model. The v2.3 analysis also works on a plain mapping ({elements, relationships, processes, adrs}) with no
-binding. Standard library only.
+imports aea_model. aea_evidence (a leaf that never imports this module) is reached through `_sibling`. The v2.3
+analysis also works on a plain mapping ({elements, relationships, processes, adrs, optional manifest}) with no binding.
+Standard library only.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import sys
 from collections import defaultdict, deque
+from pathlib import Path
 
 core = None  # the aea_model namespace, set by bind()
 
@@ -56,15 +75,44 @@ def bind(namespace) -> None:
     core = _Namespace(namespace) if isinstance(namespace, dict) else namespace
 
 
-# ---------------------------------------------------------------- v1.4 single-element impact (moved from aea_model.py)
+def _sibling(name: str):
+    """A sibling module (aea_evidence): from the bound namespace, else already loaded, else loaded from beside this file
+    under its own name, as aea_model loads it."""
+    if core is not None:
+        module = getattr(core, name, None)
+        if module is not None:
+            return module
+    path = str(Path(__file__).resolve().parent / f"{name}.py")
+    if name in sys.modules and getattr(sys.modules[name], "__file__", None) == path:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
-# Which end of a relationship the other depends on: a change to the provider end reaches the dependent end. Serving,
-# realization, assignment, triggering, flow, influence and association run provider (source) to dependent (target);
-# access, composition, aggregation and specialization run the other way (the accessor, the whole and the specialized
-# element depend on the data, the part and the general element).
+
+# ---------------------------------------------------------------- the direction contract (shared by every walk)
+
+# The one relationship-direction table. For each type, the end the other end depends on (its provider): a change to
+# the provider end reaches the dependent end, so `downstream` runs provider -> dependent and `upstream` dependent ->
+# provider. Serving, realization, assignment, triggering, flow, influence and association have the provider at the
+# source; access, composition, aggregation and specialization at the target (the accessor, the whole and the
+# specialized element depend on the data, the part and the general element). A type not listed counts as source.
 IMPACT_PROVIDER_END = {"serving": "source", "realization": "source", "assignment": "source", "triggering": "source", "flow": "source",
                        "influence": "source", "association": "source", "access": "target", "composition": "target",
                        "aggregation": "target", "specialization": "target"}
+IMPACT_DIRECTION_SEMANTICS = "dependency"  # reported by analyze_impact as `direction_semantics`
+
+
+def dependency_ends(rel: dict) -> tuple:
+    """(provider id, dependent id) of a relationship, by `IMPACT_PROVIDER_END`: the only reader of that table."""
+    s, t = rel.get("source"), rel.get("target")
+    return (s, t) if IMPACT_PROVIDER_END.get(rel.get("type"), "source") == "source" else (t, s)
+
+
+# ---------------------------------------------------------------- v1.4 single-element impact (moved from aea_model.py)
+
 IMPACT_CATEGORIES = (
     ("capabilities", "Capabilities", ("Capability",)),
     ("value-streams-and-services", "Value streams and services", ("Value Stream", "Business Service", "Product")),
@@ -98,7 +146,7 @@ def impact_graph(model) -> dict[str, dict[str, list]]:
         s, t = rel.get("source"), rel.get("target")
         if s not in model.elements or t not in model.elements or s == t:
             continue
-        provider, dependent = (s, t) if IMPACT_PROVIDER_END.get(rel.get("type"), "source") == "source" else (t, s)
+        provider, dependent = dependency_ends(rel)
         graph["downstream"][provider].append((dependent, rel))
         graph["upstream"][dependent].append((provider, rel))
     for direction in graph.values():
@@ -323,8 +371,61 @@ def _unverified(item) -> bool:
     return isinstance(item, dict) and item.get("evidence") == "unknown"
 
 
+# ---------------------------------------------------------------- evidence on impact rows (v2.6), orthogonal to buckets
+
+# Strongest first: the weakest status met across a row's element and path is its `evidence_status`. `missing` is an
+# item with no `evidence` field; a value outside verified, inferred, assumed and unknown counts as unknown.
+EVIDENCE_STATUSES = ("verified", "inferred", "assumed", "missing", "unknown")
+STALE_FLAG = "stale"
+
+
+def evidence_status_of(item) -> str:
+    """The evidence status of one element or relationship (see EVIDENCE_STATUSES); `unknown` for anything not a mapping."""
+    if not isinstance(item, dict):
+        return "unknown"
+    value = item.get("evidence")
+    if value is None:
+        return "missing"
+    return value if value in EVIDENCE_STATUSES and value != "missing" else "unknown"
+
+
+def _evidence_of(item: dict, today, max_age: int) -> dict:
+    """{status, stale, as_of} of one element or relationship; staleness is aea_evidence's rule, read, never redefined."""
+    ev = _sibling("aea_evidence")
+    when = ev.parse_iso_date(item.get("evidence_as_of"))
+    return {"status": evidence_status_of(item), "stale": bool(ev.is_stale(item, today, max_age)),
+            "as_of": when.isoformat() if when is not None else None}
+
+
+def _row_evidence(element, rels, today, max_age: int) -> dict:
+    """The four evidence fields of an impact row: `element` is the reached element (None when dangling or unknown) and
+    `rels` the relationship behind each path step (None for a process or ADR cross-reference step)."""
+    element_evidence = _evidence_of(element, today, max_age) if isinstance(element, dict) else None
+    path_evidence = []
+    for rel in rels:
+        if isinstance(rel, dict):
+            found = _evidence_of(rel, today, max_age)
+            path_evidence.append({"status": found["status"], "stale": found["stale"]})
+        else:
+            path_evidence.append({"status": None, "stale": False})
+    statuses = ["unknown" if element_evidence is None else element_evidence["status"]]
+    statuses += [p["status"] for p in path_evidence if p["status"] is not None]
+    stale = bool(element_evidence and element_evidence["stale"]) or any(p["stale"] for p in path_evidence)
+    flags = {s for s in statuses if s != "verified"} | ({STALE_FLAG} if stale else set())
+    return {"evidence_status": max(statuses, key=EVIDENCE_STATUSES.index), "evidence_flags": sorted(flags),
+            "element_evidence": element_evidence, "path_evidence": path_evidence}
+
+
+def _manifest_of(model):
+    """The manifest mapping a model carries: a plain mapping's `manifest`, else the (full) model's `manifest` attribute."""
+    if isinstance(model, dict):
+        return model.get("manifest")
+    return getattr(getattr(model, "full", None) or model, "manifest", None)
+
+
 def _adjacency(model, elements: dict, direction: str) -> dict[str, list]:
-    """For each endpoint id, the (neighbour id, relationship, edge direction) triples to follow, in a stable order."""
+    """For each endpoint id, the (neighbour id, relationship, edge direction) triples to follow, in a stable order. The
+    direction is the dependency direction (`dependency_ends`): downstream provider -> dependent, upstream the reverse."""
     adjacency = defaultdict(list)
     relationships = _field(model, "relationships")
     for rel in relationships if isinstance(relationships, list) else []:
@@ -333,10 +434,11 @@ def _adjacency(model, elements: dict, direction: str) -> dict[str, list]:
         s, t = rel.get("source"), rel.get("target")
         if not isinstance(s, str) or not isinstance(t, str) or s == t:
             continue
+        provider, dependent = dependency_ends(rel)
         if direction in ("both", "downstream"):
-            adjacency[s].append((t, rel, "downstream"))
+            adjacency[provider].append((dependent, rel, "downstream"))
         if direction in ("both", "upstream"):
-            adjacency[t].append((s, rel, "upstream"))
+            adjacency[dependent].append((provider, rel, "upstream"))
     for pairs in adjacency.values():
         pairs.sort(key=lambda p: (natural_key(p[0]), str(p[1].get("type") or ""), p[2], str(p[1].get("label") or "")))
     return adjacency
@@ -347,11 +449,11 @@ def _rank(record: dict) -> tuple:
             [(natural_key(s["from"]), natural_key(s["to"]), s["relationship_type"]) for s in record["path"]])
 
 
-def _record(eid, elements, classification, hop, path, unverified_path) -> dict:
+def _record(eid, elements, classification, hop, path, unverified_path, evidence=None) -> dict:
     el = elements.get(eid)
     return {"id": eid, "name": el.get("name") if el else None, "type": el.get("type") if el else None,
             "layer": (el.get("_layer") or el.get("layer")) if el else None, "classification": classification, "hop": hop,
-            "path": [dict(s) for s in path], "unverified": el is None or _unverified(el) or unverified_path}
+            "path": [dict(s) for s in path], "unverified": el is None or _unverified(el) or unverified_path, **(evidence or {})}
 
 
 def _error(message: str, **extra) -> dict:
@@ -359,15 +461,26 @@ def _error(message: str, **extra) -> dict:
 
 
 def analyze_impact(model, target_ids, max_depth=DEFAULT_MAX_DEPTH, direction="both", include_processes=True,
-                   include_adrs=True, pack=None) -> dict:
+                   include_adrs=True, pack=None, today=None, max_evidence_age=None) -> dict:
     """The multi-hop impact of changing `target_ids` (one id or several), as described in the module docstring. Returns
-    {ok, targets, unknown_targets, max_depth, direction, counts, impacted: {direct, indirect, potential, unknown},
-    trust_zone_crossings, data_lineage, affected_processes, affected_adrs}; or {ok: False, error} for a bad
-    `max_depth` or `direction`. `pack` (optional) lets data lineage recognize types by their ArchiMate® mapping."""
+    {ok, targets, unknown_targets, max_depth, direction, direction_semantics, counts, impacted: {direct, indirect,
+    potential, unknown}, trust_zone_crossings, data_lineage, affected_processes, affected_adrs}; or {ok: False, error}
+    for a bad `max_depth`, `direction`, `today` or `max_evidence_age`. `pack` (optional) lets data lineage recognize
+    types by their ArchiMate® mapping. `today` (a date or YYYY-MM-DD; None: the system date) and `max_evidence_age`
+    (days; None: the manifest's `max_evidence_age_days`, default 365) decide which evidence is stale."""
     if isinstance(max_depth, bool) or not isinstance(max_depth, int) or max_depth < 1:
         return _error(f"max_depth must be a whole number of 1 or more, not {max_depth!r}")
     if direction not in IMPACT_DIRECTIONS:
         return _error(f"direction must be one of {', '.join(IMPACT_DIRECTIONS)}, not {direction!r}")
+    ev = _sibling("aea_evidence")
+    try:
+        today = ev.resolve_today(today)
+    except ValueError as exc:
+        return _error(str(exc))
+    if max_evidence_age is None:
+        max_evidence_age, _ = ev.max_evidence_age(_manifest_of(model))
+    elif isinstance(max_evidence_age, bool) or not isinstance(max_evidence_age, int) or max_evidence_age < 1:
+        return _error(f"max_evidence_age must be a whole number of days, 1 or more, not {max_evidence_age!r}")
     if target_ids is None or isinstance(target_ids, (str, dict)):
         target_ids = [target_ids] if isinstance(target_ids, str) else []
     wanted = sorted(set(_ids(list(target_ids))), key=natural_key)
@@ -378,6 +491,10 @@ def analyze_impact(model, target_ids, max_depth=DEFAULT_MAX_DEPTH, direction="bo
     best: dict[str, dict] = {}
     crossings: dict[tuple, dict] = {}
 
+    def make_record(eid, classification, hop, path, unverified_path, rels):
+        return _record(eid, elements, classification, hop, path, unverified_path,
+                       _row_evidence(elements.get(eid), rels, today, max_evidence_age))
+
     def offer(record):
         if record["id"] in targets:
             return
@@ -385,20 +502,21 @@ def analyze_impact(model, target_ids, max_depth=DEFAULT_MAX_DEPTH, direction="bo
             best[record["id"]] = record
 
     # Breadth-first over (element, weak-so-far) states: at most two per element, so cycles end and every element is
-    # met first at its shortest strong path and its shortest weak path.
+    # met first at its shortest strong path and its shortest weak path. Each state carries the relationships behind
+    # its path, for the row's evidence summary.
     seen = {(t, False) for t in targets}
-    queue = deque((t, False, 0, (), False) for t in targets)
+    queue = deque((t, False, 0, (), False, ()) for t in targets)
     while queue:
-        node, weak, hop, path, unverified_path = queue.popleft()
+        node, weak, hop, path, unverified_path, rels = queue.popleft()
         if hop >= max_depth:
             continue
         for other, rel, edge_direction in adjacency.get(node, []):
             rel_type = str(rel.get("type") or "")
             step = {"from": node, "to": other, "relationship_type": rel_type, "direction": edge_direction}
-            next_path, next_hop = path + (step,), hop + 1
+            next_path, next_hop, next_rels = path + (step,), hop + 1, rels + (rel,)
             next_unverified = unverified_path or _unverified(rel)
             if other not in elements:
-                offer(_record(other, elements, "unknown", next_hop, next_path, True))
+                offer(make_record(other, "unknown", next_hop, next_path, True, next_rels))
                 continue
             from_zone, to_zone = trust_zone(elements[node]), trust_zone(elements[other])
             if from_zone and to_zone and from_zone != to_zone:
@@ -408,10 +526,10 @@ def analyze_impact(model, target_ids, max_depth=DEFAULT_MAX_DEPTH, direction="bo
                                       "relationship_type": rel_type, "hop": next_hop}
             next_weak = weak or rel_type not in STRONG_RELATIONSHIPS
             classification = "potential" if next_weak else ("direct" if next_hop == 1 else "indirect")
-            offer(_record(other, elements, classification, next_hop, next_path, next_unverified))
+            offer(make_record(other, classification, next_hop, next_path, next_unverified, next_rels))
             if (other, next_weak) not in seen:
                 seen.add((other, next_weak))
-                queue.append((other, next_weak, next_hop, next_path, next_unverified))
+                queue.append((other, next_weak, next_hop, next_path, next_unverified, next_rels))
 
     processes = _linked(_records(model, "processes"), PROCESS_LINKS, "name") if include_processes else []
     adrs = _linked(_records(model, "adrs"), ADR_LINKS, "title") if include_adrs else []
@@ -421,10 +539,10 @@ def analyze_impact(model, target_ids, max_depth=DEFAULT_MAX_DEPTH, direction="bo
             hit = [t for t in targets if t in rec["links"]]
             for other in rec["links"]:
                 if hit and other in elements:
-                    offer(_record(other, elements, "potential", 1, [{"from": hit[0], "to": other, "relationship_type": f"{kind}-reference",
-                                                                     "direction": "cross-reference", "via": rec["id"]}], False))
+                    offer(make_record(other, "potential", 1, [{"from": hit[0], "to": other, "relationship_type": f"{kind}-reference",
+                                                               "direction": "cross-reference", "via": rec["id"]}], False, (None,)))
     for t in unknown_targets:
-        best.setdefault(t, _record(t, elements, "unknown", 0, [], True))
+        best.setdefault(t, make_record(t, "unknown", 0, [], True, ()))
 
     touched = set(targets) | set(best)
     impacted = {c: [] for c in IMPACT_CLASSIFICATIONS}
@@ -448,7 +566,7 @@ def analyze_impact(model, target_ids, max_depth=DEFAULT_MAX_DEPTH, direction="bo
         return [r for r in rows if r["matched"]]
 
     return {"ok": True, "targets": targets, "unknown_targets": unknown_targets, "max_depth": max_depth, "direction": direction,
-            "counts": {**{c: len(impacted[c]) for c in IMPACT_CLASSIFICATIONS}, "total": len(best)},
+            "direction_semantics": IMPACT_DIRECTION_SEMANTICS, "counts": {**{c: len(impacted[c]) for c in IMPACT_CLASSIFICATIONS}, "total": len(best)},
             "impacted": impacted,
             "trust_zone_crossings": sorted(crossings.values(), key=lambda c: (c["hop"], natural_key(c["from_id"]), natural_key(c["to_id"]), c["relationship_type"])),
             "data_lineage": lineage, "affected_processes": affected(processes) if include_processes else [],
@@ -487,11 +605,20 @@ def format_impact_markdown(result: dict) -> str:
     lines += [f"- Direction: {result['direction']}; max depth: {result['max_depth']}",
               f"- Impacted: {counts['total']} (direct {counts['direct']}, indirect {counts['indirect']}, "
               f"potential {counts['potential']}, unknown {counts['unknown']})"]
+    # The Evidence column shows only when the model says something about evidence: some row has a flag besides
+    # `missing`. A model that uses no evidence fields keeps exactly the pre-v2.6 tables.
+    rows_all = [r for c in IMPACT_CLASSIFICATIONS for r in result["impacted"][c]]
+    show_evidence = any(set(r.get("evidence_flags") or ()) - {"missing"} for r in rows_all)
     for classification in IMPACT_CLASSIFICATIONS:
         rows = result["impacted"][classification]
         lines += ["", f"## {classification.capitalize()} ({len(rows)})", ""]
         if not rows:
             lines.append("None.")
+            continue
+        if show_evidence:
+            lines += ["| Hop | Element | Type | Evidence | Path |", "|---|---|---|---|---|"]
+            lines += [f"| {r['hop']} | {_cell(r['name'] or r['id'])} `{r['id']}`{' (unverified)' if r['unverified'] else ''} | {_cell(r['type'] or '—')} | "
+                      f"{_cell(', '.join(r.get('evidence_flags') or ()) or 'verified')} | {_cell(_path_text(r['path']))} |" for r in rows]
             continue
         lines += ["| Hop | Element | Type | Path |", "|---|---|---|---|"]
         lines += [f"| {r['hop']} | {_cell(r['name'] or r['id'])} `{r['id']}`{' (unverified)' if r['unverified'] else ''} | {_cell(r['type'] or '—')} | "
