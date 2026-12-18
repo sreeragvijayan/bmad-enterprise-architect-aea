@@ -23,6 +23,12 @@ Extracted from aea_model.py in v2.5.0 without a change in behaviour. `core` is t
 functions and constants), bound once by `bind` so this module never imports aea_model. `IntakeError` stays in
 aea_model.py (it subclasses `InputError` when that module loads) and is read here as `core.IntakeError`. aea_model
 re-exports every public name here, so `aea_model.run_ingest`, `core.apply_intake` in aea_xml.py and the CLI work as before.
+
+v2.7.0 evidence-aware intake: elements may carry `evidence`, `evidence_as_of` and `validation` (written into the model) and
+relationships `evidence` and `evidence_as_of`; either may carry `source_excerpt` and `extraction_confidence` (reported, never
+written). `plan_ingest` lists every disagreement with the model on a high-signal fact in `contradictions`, read through
+`core` from aea_contradictions.py; `apply_intake(..., fail_on_contradictions=True)` (`ingest --strict-contradictions`)
+refuses to write them. By default the merge is unchanged and the contradictions are only reported.
 """
 
 from __future__ import annotations
@@ -57,11 +63,14 @@ def bind(namespace) -> None:
 # ---------------------------------------------------------------- inbound intake: ingest (v1.5)
 
 INTAKE_TOP_KEYS = {"source", "description", "elements", "relationships", "open_questions"}
-INTAKE_ELEMENT_KEYS = {"id", "type", "name", "aliases", "description", "source", "gap", "gap_note", "attributes", "initiative", "initiatives", "order"}
-INTAKE_RELATIONSHIP_KEYS = {"source", "from", "type", "relationship", "target", "to", "label", "basis", "access", "attributes", "initiative", "initiatives"}
+INTAKE_ELEMENT_KEYS = {"id", "type", "name", "aliases", "description", "source", "gap", "gap_note", "attributes", "initiative", "initiatives", "order",
+                       "evidence", "evidence_as_of", "validation", "source_excerpt", "extraction_confidence"}  # v2.7.0 evidence and provenance
+INTAKE_RELATIONSHIP_KEYS = {"source", "from", "type", "relationship", "target", "to", "label", "basis", "access", "attributes", "initiative", "initiatives",
+                            "evidence", "evidence_as_of", "source_excerpt", "extraction_confidence"}
 INTAKE_QUESTION_KEYS = {"about", "question", "owner", "change_request", "initiative", "initiatives"}
 INTAKE_CSV_COLUMNS = {"record", "id", "type", "name", "aliases", "description", "source", "gap", "gap_note", "initiative", "order",
-                      "from", "relationship", "to", "label", "basis", "access", "about", "question", "owner"}
+                      "from", "relationship", "to", "label", "basis", "access", "about", "question", "owner",
+                      "evidence", "evidence_as_of", "validation", "source_excerpt", "extraction_confidence"}
 INTAKE_RECORDS = ("element", "relationship", "open_question")
 INTAKE_HISTORY = "history"
 CSV_ALIAS_SEPARATOR = ";"  # v2.6.0: the `aliases` CSV column holds several aliases separated by this
@@ -417,7 +426,7 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
     identity = identity_index(files)  # v2.6.0: the model's elements as they were before this source, by name and alias
     resolve_type = type_resolver(pack)
     plan = {"files": files, "changed": set(), "added": [], "updated": [], "unchanged": [], "normalized": [], "duplicates": [],
-            "types_resolved": [], "ambiguous": [],
+            "types_resolved": [], "ambiguous": [], "contradictions": [],
             "relationships_added": [], "relationships_skipped": [], "open_questions_added": [], "open_questions_skipped": []}
     aliases, names, seen = {}, defaultdict(set), {}
     skipped_refs, skipped_names = {}, {}  # the ids and names of entries skipped as ambiguous -> where they are in the source
@@ -451,6 +460,7 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
             bad_problems.append(f"{at}: `name` is required")
         bad_problems += [f"{at}: {p}" for p in core.bad_fields(entry, strings=("id", "description", "source", "gap", "gap_note"), integers=("order",)) + core.attribute_problems(entry) + core.initiative_problems(entry)]
         bad_problems += [f"{at}: {p}" for p in alias_problems(entry, allow_text=True)]
+        bad_problems += [f"{at}: {p}" for p in _evidence_intake_problems(entry)]
         if entry.get("gap") is not None and entry["gap"] not in core.GAP_STATUSES:
             bad_problems.append(f"{at}: `gap` is {entry['gap']!r}; use one of {', '.join(core.GAP_STATUSES)}")
         if bad_problems:
@@ -519,13 +529,16 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
         seen[eid] = existing or eid
         if existing:
             layer, item = by_id[existing]
-            fields = ("name",) * rename + ("description", "source", "gap", "gap_note", "order", "initiative", "initiatives", "attributes")
+            plan["contradictions"] += core.detect_element_contradictions(item, entry, source_label=default_source)
+            fields = ("name",) * rename + ("description", "source", "gap", "gap_note", "order", "initiative", "initiatives", "attributes",
+                                           *core.INTAKE_EVIDENCE_KEYS)
             changes = merge_fields(item, entry, fields)
             alias_change = merge_aliases(item, incoming_aliases)
             if alias_change:
                 changes["aliases"] = alias_change
             if changes:
-                plan["updated"].append({"id": existing, "type": type_, "layer": layer, "changes": changes})
+                plan["updated"].append({"id": existing, "type": type_, "layer": layer, "changes": changes,
+                                        **({"provenance": core.provenance_of(entry)} if core.provenance_of(entry) else {})})
                 plan["changed"].add(layer)
             else:
                 plan["unchanged"].append(existing)
@@ -534,14 +547,15 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
         item = {"id": eid, "type": type_, "name": label_.strip()}
         if incoming_aliases:
             item["aliases"] = incoming_aliases
-        for key in ("description", "order", "gap", "gap_note", "initiative", "initiatives", "attributes"):
+        for key in ("description", "order", "gap", "gap_note", "initiative", "initiatives", "attributes", *core.INTAKE_EVIDENCE_KEYS):
             if entry.get(key) not in (None, "", {}, []):
                 item[key] = entry[key]
         item["source"] = entry.get("source") or default_source
         layer_data(files, layer)["elements"].append(item)
         by_id[eid] = (layer, item)
         names[item["name"].casefold()].add(eid)
-        plan["added"].append({"id": eid, "type": type_, "name": item["name"], "layer": layer})
+        plan["added"].append({"id": eid, "type": type_, "name": item["name"], "layer": layer,
+                              **({"provenance": core.provenance_of(entry)} if core.provenance_of(entry) else {})})
         plan["changed"].add(layer)
     resolve = Resolver(by_id, aliases, {n: next(iter(ids)) for n, ids in names.items() if len(ids) == 1})
 
@@ -552,6 +566,11 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
         return skipped_refs.get(ref) or skipped_refs.get(slug(ref)) or skipped_names.get(ident_key(ref))
 
     known = existing_relationships(files)
+    held_rels = {}  # v2.7.0: signature -> the first relationship with it, in the model or added from this source
+    for data in files.values():
+        for r in (data.get("relationships") or []) if isinstance(data, dict) else []:
+            if isinstance(r, dict):
+                held_rels.setdefault(relationship_signature(r), r)
     for i, entry in enumerate(sections["relationships"]):
         at = where(entry, "relationships", i) if isinstance(entry, dict) else f"relationships[{i}]"
         if not isinstance(entry, dict):
@@ -570,8 +589,10 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
                 held_back.append(f"{end} {ref!r} is the ambiguous entry {skipped_entry(ref)}")
             elif found is None:
                 bad.append(f"{at}: {end} {ref!r} is not an element id or unique name in the model or the source")
-        rel = {"source": s, "type": typ, "target": t, **{k: entry[k] for k in ("label", "basis", "access", "attributes", "initiative", "initiatives") if entry.get(k) not in (None, "", {}, [])}}
+        rel = {"source": s, "type": typ, "target": t, **{k: entry[k] for k in ("label", "basis", "access", "attributes", "initiative", "initiatives",
+                                                                                  "evidence", "evidence_as_of") if entry.get(k) not in (None, "", {}, [])}}
         bad += [f"{at}: {p}" for p in core.bad_fields(rel, strings=("label", "basis", "access")) + core.attribute_problems(rel) + core.initiative_problems(rel)]
+        bad += [f"{at}: {p}" for p in _evidence_intake_problems(entry, rel)]
         if rel.get("basis") is not None and rel["basis"] not in core.RELATIONSHIP_BASES:
             bad.append(f"{at}: `basis` is {rel['basis']!r}; use one of {', '.join(core.RELATIONSHIP_BASES)}")
         if bad:
@@ -583,9 +604,12 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
             continue
         text = f"{s} -[{typ}{':' + rel['label'] if rel.get('label') else ''}]-> {t}"
         if relationship_signature(rel) in known:
+            plan["contradictions"] += core.detect_relationship_contradictions(held_rels.get(relationship_signature(rel)) or {}, {**entry, **rel},
+                                                                              source_label=default_source)
             plan["relationships_skipped"].append({"relationship": text, "reason": "already in the model or listed twice"})
             continue
         known.add(relationship_signature(rel))
+        held_rels.setdefault(relationship_signature(rel), rel)
         layer = by_id[s][0]
         layer_data(files, layer)["relationships"].append(rel)
         plan["relationships_added"].append({"relationship": text, "layer": layer})
@@ -623,7 +647,18 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
         plan["changed"].add(layer)
     if problems:
         raise core.IntakeError(label, problems)
+    plan["contradictions"] = core.sort_contradictions(plan["contradictions"])
     return plan
+
+
+def _evidence_intake_problems(entry: dict, target: dict | None = None) -> list[str]:
+    """v2.7.0: problems with an intake entry's evidence fields (aea_evidence.py's schema) and provenance keys; on success a
+    text `evidence_as_of` in `target` (the entry itself by default) becomes a date, as YAML writes one."""
+    target = entry if target is None else target
+    problems = core.aea_evidence.field_problems(entry) + core.provenance_problems(entry)
+    if not problems and isinstance(target.get("evidence_as_of"), str):
+        target["evidence_as_of"] = core.aea_evidence.parse_iso_date(target["evidence_as_of"])
+    return problems
 
 
 def require_clean_model(repository: Path, pack: core.RulePack, model: core.Model, findings: list, command: str):
@@ -660,10 +695,21 @@ def archive_model(repository: Path, prefix: str, now) -> Path:
     return folder
 
 
-def apply_intake(repository: Path, pack: core.RulePack, model: core.Model, plan: dict, dry_run: bool, prefix: str, result: dict, gates: bool = False) -> int:
+def apply_intake(repository: Path, pack: core.RulePack, model: core.Model, plan: dict, dry_run: bool, prefix: str, result: dict, gates: bool = False,
+                 fail_on_contradictions: bool = False) -> int:
     """Checks the merged model against the rule pack; writes the changed layer files (after archiving model/) unless it fails or
-    this is a dry run. Fills in `result` and prints it."""
+    this is a dry run. Fills in `result` and prints it. v2.7.0: a plan's `contradictions` are always reported; with
+    `fail_on_contradictions` any of them refuses the intake (exit 1) and nothing is written."""
     import datetime as dt
+    if plan.get("contradictions"):
+        result["contradictions"] = plan["contradictions"]
+        result["contradictions_summary"] = {k: v for k, v in core.summarize_contradictions(plan["contradictions"]).items() if k != "items"}
+        if fail_on_contradictions:
+            result["ok"] = False
+            result["reason"] = (f"the source contradicts the model on {len(plan['contradictions'])} high-signal fact(s); resolve them "
+                                "in the source or the model, or ingest without --strict-contradictions; nothing was written")
+            print(json.dumps(core.with_pack_warning(result, pack), indent=2, default=str))
+            return 1
     after: list = []
     merged = core.model_from_files(repository, plan["files"], model.manifest, pack, after)
     core.run_checks(merged, pack, None, after)
@@ -712,7 +758,9 @@ def run_ingest(args) -> int:
                           "duplicates": len(plan["duplicates"]), "ids_normalized": len(plan["normalized"]), "relationships_added": len(plan["relationships_added"]),
                           "relationships_skipped": len(plan["relationships_skipped"]), "open_questions_added": len(plan["open_questions_added"]),
                           "open_questions_skipped": len(plan["open_questions_skipped"]), "types_resolved": len(plan["types_resolved"]),
-                          "ambiguous": len(plan["ambiguous"]), "ambiguous_skipped": sum(1 for a in plan["ambiguous"] if a["action"] == "skipped")},
-              **{k: plan[k] for k in ("added", "updated", "unchanged", "duplicates", "normalized", "types_resolved", "ambiguous",
+                          "ambiguous": len(plan["ambiguous"]), "ambiguous_skipped": sum(1 for a in plan["ambiguous"] if a["action"] == "skipped"),
+                          "contradictions": len(plan["contradictions"])},
+              **{k: plan[k] for k in ("added", "updated", "unchanged", "duplicates", "normalized", "types_resolved", "ambiguous", "contradictions",
                                       "relationships_added", "relationships_skipped", "open_questions_added", "open_questions_skipped")}}
-    return apply_intake(repository, pack, model, plan, args.dry_run, "pre-ingest", result)
+    return apply_intake(repository, pack, model, plan, args.dry_run, "pre-ingest", result,
+                        fail_on_contradictions=bool(getattr(args, "strict_contradictions", False)))

@@ -68,7 +68,7 @@ Commands, each printing one JSON object on stdout:
             requests), to --out as a .md file or folder, default <repository>/handoff/. A Phase H change request
             (CR<n>) is open unless its status is implemented or rejected; a work package's handoff lists those it
             implements (`implemented by`) or that apply to (`applies to`) an element in its scope
-  ingest    --source <file.json|file.csv> [--dry-run]: discovery findings (elements, relationships, open questions)
+  ingest    --source <file.json|file.csv> [--dry-run] [--strict-contradictions]: discovery findings (elements, relationships, open questions)
             merged into model/*.yaml with ids normalized or derived, duplicates by id or by type and name updated
             rather than added, and relationship ends resolved by id or name; the merged model must pass `check` or
             nothing is written. --dry-run prints the plan, a YAML diff and the check, and writes nothing
@@ -2528,6 +2528,29 @@ class IntakeError(InputError):
         self.problems = problems
 
 
+CONTRADICTIONS_SCRIPT = Path(__file__).resolve().parent / "aea_contradictions.py"  # v2.7 evidence-aware intake contradictions
+
+
+def load_contradictions_module():
+    """aea_contradictions.py beside this script, loaded once under the name `aea_contradictions` (pure: it imports nothing of ours)."""
+    if "aea_contradictions" in sys.modules and getattr(sys.modules["aea_contradictions"], "__file__", None) == str(CONTRADICTIONS_SCRIPT):
+        return sys.modules["aea_contradictions"]
+    spec = importlib.util.spec_from_file_location("aea_contradictions", CONTRADICTIONS_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# The v2.7.0 contradiction detection `ingest` uses (high-signal element facts, relationship basis/access/evidence) lives in
+# aea_contradictions.py beside this script. It is pure (no `bind`); aea_ingest.py reads it through `core`. Its public
+# names are re-exported here.
+aea_contradictions = load_contradictions_module()
+from aea_contradictions import (  # noqa: E402  (re-exports)
+    HIGH_SIGNAL_ELEMENT_FIELDS, RELATIONSHIP_COMPARED_FIELDS, INTAKE_EVIDENCE_KEYS, INTAKE_PROVENANCE_KEYS, CONTRADICTION_KINDS,
+    provenance_problems, provenance_of, detect_element_contradictions, detect_relationship_contradictions, contradiction_key,
+    sort_contradictions, contradiction_subject, summarize_contradictions, contradictions_markdown,
+)
 INGEST_SCRIPT = Path(__file__).resolve().parent / "aea_ingest.py"  # v2.5 discovery intake and the intake helpers it shares
 
 
@@ -2700,6 +2723,8 @@ def main(argv=None) -> int:
     ingest.add_argument("--rule-pack")
     ingest.add_argument("--source", required=True, help="JSON (or YAML) {source?, elements, relationships, open_questions}, or CSV with one record a row")
     ingest.add_argument("--dry-run", action="store_true", help="preview the additions, updates and duplicates with a YAML diff and the post-merge check; write nothing")
+    ingest.add_argument("--strict-contradictions", action="store_true", help="v2.7: refuse the intake (exit 1, nothing written) when the source contradicts the model "
+                        "on a high-signal fact (owner, lifecycle, trust_zone, criticality, data_classification, pii, sunset_date, time_quadrant; relationship basis, access, evidence)")
     archimate_import = sub.add_parser("import-archimate", help="merge an Open Group ArchiMate® Model Exchange File (3.0, 3.1 or 3.2) into model/*.yaml, checked against the rule pack")
     archimate_import.add_argument("source", metavar="path.xml", help="the exchange file, such as one `export --format archimate-xml` or Archi wrote")
     archimate_import.add_argument("--repository", required=True)
