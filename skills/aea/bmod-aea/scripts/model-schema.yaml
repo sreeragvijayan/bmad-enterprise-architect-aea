@@ -14,6 +14,12 @@ elements:
   - id: ou-retail-banking  # kebab-case, unique across the whole repository; relationships use it
     type: Organization Unit  # a TOGAF® entity name
     name: Retail Banking
+    # aliases: [Retail Division, Personal Banking]  # optional (v2.6.0): other names this element is known by in brownfield
+                           # sources; a list of non-empty text (anything else is a schema error). `ingest` matches an
+                           # incoming element by id, then by a unique name or alias of the same type; an entry matching
+                           # two or more elements is listed as ambiguous and not merged. `check` warns `alias-conflict`
+                           # when two elements of one type share an alias, or an alias is another same-type element's
+                           # name. Distinct from the rule pack's `entity_aliases`, which rename entity types.
     description: Serves personal customers through branches and digital channels.
     source: "Architecture Vision, Stakeholders, S5"  # input section and label; "assumption" when inferred
     order: 1               # whole number; required on a value stream stage, unique within its stream

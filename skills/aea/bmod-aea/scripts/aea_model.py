@@ -932,7 +932,7 @@ class Model:
             problems.append(f"`gap` is {element['gap']!r}; use one of {', '.join(GAP_STATUSES)}")
         sensitivity_errors, sensitivity_warnings = sensitivity_problems(element) if not attribute_problems(element) else ([], [])
         problems += attribute_problems(element) + initiative_problems(element) + business_field_problems(element) + s2e_problems(element)
-        problems += sensitivity_errors
+        problems += sensitivity_errors + alias_problems(element)  # v2.6.0 optional `aliases` (aea_ingest.py)
         if problems:
             findings.append(finding("error", "schema", "; ".join(problems), file=file, element=eid))
             return
@@ -2553,6 +2553,9 @@ from aea_ingest import (  # noqa: E402  (re-exports)
     slug, derived_id, read_intake, csv_cell, csv_intake, model_index, layer_data, relationship_signature,
     existing_relationships, where, merge_fields, Resolver, plan_ingest, require_clean_model, yaml_preview,
     archive_model, apply_intake, run_ingest,
+    # v2.6.0 brownfield reconciliation: entity-alias types, element `aliases`, identity matching and ambiguity
+    CSV_ALIAS_SEPARATOR, IDENTITY_AMBIGUITY_KINDS, ALIAS_CONFLICT_RULE, ident_key, norm_type, type_resolver, alias_list,
+    alias_problems, IdentityIndex, identity_index, merge_aliases, alias_conflicts,
 )
 
 

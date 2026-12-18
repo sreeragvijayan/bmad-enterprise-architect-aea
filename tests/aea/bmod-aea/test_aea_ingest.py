@@ -28,6 +28,9 @@ INGEST_PUBLIC = (
     "slug", "derived_id", "read_intake", "csv_cell", "csv_intake", "model_index", "layer_data", "relationship_signature",
     "existing_relationships", "where", "merge_fields", "Resolver", "plan_ingest", "require_clean_model", "yaml_preview",
     "archive_model", "apply_intake", "run_ingest",
+    # v2.6.0 slice 4 (brownfield reconciliation): entity-alias types, element `aliases`, identity matching and ambiguity
+    "CSV_ALIAS_SEPARATOR", "IDENTITY_AMBIGUITY_KINDS", "ALIAS_CONFLICT_RULE", "ident_key", "norm_type", "type_resolver",
+    "alias_list", "alias_problems", "IdentityIndex", "identity_index", "merge_aliases", "alias_conflicts",
 )
 # the intake helpers aea_xml.py (import-archimate) reads through `core`
 XML_INTAKE_HELPERS = ("Resolver", "apply_intake", "slug", "derived_id", "layer_data", "merge_fields", "model_index",
@@ -36,7 +39,7 @@ XML_INTAKE_HELPERS = ("Resolver", "apply_intake", "slug", "derived_id", "layer_d
 
 class IngestFacadeTest(unittest.TestCase):
     def test_moved_names_are_re_exported_by_identity(self):
-        self.assertEqual(len(INGEST_PUBLIC), 26)
+        self.assertEqual(len(INGEST_PUBLIC), 38)
         for public in INGEST_PUBLIC:
             self.assertIs(getattr(aea_model, public), getattr(aea_ingest, public), public)
         self.assertIs(aea_model.aea_ingest, sys.modules["aea_ingest"])
@@ -81,7 +84,7 @@ class IngestFacadeTest(unittest.TestCase):
     def test_module_size_and_line_endings(self):
         raw = INGEST_SCRIPT.read_bytes()
         self.assertNotIn(b"\r", raw)
-        self.assertTrue(420 <= raw.count(b"\n") <= 520, raw.count(b"\n"))
+        self.assertTrue(650 <= raw.count(b"\n") <= 800, raw.count(b"\n"))  # v2.6.0 slice 4 adds the reconciliation helpers
         for path in (Path(aea_model.__file__), BMOD_TOML, Path(__file__), base.ROOT / "README.md"):
             self.assertNotIn(b"\r", path.read_bytes(), path)
 

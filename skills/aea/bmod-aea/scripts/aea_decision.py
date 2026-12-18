@@ -239,7 +239,8 @@ def _dispensation_view(elements: dict, label, today: dt.date, horizon_days: int)
     if not (isinstance(label, str) and label.strip()):
         return None
     cited = sorted(adr.dispensations_cited(elements, label), key=_natural)
-    states = [(cid, *adr._dispensation_state(elements[cid], today)) for cid in cited]
+    statuses = {cid: adr.dispensation_status(elements[cid], today) for cid in cited}
+    states = [(cid, statuses[cid]["state"], statuses[cid]["expires"]) for cid in cited]
     if not states:
         return {"label": label, "state": "missing", "expires": None, "cited": []}
     order = {"active": 0, "requested": 1, "expired": 2, "closed": 3}
@@ -265,11 +266,11 @@ def governance_view(model, adr_ids, today=None, baseline=None, horizon_days: int
         if aid not in wanted or aid in seen:
             continue
         seen.add(aid)
-        conflicts = sorted(adr._as_ids(record.get("conflicts_with")) or [], key=_natural)
+        conflicts = sorted(adr.as_ids(record.get("conflicts_with")) or [], key=_natural)
         dispensation = _dispensation_view(elements, record.get("dispensation"), today, horizon_days)
         covered = dispensation is not None and dispensation["state"] in adr.DISPENSATION_COVER_STATES
         rows.append({"id": aid, "title": record.get("title"), "status": record.get("status"),
-                     "governs": sorted(adr._as_ids(record.get("governs")) or [], key=_natural), "conflicts_with": conflicts,
+                     "governs": sorted(adr.as_ids(record.get("governs")) or [], key=_natural), "conflicts_with": conflicts,
                      "dispensation": dispensation, "review_required": aid in due,
                      "departs_without_cover": bool(conflicts) and record.get("status") in adr.ADR_ACTIVE_STATUSES and not covered})
     rows.sort(key=lambda r: _natural(r["id"]))

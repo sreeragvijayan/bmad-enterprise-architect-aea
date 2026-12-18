@@ -284,7 +284,7 @@ def plan_decisions(model: core.Model, pack: core.RulePack, data, label: str, tod
                 changes[key] = {"from": item.get(key), "to": value}
                 item[key] = value
         for key, ids in (("governs", governs), ("principles", principles)):
-            have = adr_module._as_ids(item.get(key)) or []
+            have = adr_module.as_ids(item.get(key)) or []
             new = [i for i in ids if i not in have]
             if new:
                 changes[key] = {"from": item.get(key), "to": have + new}

@@ -9,6 +9,16 @@ checks the merged model against the rule pack and writes only the changed layer 
 history/ (`archive_model`), or shows a unified diff on a dry run (`yaml_preview`). The `ingest-decision` return receipts
 in aea_receipts.py reuse these helpers, as does `import-archimate` in aea_xml.py.
 
+v2.6.0 brownfield reconciliation: an element's `type` may be one of the rule pack's `entity_aliases` (or a TOGAF® entity
+name written in another case or with `_`/`-`), resolved by `type_resolver` and listed in the plan's `types_resolved`. A model
+element may carry `aliases` (other names it is known by, distinct from the pack's `entity_aliases`); `identity_index`
+indexes each existing element by type and `ident_key` of its name and aliases, so an incoming element is matched by id,
+then by a unique same-type name or alias. An entry matching two or more same-type elements is not merged: it is listed in
+`ambiguous` (`multiple_matches`, skipped, with the relationships and open questions that name it). A new element that only
+shares a name with an element of another type (`cross_type`), or whose derived id belongs to another type and is given a
+`-<n>` suffix (`id_collision`), is added and listed in `ambiguous` too. `alias_problems` (the schema of `aliases`, read when
+the model loads) and `alias_conflicts` (the `alias-conflict` warnings `check` reports) are the matching model checks.
+
 Extracted from aea_model.py in v2.5.0 without a change in behaviour. `core` is the aea_model namespace (its helper
 functions and constants), bound once by `bind` so this module never imports aea_model. `IntakeError` stays in
 aea_model.py (it subclasses `InputError` when that module loads) and is read here as `core.IntakeError`. aea_model
@@ -47,13 +57,16 @@ def bind(namespace) -> None:
 # ---------------------------------------------------------------- inbound intake: ingest (v1.5)
 
 INTAKE_TOP_KEYS = {"source", "description", "elements", "relationships", "open_questions"}
-INTAKE_ELEMENT_KEYS = {"id", "type", "name", "description", "source", "gap", "gap_note", "attributes", "initiative", "initiatives", "order"}
+INTAKE_ELEMENT_KEYS = {"id", "type", "name", "aliases", "description", "source", "gap", "gap_note", "attributes", "initiative", "initiatives", "order"}
 INTAKE_RELATIONSHIP_KEYS = {"source", "from", "type", "relationship", "target", "to", "label", "basis", "access", "attributes", "initiative", "initiatives"}
 INTAKE_QUESTION_KEYS = {"about", "question", "owner", "change_request", "initiative", "initiatives"}
-INTAKE_CSV_COLUMNS = {"record", "id", "type", "name", "description", "source", "gap", "gap_note", "initiative", "order",
+INTAKE_CSV_COLUMNS = {"record", "id", "type", "name", "aliases", "description", "source", "gap", "gap_note", "initiative", "order",
                       "from", "relationship", "to", "label", "basis", "access", "about", "question", "owner"}
 INTAKE_RECORDS = ("element", "relationship", "open_question")
 INTAKE_HISTORY = "history"
+CSV_ALIAS_SEPARATOR = ";"  # v2.6.0: the `aliases` CSV column holds several aliases separated by this
+IDENTITY_AMBIGUITY_KINDS = ("multiple_matches", "cross_type", "id_collision")  # v2.6.0: the `kind` of an `ambiguous` plan entry
+ALIAS_CONFLICT_RULE = "alias-conflict"  # v2.6.0: the `check` rule for element aliases that make ingest matching ambiguous
 TYPE_PREFIXES = {
     "Business Capability": "cap", "Value Stream": "vs", "Course of Action": "coa", "Stakeholder": "stk", "Driver": "drv", "Goal": "goal",
     "Objective": "obj", "Principle": "pr", "Requirement": "req", "Constraint": "con", "Assessment": "asm", "Organization Unit": "ou",
@@ -131,6 +144,8 @@ def csv_intake(text: str, path: Path) -> dict:
         attrs = {k.split(".", 1)[1]: csv_cell(row.pop(k)) for k in list(row) if k.startswith(("attr.", "attributes."))}
         if record == "element":
             entry = {k: (csv_cell(v) if k == "order" else v) for k, v in row.items()}
+            if "aliases" in entry:
+                entry["aliases"] = [a.strip() for a in entry["aliases"].split(CSV_ALIAS_SEPARATOR) if a.strip()]
             if attrs:
                 entry["attributes"] = attrs
             entry["_row"] = n
@@ -158,6 +173,163 @@ def model_index(files: dict) -> tuple[dict, dict]:
                 if isinstance(item.get("name"), str):
                     by_name.setdefault((item.get("type"), item["name"].strip().casefold()), item["id"])
     return by_id, by_name
+
+
+# ---------------------------------------------------------------- brownfield reconciliation (v2.6.0)
+
+def ident_key(text) -> str:
+    """The key an element name or alias is matched by: its text stripped and case-folded (as `model_index` folds names)."""
+    return str(text).strip().casefold()
+
+
+def norm_type(text) -> str:
+    """An entity type name for a lenient match: case-folded, with runs of spaces, `_` and `-` read as one space."""
+    return re.sub(r"[\s_-]+", " ", str(text)).strip().casefold()
+
+
+def type_resolver(pack: core.RulePack):
+    """A function from an intake `type` to (TOGAF® entity or None, how it was resolved or None, problem or None).
+
+    The first match wins: the entity name as written (resolved by nothing); one of the pack's `entity_aliases` as written
+    (`entity_aliases`); the entity name in another case or spacing (`normalized`); an entity alias in another case or
+    spacing (`entity_aliases`). An entity name always wins over an alias spelt the same way. A lenient spelling that fits
+    aliases of two different entities is a problem, not a guess. Neither: (None, None, None)."""
+    canonical = set(pack.elements) | set(pack.unmapped)
+    aliases = getattr(pack, "entity_aliases", None) or {}
+    by_norm, alias_norm = defaultdict(set), defaultdict(set)
+    for entity in canonical:
+        by_norm[norm_type(entity)].add(entity)
+    for alias, entity in aliases.items():
+        alias_norm[norm_type(alias)].add(entity)
+
+    def resolve(type_):
+        if type_ in canonical:
+            return type_, None, None
+        if type_ in aliases:
+            return aliases[type_], "entity_aliases", None
+        key = norm_type(type_)
+        for found, via in ((by_norm.get(key, set()), "normalized"), (alias_norm.get(key, set()), "entity_aliases")):
+            if len(found) == 1:
+                return next(iter(found)), via, None
+            if len(found) > 1:
+                return None, None, f"`type` {type_!r} could be {', '.join(sorted(found))}; use the TOGAF® entity name"
+        return None, None, None
+    return resolve
+
+
+def alias_list(value) -> list[str]:
+    """Element aliases as stripped text, in order, repeats (by `ident_key`) and empty or non-text items left out; one
+    alias given as text is a list of one; [] when absent."""
+    items = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+    out, held = [], set()
+    for alias in items:
+        if isinstance(alias, str) and alias.strip() and ident_key(alias) not in held:
+            held.add(ident_key(alias))
+            out.append(alias.strip())
+    return out
+
+
+def alias_problems(item: dict, allow_text: bool = False) -> list[str]:
+    """Schema problems of an element's optional `aliases`: a list of non-empty text (an intake source may give one as
+    text, `allow_text`). Absent or null: none."""
+    value = item.get("aliases")
+    if value is None or (allow_text and isinstance(value, str) and value.strip()):
+        return []
+    if not isinstance(value, list) or any(not isinstance(a, str) or not a.strip() for a in value):
+        return ["`aliases` must be a list of non-empty text" + (" (or one alias as text)" if allow_text else "")]
+    return []
+
+
+class IdentityIndex:
+    """Element identity keys (`ident_key` of each name and alias): (type, key) -> {id: "name" | "alias"} and
+    key -> {(type, id)} across types. An element held by both its name and an alias under one key counts as `name`."""
+
+    def __init__(self):
+        self.by_key: dict = defaultdict(dict)
+        self.by_key_any: dict = defaultdict(set)
+
+    def add(self, eid: str, item: dict) -> None:
+        type_ = item.get("type")
+        if isinstance(item.get("name"), str) and item["name"].strip():
+            self._put(type_, ident_key(item["name"]), eid, "name")
+        if isinstance(item.get("aliases"), list):
+            for alias in alias_list(item["aliases"]):
+                self._put(type_, ident_key(alias), eid, "alias")
+
+    def _put(self, type_, key: str, eid: str, how: str) -> None:
+        held = self.by_key[(type_, key)]
+        if held.get(eid) != "name":
+            held[eid] = how
+        self.by_key_any[key].add((type_, eid))
+
+    def same_type(self, type_, keys) -> dict:
+        """{id: "name" | "alias"} for every element of `type_` any of `keys` names."""
+        found: dict = {}
+        for key in keys:
+            for eid, how in self.by_key.get((type_, key), {}).items():
+                if found.get(eid) != "name":
+                    found[eid] = how
+        return found
+
+    def other_types(self, type_, keys) -> list[tuple]:
+        """Sorted (type, id) of the elements of other types any of `keys` names."""
+        return sorted({(t, e) for key in keys for t, e in self.by_key_any.get(key, ()) if t != type_}, key=lambda p: (str(p[0]), p[1]))
+
+    def matched_by(self, type_, eid: str, keys) -> str:
+        """`name` when one of `keys` is the element's name, else `alias`."""
+        return "name" if any(self.by_key.get((type_, key), {}).get(eid) == "name" for key in keys) else "alias"
+
+
+def identity_index(files: dict) -> IdentityIndex:
+    """The identity index of the elements in raw layer files (the first element of each id, as `model_index` keeps)."""
+    index, done = IdentityIndex(), set()
+    for data in files.values():
+        for item in (data.get("elements") or []) if isinstance(data, dict) else []:
+            if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] not in done:
+                done.add(item["id"])
+                index.add(item["id"], item)
+    return index
+
+
+def merge_aliases(target: dict, incoming) -> dict | None:
+    """Appends to `target`'s `aliases` each incoming alias it does not hold yet (nor has as its name); {from, to} when
+    that changed anything, else None. Existing aliases keep their order."""
+    before = target.get("aliases") if isinstance(target.get("aliases"), list) else None
+    held = {ident_key(a) for a in alias_list(before)}
+    if isinstance(target.get("name"), str):
+        held.add(ident_key(target["name"]))
+    add = [a for a in alias_list(incoming) if ident_key(a) not in held]
+    if not add:
+        return None
+    target["aliases"] = list(before or []) + add
+    return {"from": before, "to": target["aliases"]}
+
+
+def alias_conflicts(model: core.Model) -> list[dict]:
+    """`alias-conflict` warnings (none when no element carries `aliases`): an alias two elements of one type share, or an
+    alias that is the name of another element of the same type. Either leaves `ingest` unable to match that text to one
+    element. Aliases shared across types are not reported."""
+    names, holders = defaultdict(set), defaultdict(dict)
+    for eid, el in model.elements.items():
+        if isinstance(el.get("name"), str) and el["name"].strip():
+            names[(el.get("type"), ident_key(el["name"]))].add(eid)
+        if isinstance(el.get("aliases"), list):
+            for alias in alias_list(el["aliases"]):
+                holders[(el.get("type"), ident_key(alias))].setdefault(eid, alias)
+    findings = []
+    for (type_, key), held in sorted(holders.items(), key=lambda kv: (str(kv[0][0]), kv[0][1])):
+        ids = sorted(held)
+        named = sorted(names.get((type_, key), set()) - set(ids))
+        for eid in ids:
+            file = model.elements[eid].get("_file")
+            others = [o for o in ids if o != eid]
+            if others:
+                findings.append(core.finding("warning", ALIAS_CONFLICT_RULE, f"alias {held[eid]!r} is also an alias of {', '.join(others)} ({type_}); "
+                                             "`ingest` cannot match it to one element", file=file, element=eid))
+            if named:
+                findings.append(core.finding("warning", ALIAS_CONFLICT_RULE, f"alias {held[eid]!r} is the name of {', '.join(named)} ({type_}); "
+                                             "`ingest` cannot match it to one element", file=file, element=eid))
+    return findings
 
 
 def layer_data(files: dict, layer: str) -> dict:
@@ -241,10 +413,14 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
         sections[section] = items
     default_source = data.get("source") if isinstance(data.get("source"), str) and data["source"].strip() else f"Discovery intake, {label}"
     files = copy.deepcopy(model.files)
-    by_id, by_name = model_index(files)
+    by_id, _ = model_index(files)
+    identity = identity_index(files)  # v2.6.0: the model's elements as they were before this source, by name and alias
+    resolve_type = type_resolver(pack)
     plan = {"files": files, "changed": set(), "added": [], "updated": [], "unchanged": [], "normalized": [], "duplicates": [],
+            "types_resolved": [], "ambiguous": [],
             "relationships_added": [], "relationships_skipped": [], "open_questions_added": [], "open_questions_skipped": []}
     aliases, names, seen = {}, defaultdict(set), {}
+    skipped_refs, skipped_names = {}, {}  # the ids and names of entries skipped as ambiguous -> where they are in the source
     for eid, (_, item) in by_id.items():
         if isinstance(item.get("name"), str):
             names[item["name"].strip().casefold()].add(eid)
@@ -257,20 +433,32 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
         bad = [k for k in entry if k not in INTAKE_ELEMENT_KEYS]
         bad_problems = [f"{at}: key {k!r} is not an element key; use {', '.join(sorted(INTAKE_ELEMENT_KEYS))}" for k in bad]
         type_, label_ = entry.get("type"), entry.get("name")
+        written_type, via = type_, None
         if not isinstance(type_, str) or not type_.strip():
             bad_problems.append(f"{at}: `type` is required (a TOGAF® entity name; `aea_model.py rules --entities` lists them)")
-        elif type_ in pack.unmapped:
-            bad_problems.append(f"{at}: {type_} has no ArchiMate® element type; model it as {pack.unmapped[type_]['model_as']}")
-        elif type_ not in pack.elements:
-            bad_problems.append(f"{at}: {type_!r} is not a TOGAF® entity type in the rule pack (`aea_model.py rules --entities` lists them)")
+        else:
+            resolved, via, type_problem = resolve_type(type_)
+            if type_problem:
+                bad_problems.append(f"{at}: {type_problem}")
+            elif resolved is None:
+                bad_problems.append(f"{at}: {type_!r} is not a TOGAF® entity type in the rule pack (`aea_model.py rules --entities` lists them)")
+            elif resolved in pack.unmapped:
+                named = f"{resolved}" if via is None else f"{type_!r} ({resolved}, by {via.replace('_', ' ')})"
+                bad_problems.append(f"{at}: {named} has no ArchiMate® element type; model it as {pack.unmapped[resolved]['model_as']}")
+            else:
+                type_ = resolved
         if not isinstance(label_, str) or not label_.strip():
             bad_problems.append(f"{at}: `name` is required")
         bad_problems += [f"{at}: {p}" for p in core.bad_fields(entry, strings=("id", "description", "source", "gap", "gap_note"), integers=("order",)) + core.attribute_problems(entry) + core.initiative_problems(entry)]
+        bad_problems += [f"{at}: {p}" for p in alias_problems(entry, allow_text=True)]
         if entry.get("gap") is not None and entry["gap"] not in core.GAP_STATUSES:
             bad_problems.append(f"{at}: `gap` is {entry['gap']!r}; use one of {', '.join(core.GAP_STATUSES)}")
         if bad_problems:
             problems += bad_problems
             continue
+        if via:
+            plan["types_resolved"].append({"at": at, "from": written_type, "to": type_, "via": via})
+        incoming_aliases = [a for a in alias_list(entry.get("aliases")) if ident_key(a) != ident_key(label_)]
         raw_id = entry.get("id")
         eid = slug(raw_id) if raw_id else derived_id(type_, label_)
         if not eid:
@@ -281,30 +469,61 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
         if eid in seen:
             plan["duplicates"].append({"id": eid, "existing": seen[eid], "reason": "listed more than once in the source; the first entry is kept"})
             continue
-        existing = None
+        existing, collision, rename = None, None, True
         if eid in by_id:
             if by_id[eid][1].get("type") != type_:
                 if raw_id:
                     problems.append(f"{at}: id {eid!r} is already a {by_id[eid][1].get('type')} in model/{by_id[eid][0]}.yaml; give this {type_} another id")
                     continue
+                collision = {"id": eid, "type": by_id[eid][1].get("type")}
                 n = 2
                 while f"{eid}-{n}" in by_id:
                     n += 1
                 eid = f"{eid}-{n}"
             else:
                 existing = eid
+        keys = list(dict.fromkeys(ident_key(k) for k in [label_, *incoming_aliases]))
         if existing is None:
-            match = by_name.get((type_, label_.strip().casefold()))
-            if match:
-                plan["duplicates"].append({"id": eid, "existing": match, "reason": f"a {type_} named {label_.strip()!r} is already in the model"})
-                existing = match
+            candidates = identity.same_type(type_, keys)
+            if len(candidates) > 1:
+                plan["ambiguous"].append({"at": at, "type": type_, "name": label_.strip(), "kind": "multiple_matches", "action": "skipped",
+                                          "candidates": [{"id": c, "matched_by": candidates[c]} for c in sorted(candidates)],
+                                          "reason": f"matches {len(candidates)} existing {type_} elements by name or alias; give `id` to choose one"})
+                for ref in {raw_id, eid} - {None, ""}:
+                    skipped_refs.setdefault(ref, at)
+                skipped_names.setdefault(ident_key(label_), at)
+                continue
+            if candidates:
+                match = next(iter(candidates))
+                how = identity.matched_by(type_, match, [ident_key(label_)])
+                classic = how == "name"  # the incoming name is the element's name: matched as before v2.6.0
+                reason = (f"a {type_} named {label_.strip()!r} is already in the model" if classic
+                          else f"the {type_} {match!r} is already in the model and known by {label_.strip()!r} or one of the source's aliases")
+                plan["duplicates"].append({"id": eid, "existing": match, "reason": reason, "matched_by": "name" if classic else "alias"})
+                existing, rename = match, classic
+                if not classic and ident_key(label_) != ident_key(by_id[match][1].get("name", "")):
+                    incoming_aliases.append(label_.strip())  # matched by an alias: keep the element's name, learn the source's
+        if existing is None:
+            others = identity.other_types(type_, keys)
+            if others:
+                plan["ambiguous"].append({"at": at, "id": eid, "type": type_, "name": label_.strip(), "kind": "cross_type", "action": "added",
+                                          "candidates": [{"id": e, "type": t, "matched_by": identity.matched_by(t, e, keys)} for t, e in others],
+                                          "reason": f"no {type_} has this name or alias, but {len(others)} element(s) of another type do; added as a new {type_}"})
+            if collision:
+                plan["ambiguous"].append({"at": at, "id": eid, "type": type_, "name": label_.strip(), "kind": "id_collision", "action": "added",
+                                          "collides_with": collision,
+                                          "reason": f"the derived id {collision['id']!r} is already a {collision['type']}; this {type_} was given {eid!r}"})
         if raw_id:
             aliases[raw_id] = existing or eid
         aliases[eid] = existing or eid
         seen[eid] = existing or eid
         if existing:
             layer, item = by_id[existing]
-            changes = merge_fields(item, entry, ("name", "description", "source", "gap", "gap_note", "order", "initiative", "initiatives", "attributes"))
+            fields = ("name",) * rename + ("description", "source", "gap", "gap_note", "order", "initiative", "initiatives", "attributes")
+            changes = merge_fields(item, entry, fields)
+            alias_change = merge_aliases(item, incoming_aliases)
+            if alias_change:
+                changes["aliases"] = alias_change
             if changes:
                 plan["updated"].append({"id": existing, "type": type_, "layer": layer, "changes": changes})
                 plan["changed"].add(layer)
@@ -313,6 +532,8 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
             continue
         layer = pack.elements[type_]["layer"]
         item = {"id": eid, "type": type_, "name": label_.strip()}
+        if incoming_aliases:
+            item["aliases"] = incoming_aliases
         for key in ("description", "order", "gap", "gap_note", "initiative", "initiatives", "attributes"):
             if entry.get(key) not in (None, "", {}, []):
                 item[key] = entry[key]
@@ -323,6 +544,13 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
         plan["added"].append({"id": eid, "type": type_, "name": item["name"], "layer": layer})
         plan["changed"].add(layer)
     resolve = Resolver(by_id, aliases, {n: next(iter(ids)) for n, ids in names.items() if len(ids) == 1})
+
+    def skipped_entry(ref):
+        """Where in the source the ambiguous (skipped) entry an unresolved reference names is, else None."""
+        if not isinstance(ref, str) or not ref.strip():
+            return None
+        return skipped_refs.get(ref) or skipped_refs.get(slug(ref)) or skipped_names.get(ident_key(ref))
+
     known = existing_relationships(files)
     for i, entry in enumerate(sections["relationships"]):
         at = where(entry, "relationships", i) if isinstance(entry, dict) else f"relationships[{i}]"
@@ -336,8 +564,11 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
         if typ not in core.RELATIONSHIP_TYPES:
             bad.append(f"{at}: relationship type {typ!r} is not one of {', '.join(sorted(core.RELATIONSHIP_TYPES))}")
         s, t = resolve(s_ref), resolve(t_ref)
+        held_back = []  # ends that name an entry skipped as ambiguous: the relationship is skipped, not refused
         for end, ref, found in (("source", s_ref, s), ("target", t_ref, t)):
-            if found is None:
+            if found is None and skipped_entry(ref):
+                held_back.append(f"{end} {ref!r} is the ambiguous entry {skipped_entry(ref)}")
+            elif found is None:
                 bad.append(f"{at}: {end} {ref!r} is not an element id or unique name in the model or the source")
         rel = {"source": s, "type": typ, "target": t, **{k: entry[k] for k in ("label", "basis", "access", "attributes", "initiative", "initiatives") if entry.get(k) not in (None, "", {}, [])}}
         bad += [f"{at}: {p}" for p in core.bad_fields(rel, strings=("label", "basis", "access")) + core.attribute_problems(rel) + core.initiative_problems(rel)]
@@ -345,6 +576,10 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
             bad.append(f"{at}: `basis` is {rel['basis']!r}; use one of {', '.join(core.RELATIONSHIP_BASES)}")
         if bad:
             problems += bad
+            continue
+        if held_back:
+            plan["relationships_skipped"].append({"relationship": f"{s or s_ref} -[{typ}{':' + rel['label'] if rel.get('label') else ''}]-> {t or t_ref}",
+                                                  "reason": f"refers to an ambiguous element: {'; '.join(held_back)}"})
             continue
         text = f"{s} -[{typ}{':' + rel['label'] if rel.get('label') else ''}]-> {t}"
         if relationship_signature(rel) in known:
@@ -367,10 +602,14 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
         bad += [f"{at}: {p}" for p in core.bad_fields(entry, strings=("about", "question", "owner", "change_request"), required=("question",)) + core.initiative_problems(entry)]
         about = entry.get("about", "model")
         target = "model" if about == "model" else resolve(about)
-        if target is None:
+        if target is None and not skipped_entry(about):
             bad.append(f"{at}: about {about!r} is not an element id or unique name in the model or the source")
         if bad:
             problems += bad
+            continue
+        if target is None:
+            plan["open_questions_skipped"].append({"about": about, "question": entry["question"],
+                                                   "reason": f"refers to an ambiguous element: the entry {skipped_entry(about)}"})
             continue
         key = (target, entry["question"].strip().casefold())
         if key in asked:
@@ -472,7 +711,8 @@ def run_ingest(args) -> int:
               "summary": {"elements_added": len(plan["added"]), "elements_updated": len(plan["updated"]), "elements_unchanged": len(plan["unchanged"]),
                           "duplicates": len(plan["duplicates"]), "ids_normalized": len(plan["normalized"]), "relationships_added": len(plan["relationships_added"]),
                           "relationships_skipped": len(plan["relationships_skipped"]), "open_questions_added": len(plan["open_questions_added"]),
-                          "open_questions_skipped": len(plan["open_questions_skipped"])},
-              **{k: plan[k] for k in ("added", "updated", "unchanged", "duplicates", "normalized", "relationships_added", "relationships_skipped",
-                                      "open_questions_added", "open_questions_skipped")}}
+                          "open_questions_skipped": len(plan["open_questions_skipped"]), "types_resolved": len(plan["types_resolved"]),
+                          "ambiguous": len(plan["ambiguous"]), "ambiguous_skipped": sum(1 for a in plan["ambiguous"] if a["action"] == "skipped")},
+              **{k: plan[k] for k in ("added", "updated", "unchanged", "duplicates", "normalized", "types_resolved", "ambiguous",
+                                      "relationships_added", "relationships_skipped", "open_questions_added", "open_questions_skipped")}}
     return apply_intake(repository, pack, model, plan, args.dry_run, "pre-ingest", result)

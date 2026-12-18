@@ -128,7 +128,7 @@ def adr_number(adr_id) -> int | None:
     return int(adr_id[3:]) if isinstance(adr_id, str) and ADR_ID.match(adr_id) else None
 
 
-def _adr_sort_key(adr_id) -> tuple:
+def adr_sort_key(adr_id) -> tuple:
     """Well-formed ids by number (ADR2 before ADR10), then anything else by its text, then records with no id."""
     n = adr_number(adr_id)
     if n is not None:
@@ -136,13 +136,18 @@ def _adr_sort_key(adr_id) -> tuple:
     return (1, 0, str(adr_id)) if adr_id is not None else (2, 0, "")
 
 
-def _as_ids(value) -> list | None:
+def as_ids(value) -> list | None:
     """A list of ids from a list (or one id given as text); None when the value is neither."""
     if isinstance(value, str):
         return [value]
     if isinstance(value, list) and all(isinstance(v, str) for v in value):
         return list(value)
     return None
+
+
+# v2.6.0: `adr_sort_key` and `as_ids` are public (sibling modules call them); the pre-v2.6.0 private names stay as aliases.
+_adr_sort_key = adr_sort_key
+_as_ids = as_ids
 
 
 def _source_of(model):
@@ -303,7 +308,7 @@ def adr_schema_problems(adr: dict) -> list[str]:
         if adr.get(key) is not None and parse_iso_date(adr[key]) is None:
             problems.append(f"`{key}` is {adr[key]!r}; give a real calendar date as YYYY-MM-DD")
     for key in ADR_LIST_FIELDS:
-        if adr.get(key) is not None and _as_ids(adr[key]) is None:
+        if adr.get(key) is not None and as_ids(adr[key]) is None:
             problems.append(f"`{key}` must be a list of element ids")
     if adr.get("dispensation") is not None and not _text(adr["dispensation"]):
         problems.append("`dispensation` must be a DS<n> label or a dispensation's element id")
@@ -315,7 +320,7 @@ def adr_schema_problems(adr: dict) -> list[str]:
 
 
 def _sort_key(f: dict):
-    return (_adr_sort_key(f.get("adr")), f["rule"], f["message"], f["severity"])
+    return (adr_sort_key(f.get("adr")), f["rule"], f["message"], f["severity"])
 
 
 def validate_adrs(model, today=None) -> list[dict]:
@@ -374,10 +379,10 @@ def validate_adrs(model, today=None) -> list[dict]:
 
     ds_labels = None
     for label, adr, where in records:
-        for eid in _as_ids(adr.get("governs")) or []:
+        for eid in as_ids(adr.get("governs")) or []:
             if eid not in elements:
                 findings.append(_finding("error", "adr-broken-ref", f"{label}: `governs` names {eid!r}, which is not an element in the model", **where))
-        for eid in _as_ids(adr.get("principles")) or []:
+        for eid in as_ids(adr.get("principles")) or []:
             if eid not in elements:
                 findings.append(_finding("error", "adr-broken-ref", f"{label}: `principles` names {eid!r}, which is not an element in the model", **where))
             elif (elements[eid] or {}).get("type") not in PRINCIPLE_TYPES:
@@ -486,7 +491,9 @@ def dispensation_covers(element: dict, today: dt.date) -> bool:
 
 
 def _dispensation_state(element: dict, today: dt.date) -> tuple[str, dt.date | None]:
-    """(`active`, `requested`, `expired` or `closed`, the expiry date if stated): dispensation_status without a horizon."""
+    """(`active`, `requested`, `expired` or `closed`, the expiry date if stated): dispensation_status without a horizon.
+
+    Deprecated since v2.6.0, kept for callers outside this package: read `dispensation_status` (no sibling calls this)."""
     status = dispensation_status(element, today)
     return status["state"], status["expires"]
 
@@ -513,7 +520,7 @@ def principle_conflict_findings(adrs_with_where, elements: dict, today: dt.date)
     active, unexpired dispensation for it. Rejected, superseded and deprecated ADRs raise no conflict."""
     findings = []
     for label, adr, where in adrs_with_where:
-        conflicts = _as_ids(adr.get("conflicts_with")) or []
+        conflicts = as_ids(adr.get("conflicts_with")) or []
         for eid in conflicts:
             if eid not in elements:
                 findings.append(_finding("error", "adr-broken-ref", f"{label}: `conflicts_with` names {eid!r}, which is not an element in the model", **where))
@@ -528,7 +535,7 @@ def principle_conflict_findings(adrs_with_where, elements: dict, today: dt.date)
             reason = "no `dispensation` covers it (missing)"
         else:
             cited = dispensations_cited(elements, dispensation)
-            states = [_dispensation_state(elements[c], today) for c in cited]
+            states = [(s["state"], s["expires"]) for s in (dispensation_status(elements[c], today) for c in cited)]
             if any(state in DISPENSATION_COVER_STATES for state, _ in states):
                 continue  # the conflict is governed by a live dispensation
             if not cited:
@@ -599,7 +606,7 @@ def adr_representation_findings(model) -> list[dict]:
         if isinstance(adr, dict) and adr_number(adr.get("id")) is not None:
             first_class.setdefault(adr["id"], adr)
     findings = []
-    for label in sorted(legacy, key=_adr_sort_key):
+    for label in sorted(legacy, key=adr_sort_key):
         ids = legacy[label]
         if len(ids) > 1:
             findings.append(_finding("error", "adr-id-conflict", f"{label}: {len(ids)} legacy decision records share this number ("
@@ -721,7 +728,7 @@ def detect_material_changes(baseline_model, current_model) -> dict[str, list[str
     before, tracked_b, rels_b = _projection(baseline_model)
     after, tracked_a, rels_a = _projection(current_model)
     fields = [f for f in MATERIAL_FIELDS if f in tracked_b and f in tracked_a]
-    governed = {eid for m in (baseline_model, current_model) for a in adrs_of(m) if isinstance(a, dict) for eid in (_as_ids(a.get("governs")) or [])}
+    governed = {eid for m in (baseline_model, current_model) for a in adrs_of(m) if isinstance(a, dict) for eid in (as_ids(a.get("governs")) or [])}
     changes: dict[str, set] = {}
     for eid in before.keys() - after.keys():
         changes.setdefault(eid, set()).add("removed")
@@ -757,7 +764,7 @@ def flag_adrs_for_review(current_model, baseline_model=None, today=None) -> list
         aid = adr.get("id")
         where = {"file": adr.get("_file"), "adr": aid if isinstance(aid, str) else None}
         label = aid if isinstance(aid, str) and aid else "ADR"
-        changed = sorted({e for e in (_as_ids(adr.get("governs")) or []) if e in changes})
+        changed = sorted({e for e in (as_ids(adr.get("governs")) or []) if e in changes})
         if changed:
             reasons = {e: changes[e] for e in changed}
             detail = "; ".join(f"`{e}` ({', '.join(reasons[e])})" for e in changed)

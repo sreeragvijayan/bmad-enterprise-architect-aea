@@ -740,6 +740,7 @@ def run_checks(model: core.Model, pack: core.RulePack, phase: str | None, findin
     findings += core.validate_processes(model)  # none unless a layer file holds v2.2 `processes:`
     findings += core.validate_tier_config(model)  # none unless manifest.yaml states a v2.2 `tier:` that is not valid
     findings += core.validate_decision_fields(model, today=today)  # none unless sunset dates or a stated time_disposition are present
+    findings += core.alias_conflicts(model)  # v2.6.0: none unless elements carry `aliases` (aea_ingest.py)
     if not phase:
         return []
     check_completeness(model, pack, phase, findings)

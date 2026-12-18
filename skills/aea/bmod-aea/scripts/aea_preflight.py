@@ -509,7 +509,7 @@ def _principles_in_play(elements: dict, relationships: list, targets: list, adr_
               if isinstance(r, dict) and (r.get("source") in wanted or r.get("target") in wanted)}
     for record in adr_records:
         for field in ("principles", "conflicts_with"):
-            linked.update(adr._as_ids(record.get(field)) or [])
+            linked.update(adr.as_ids(record.get(field)) or [])
     rows = []
     for pid in sorted((i for i in linked if isinstance(i, str)), key=_natural):
         el = elements.get(pid)

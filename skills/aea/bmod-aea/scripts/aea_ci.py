@@ -251,7 +251,7 @@ def _dispensation_state(elements: dict, label: str, today) -> str:
     cited = adr.dispensations_cited(elements, label)
     if not cited:
         return "missing"
-    states = {adr._dispensation_state(elements[c], today)[0] for c in cited}
+    states = {adr.dispensation_status(elements[c], today)["state"] for c in cited}
     return next(s for s in ("active", "requested", "expired", "closed") if s in states)
 
 
@@ -303,7 +303,7 @@ def query_touches(model, touched_ids, max_bytes: int = DEFAULT_MAX_BYTES, today=
         referenced.update(_ids(adr.get("principles")))
         referenced.update(conflicts)
         adrs.append(item)
-    adrs.sort(key=lambda a: core.aea_adr._adr_sort_key(a.get("id")))
+    adrs.sort(key=lambda a: core.aea_adr.adr_sort_key(a.get("id")))
 
     linked = {n["id"] for row in rows for n in row["neighbors"]} | referenced
     principles = []

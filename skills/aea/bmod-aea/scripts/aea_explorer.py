@@ -139,7 +139,7 @@ def _governance(model, elements: dict, today, horizon_days: int) -> tuple[list, 
     departing: dict[str, set] = {}
     for record in records:
         for field, into in (("principles", naming), ("conflicts_with", naming), ("conflicts_with", departing)):
-            for pid in adr._as_ids(record.get(field)) or []:
+            for pid in adr.as_ids(record.get(field)) or []:
                 into.setdefault(pid, set()).add(record["id"])
     principles = []
     for eid in sorted(elements, key=_natural):

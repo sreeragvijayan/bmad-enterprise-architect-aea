@@ -1416,7 +1416,7 @@ def architecture_decision_rows(r: Reader) -> tuple[list[list[str]], set[str]]:
         aid = record.get("id") if isinstance(record, dict) else None
         if adr.adr_number(aid) is None or aid in rows:
             continue
-        governs = adr._as_ids(record.get("governs")) or []
+        governs = adr.as_ids(record.get("governs")) or []
         rows[aid] = [aid, str(record.get("title") or ""), str(record.get("status") or ""),
                      ", ".join(r.ref(g) if g in r.el else f"`{g}`" for g in governs), "`adrs:` record"]
     legacy = set()
@@ -1427,7 +1427,7 @@ def architecture_decision_rows(r: Reader) -> tuple[list[list[str]], set[str]]:
         legacy.add(eid)
         if label not in rows:
             rows[label] = [label, r.name(eid), str(r.attrs(r.el[eid]).get("status") or ""), r.refs(r.applies_to(eid)), f"legacy `{eid}`"]
-    return [rows[k] for k in sorted(rows, key=adr._adr_sort_key)], legacy
+    return [rows[k] for k in sorted(rows, key=adr.adr_sort_key)], legacy
 
 
 def governance_pack(r: Reader, by_slug: dict, drift: dict | None, meta: list[tuple[str, str]], gates: dict | None = None) -> Doc:
