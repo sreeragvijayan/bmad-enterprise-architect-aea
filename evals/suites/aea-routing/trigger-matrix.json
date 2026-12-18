@@ -722,5 +722,117 @@
         "also_ok":  [
 
                     ]
+    },
+    {
+        "query":  "What review route does replacing the core banking ledger need? Give me a decision pack for the architecture board",
+        "expect":  "aea-agent-chief-architect",
+        "also_ok":  [
+                        "aea-phase-g-governance"
+                    ]
+    },
+    {
+        "query":  "Prepare an architecture board brief for moving customer identity verification to a new vendor, with the review tier and the signals behind it",
+        "expect":  "aea-agent-chief-architect",
+        "also_ok":  [
+                        "aea-phase-g-governance"
+                    ]
+    },
+    {
+        "query":  "Vijay, what review does this change to the payments gateway need before we build it?",
+        "expect":  "aea-agent-chief-architect",
+        "also_ok":  [
+
+                    ]
+    },
+    {
+        "query":  "We're mid-build on WP3; produce the decision review pack for swapping its message broker so governance can sign off",
+        "expect":  "aea-phase-g-governance",
+        "also_ok":  [
+                        "aea-agent-chief-architect"
+                    ]
+    },
+    {
+        "query":  "pre-flight this change: we want the onboarding app to call the KYC store directly across the trust boundary",
+        "expect":  "aea-agent-chief-architect",
+        "also_ok":  [
+                        "aea-phase-g-governance"
+                    ]
+    },
+    {
+        "query":  "Check our proposed architecture change against the principles, trust boundaries and sunset rules before anyone implements it",
+        "expect":  "aea-agent-chief-architect",
+        "also_ok":  [
+                        "aea-phase-g-governance"
+                    ]
+    },
+    {
+        "query":  "Run governance preflight on the build-time change to work package WP2 and give me SARIF for the pull request",
+        "expect":  "aea-phase-g-governance",
+        "also_ok":  [
+                        "aea-agent-chief-architect"
+                    ]
+    },
+    {
+        "query":  "Does this proposal to reuse the retiring CRM node break any architecture principles or sunset dates? Check it before implementation",
+        "expect":  "aea-agent-chief-architect",
+        "also_ok":  [
+                        "aea-phase-g-governance"
+                    ]
+    },
+    {
+        "query":  "Generate an interactive HTML explorer of our architecture model so the board can browse it offline",
+        "expect":  "aea-agent-chief-architect",
+        "also_ok":  [
+
+                    ]
+    },
+    {
+        "query":  "Visualise the dependencies and governance status of our enterprise model, including sunset and dispensation staleness, as a browsable page",
+        "expect":  "aea-agent-chief-architect",
+        "also_ok":  [
+                        "aea-phase-g-governance"
+                    ]
+    },
+    {
+        "query":  "Vijay, give me a clickable view of the EA model as of the review date so I can show stakeholders what depends on what",
+        "expect":  "aea-agent-chief-architect",
+        "also_ok":  [
+
+                    ]
+    },
+    {
+        "query":  "rename the parseDate helper to parseIsoDate across the utils module",
+        "expect":  null,
+        "also_ok":  [
+
+                    ]
+    },
+    {
+        "query":  "fix the null pointer in the failing unit test for the onboarding form validator",
+        "expect":  null,
+        "also_ok":  [
+
+                    ]
+    },
+    {
+        "query":  "tweak the CSS padding on the login button so it lines up with the input field",
+        "expect":  null,
+        "also_ok":  [
+
+                    ]
+    },
+    {
+        "query":  "quick informal brainstorm: fun names for our team's internal hackathon",
+        "expect":  null,
+        "also_ok":  [
+                        "bmad-brainstorming"
+                    ]
+    },
+    {
+        "query":  "add a log line when the retry loop in the email sender gives up",
+        "expect":  null,
+        "also_ok":  [
+
+                    ]
     }
 ]
