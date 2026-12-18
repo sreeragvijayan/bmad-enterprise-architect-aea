@@ -239,6 +239,19 @@ open_questions:
 # Each signal counts once. Score 8+ critical (route full-board), 5-7 high (board), 2-4 moderate (design-authority),
 # 0-1 low (self-attest); DEC-1, or DEC-4 with DEC-5, holds the tier at high or above. A decision aid: the board decides.
 #
+# Assessment integrity (v2.6): beside the score, which it never changes, decision-pack and preflight report
+# `assessment.status`, read only from what the model declares about the targets and what they reach:
+#   discovery_required     a target or a relationship end the model does not hold; `evidence: unknown` on an element
+#                          or its path (so DEC-12 always means this); or no zone-bearing element in scope (application
+#                          and technology active structure) declares a `trust_zone`, or no data element in scope
+#                          declares `data_classification` or `pii`
+#   assessment_incomplete  some in scope declare those fields and others do not; or, once any element or relationship
+#                          of the model states an evidence field, stale, assumed or missing evidence in scope
+#   complete               neither of the above
+# Missing `criticality` and inferred evidence are listed as advisory and never change the status. Unless complete, the
+# review route is marked provisional (`review_pack.provisional`). preflight raises one warning per element it names:
+# PF-40 for discovery_required, PF-41 for assessment_incomplete. `check` and `pr-check` are unchanged.
+#
 # `check` reports, only when the fields are present: `sunset-date` (warning) for a `sunset` that looks like a date but is
 # not a real one; `sunset-passed` (warning) for a `sunset` date before today on an element without `gap: eliminated`;
 # `time-sunset-mismatch` (warning) for a stated `time_disposition: invest` whose `sunset` date has passed or falls within

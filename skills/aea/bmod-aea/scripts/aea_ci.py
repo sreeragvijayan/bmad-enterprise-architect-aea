@@ -115,12 +115,14 @@ def _root_uri(repo_root) -> str:
     return text
 
 
-def findings_to_sarif(findings, tool_version: str = "2.5.0", repo_root=None) -> dict:
+def findings_to_sarif(findings, tool_version: str = "2.5.0", repo_root=None, run_properties=None) -> dict:
     """A SARIF 2.1.0 log of `findings` (aea finding dicts: severity, rule, message, and file, element, relationship, adr
     and the like where known). One run, tool `bmad-aea`; each rule seen once in `rules`, sorted by id; each finding a
     result whose level maps error -> error, warning -> warning, info -> note, its `file` (forward slashes, relative to
     `repo_root` when given) the artifact location, and every other key it carries kept under `properties`. Results
-    are sorted by file, rule, level, element and message, so the same findings always give the same log."""
+    are sorted by file, rule, level, element and message, so the same findings always give the same log. A mapping
+    `run_properties` (v2.6; preflight passes its assessment) becomes the run's `properties` bag; None leaves the log as
+    before."""
     findings = [f for f in (findings or []) if isinstance(f, dict)]
     rule_ids = sorted({str(f.get("rule") or "aea") for f in findings})
     worst = {}
@@ -156,6 +158,8 @@ def findings_to_sarif(findings, tool_version: str = "2.5.0", repo_root=None) -> 
            "columnKind": "unicodeCodePoints", "results": results}
     if repo_root is not None:
         run["originalUriBaseIds"] = {SRCROOT: {"uri": _root_uri(repo_root)}}
+    if isinstance(run_properties, dict) and run_properties:
+        run["properties"] = _json_safe(run_properties)
     return {"$schema": SARIF_SCHEMA, "version": SARIF_VERSION, "runs": [run]}
 
 

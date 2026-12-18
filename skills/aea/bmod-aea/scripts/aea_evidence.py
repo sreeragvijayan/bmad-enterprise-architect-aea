@@ -119,9 +119,16 @@ def has_evidence(item: dict) -> bool:
     return isinstance(item, dict) and any(item.get(k) is not None for k in EVIDENCE_FIELDS)
 
 
+def evidence_in_use(elements, relationships) -> bool:
+    """Whether any of `elements` (a mapping by id, or a list) or `relationships` states an evidence field. The plain-data
+    form of `uses_evidence`, for callers that hold a mapping rather than a loaded model (v2.6 assessment integrity)."""
+    items = elements.values() if isinstance(elements, dict) else (elements or [])
+    return any(has_evidence(el) for el in items) or any(has_evidence(r) for r in (relationships or []))
+
+
 def uses_evidence(model) -> bool:
     """Whether any element or relationship of the model states an evidence field: the switch for Gate `ef`'s evidence item."""
-    return any(has_evidence(el) for el in model.elements.values()) or any(has_evidence(r) for r in model.relationships)
+    return evidence_in_use(model.elements, model.relationships)
 
 
 def relationship_label(rel: dict) -> str:

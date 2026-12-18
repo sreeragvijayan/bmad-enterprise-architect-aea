@@ -440,5 +440,24 @@ class EvidenceRoundTripTest(RepositoryTestCase):
         self.assertEqual(list(result["relationships_updated"][0]["changes"]), ["evidence_as_of"])
 
 
+
+class EvidenceInUseTest(unittest.TestCase):
+    """v2.6: `evidence_in_use` is the plain-data form of `uses_evidence`, read by the decision-pack assessment."""
+
+    def test_matches_uses_evidence(self):
+        ev = evidence_module()
+        cases = (model_of([el("cap-a"), el("cap-b")], [rel()]), model_of([el("cap-a", evidence="assumed"), el("cap-b")], [rel()]),
+                 model_of([el("cap-a"), el("cap-b")], [rel(evidence_as_of=ago(10))]), model_of())
+        for model in cases:
+            self.assertEqual(ev.evidence_in_use(model.elements, model.relationships), ev.uses_evidence(model))
+        self.assertEqual([ev.uses_evidence(m) for m in cases], [False, True, True, False])
+
+    def test_accepts_a_list_of_elements_and_no_relationships(self):
+        ev = evidence_module()
+        self.assertTrue(ev.evidence_in_use([el(validation="pending")], None))
+        self.assertFalse(ev.evidence_in_use([el()], []))
+        self.assertFalse(ev.evidence_in_use({}, None))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,11 @@ scored as aea_decision scores it (`decision_signals`, then `score_risk`), so the
 `decision-pack`. PF findings are never added to `check` or `pr-check`: a model gets no new finding from this module
 unless someone runs `preflight`.
 
+Since v2.6 the result also carries `assessment`, aea_decision's `assess_completeness` read from the model as the
+proposal leaves it, and each element it names gets one cross-cutting warning (no section): PF-40 when the change cannot
+be fully assessed (`discovery_required`), PF-41 when the assessment is incomplete. So an unannotated or unverified
+change warns visibly when lenient and fails under `--strict`, instead of passing silently; the score never changes.
+
 Every function is pure: it reads what it is given and returns new, sorted data (natural order, so ADR2 before ADR10 and
 PF-2 before PF-10), never printing, exiting, writing or changing its input. `core` is the aea_model namespace, bound
 once by `bind`, so this module never imports aea_model; it reaches its siblings aea_impact, aea_adr and aea_decision
@@ -97,7 +102,12 @@ PREFLIGHT_RULES = (  # (rule, severity, section, decision pack signal or None, w
     ("PF-31", "warning", "sunset", "DEC-7", "a reached application's TIME disposition is Eliminate"),
     ("PF-32", "info", "sunset", "DEC-7", "a reached application's TIME disposition is Migrate"),
     ("PF-33", "warning", "sunset", "DEC-9", "a reached element's sunset date falls within the horizon"),
+    ("PF-40", "warning", None, None, "the change cannot be fully assessed: an unknown target or impact, unverified evidence, or "
+                                     "no trust zone or data classification declared on what it reaches"),
+    ("PF-41", "warning", None, None, "the assessment is incomplete: a reached element lacks a trust zone or data classification, "
+                                     "or (where the model records evidence) its evidence is stale, assumed or missing"),
 )
+ASSESSMENT_RULES = {"discovery_required": "PF-40", "assessment_incomplete": "PF-41"}  # v2.6 assessment integrity
 RULE_SEVERITY = {rule: severity for rule, severity, _, _, _ in PREFLIGHT_RULES}
 RULE_SECTION = {rule: section for rule, _, section, _, _ in PREFLIGHT_RULES}
 RULE_SIGNAL = {rule: signal for rule, _, _, signal, _ in PREFLIGHT_RULES}
@@ -325,7 +335,7 @@ def preflight(model, target_ids=(), proposal=None, *, pack=None, baseline=None, 
     none, the elements it changes or adds stand in for them. `baseline` is an optional `snapshot` mapping.
 
     Returns {ok, verdict: pass | fail, strict, as_of, horizon_days, max_depth, direction, proposal, targets,
-    unknown_targets, counts, risk, sections, principles_in_play, drift, boundaries, findings}; or {ok: False, error} for
+    unknown_targets, counts, risk, sections, principles_in_play, drift, boundaries, findings, assessment}; or {ok: False, error} for
     bad arguments, a bad proposal, no target, or no target in the model. The verdict fails on any error finding, and with
     `strict` on any warning too."""
     impact, adr, decision = _sibling("aea_impact"), _sibling("aea_adr"), _sibling("aea_decision")
@@ -460,6 +470,15 @@ def preflight(model, target_ids=(), proposal=None, *, pack=None, baseline=None, 
                                 f"`{r['id']}` is marked {r['disposition']} ({r['rule']}, {r['basis']}); the change depends on it",
                                 element=r["id"], file=_file(elements.get(r["id"]))))
 
+    # assessment integrity: what the model, as the proposal leaves it, lacks to assess the change (never the score)
+    assessment = decision.assess_completeness(analysis, elements, touched, pack=pack, today=today, max_evidence_age=max_age,
+                                              evidence_in_use=_sibling("aea_evidence").evidence_in_use(elements, overlay["relationships"]))
+    for eid, codes in decision.assessment_by_element(assessment).items():  # advisory codes (and ungated evidence) excluded
+        worst = min((decision.REASON_EFFECT[c] for c in codes), key=decision.ASSESSMENT_EFFECTS.index)
+        findings.append(_pf(ASSESSMENT_RULES[worst], f"`{eid}` cannot be fully assessed ({', '.join(codes)}); the risk tier and "
+                                                    "review route are provisional until the model declares it",
+                            element=eid, file=_file(elements.get(eid)), reasons=codes, assessment_status=assessment["status"]))
+
     findings.sort(key=_finding_key)
     counts = {s: sum(1 for f in findings if f["severity"] == s) for s in SEVERITY_RANK}
     sections = {}
@@ -478,7 +497,7 @@ def preflight(model, target_ids=(), proposal=None, *, pack=None, baseline=None, 
                                                       [adr_records[a] for a in governing if a in adr_records]),
             "drift": {"since_baseline": since_baseline, "proposed": proposed},
             "boundaries": {"trust_zone_crossings": crossings, "sensitive_data": sensitive},
-            "findings": findings}
+            "findings": findings, "assessment": assessment}
 
 
 def _principles_in_play(elements: dict, relationships: list, targets: list, adr_records: list) -> list[dict]:
@@ -523,12 +542,18 @@ def format_preflight_markdown(result: dict) -> str:
              f"review route **{risk['route']}**" + (f", held at this tier by {risk['floor_applied']}" if risk["floor_applied"] else ""), "",
              f"- Targets: {', '.join(f'`{t}`' for t in result['targets'])}",
              f"- As of {result['as_of']}; horizon {result['horizon_days']} days; direction {result['direction']}, max depth {result['max_depth']}"]
+    assessment = result.get("assessment")
+    if assessment:
+        lines.append(f"- Assessment **{assessment['status']}**"
+                     + (": the risk tier and review route are provisional" if assessment["provisional"] else ""))
     if result["unknown_targets"]:
         lines.append(f"- Not in the model: {', '.join(f'`{t}`' for t in result['unknown_targets'])}")
     lines += ["", "## Sections", "", "| Section | Status | Findings |", "|---|---|---|"]
     for section in PREFLIGHT_SECTIONS:
         n = sum(1 for f in result["findings"] if f.get("section") == section)
         lines.append(f"| {section} | {result['sections'][section]} | {n} |")
+    if assessment:
+        lines += [""] + _sibling("aea_decision").assessment_markdown(assessment)
     lines += ["", "## Findings", ""]
     if result["findings"]:
         lines += ["| Severity | Rule | Section | Subject | Message |", "|---|---|---|---|---|"]

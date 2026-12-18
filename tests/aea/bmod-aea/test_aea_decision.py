@@ -10,6 +10,7 @@ Run: uv run --with pytest --with pyyaml --with python-docx pytest tests/aea"""
 
 import contextlib
 import copy
+import importlib.util
 import io
 import json
 import re
@@ -28,7 +29,7 @@ aea_decision = aea_model.aea_decision
 TODAY = "2026-12-16"
 DECISION_PUBLIC = ("synthesize_decision", "format_decision_markdown", "governance_view", "score_risk", "sunset_flags", "time_flags",
                    "validate_decision_fields", "DECISION_FORMATS", "DECISION_SIGNALS", "DEFAULT_HORIZON_DAYS", "REVIEW_ROUTES",
-                   "RISK_TIERS", "TIER_FLOORS", "TIER_THRESHOLDS")
+                   "RISK_TIERS", "TIER_FLOORS", "TIER_THRESHOLDS", "assess_completeness", "ASSESSMENT_REASONS", "ASSESSMENT_STATUSES")
 
 
 def decision_model(dispensation=None, ds_fields=None, conflicts=True, extra_adrs=()) -> dict:
@@ -327,6 +328,10 @@ class DecisionPackCliTest(ImpactTestCase):
         kyc = next(r for r in result["portfolio"]["time"] if r["id"] == "app-kyc")
         self.assertEqual((kyc["disposition"], kyc["rule"], kyc["stated"]), ("Invest", "TIME-5", False))  # derived by aea_model
         self.assertEqual(result["findings"], [])
+        assessment = result["assessment"]
+        self.assertEqual((assessment["status"], assessment["provisional"]), ("discovery_required", True))  # `nope` is not in the model
+        self.assertEqual(next(r for r in assessment["reasons"] if r["code"] == "unknown-target")["element_ids"], ["nope"])
+        self.assertEqual(result["review_pack"]["provisional"], True)
 
     def test_md_pack_and_out(self):
         self.write(phase_ef_model(), None)
@@ -383,6 +388,167 @@ class DecisionPackCliTest(ImpactTestCase):
         text = " ".join(out.getvalue().split())
         for flag in ("--target", "--max-depth", "--direction", "--baseline", "--horizon-days", "--format", "--out", "--initiative"):
             self.assertIn(flag, text)
+
+
+# ---------------------------------------------------------------- assessment integrity (v2.6)
+
+
+def element_of(model: dict, eid: str) -> dict:
+    return next(e for e in model["elements"] if e["id"] == eid)
+
+
+def unannotated_model() -> dict:
+    """decision_model with no trust zone on either application and no `pii` on the data object, and no departure."""
+    model = decision_model(conflicts=False)
+    for eid in ("app-a", "app-b"):
+        del element_of(model, eid)["trust_zone"]
+    del element_of(model, "data-c")["pii"]
+    return model
+
+
+def reason_codes(assessment, effect=None) -> dict:
+    return {r["code"]: r["element_ids"] for r in assessment["reasons"] if effect is None or r["effect"] == effect}
+
+
+def evidenced(model: dict, value="verified") -> dict:
+    """`model` with `evidence: <value>` on every element and relationship."""
+    for item in model["elements"] + model["relationships"]:
+        item["evidence"] = value
+    return model
+
+
+class AssessmentTest(unittest.TestCase):
+    def test_annotated_model_is_complete(self):
+        pack = synth(decision_model("DS1", {"expires": "2027-12-31"}))
+        a = pack["assessment"]
+        self.assertEqual((a["status"], a["provisional"], a["evidence_in_use"]), ("complete", False, False))
+        self.assertEqual((pack["review_pack"]["assessment_status"], pack["review_pack"]["provisional"]), ("complete", False))
+        self.assertEqual({r["effect"] for r in a["reasons"]}, {"advisory"})
+        self.assertEqual(a["scope"], {"elements": 4, "zone_candidates": 2, "data_candidates": 1})
+        self.assertEqual(a["missing_fields"], {"trust_zone": [], "data_classification": [], "criticality": ["app-a", "app-b"]})
+        # no evidence anywhere in the model: missing evidence is listed but stays advisory
+        self.assertEqual(reason_codes(a, "advisory")["missing-evidence"], ["app-a", "app-b", "data-c", "pr-p"])
+        self.assertEqual(a["evidence"]["counts"]["missing"], 4)
+        self.assertEqual(aea_decision.assessment_by_element(a), {})
+
+    def test_unannotated_model_is_discovery_required_not_a_clean_self_attest(self):
+        pack = synth(unannotated_model())
+        self.assertEqual((pack["risk"]["tier"], pack["risk"]["route"], pack["risk"]["signals"]), ("low", "self-attest", []))
+        a = pack["assessment"]
+        self.assertEqual((a["status"], a["provisional"]), ("discovery_required", True))
+        self.assertEqual((pack["review_pack"]["route"], pack["review_pack"]["provisional"]), ("self-attest", True))
+        codes = reason_codes(a, "discovery_required")
+        self.assertEqual(codes, {"no-trust-zone-in-scope": ["app-a", "app-b"], "no-data-classification-in-scope": ["data-c"]})
+        self.assertEqual(a["missing_fields"]["trust_zone"], ["app-a", "app-b"])
+        text = aea_decision.format_decision_markdown(pack)
+        self.assertIn("**Risk tier: low** (score 0); review route: **self-attest**", text)
+        self.assertIn("**Assessment: DISCOVERY REQUIRED**: the risk tier and review route are provisional", text)
+        self.assertIn("## Assessment integrity", text)
+        self.assertIn("| no-trust-zone-in-scope | discovery_required |", text)
+
+    def test_risk_is_never_changed_by_the_assessment(self):
+        for model in (decision_model("DS1", {"expires": "2027-12-31"}), unannotated_model()):
+            pack = synth(model)
+            analysis = aea_model.aea_impact.analyze_impact(model, ["app-a"], today=TODAY)
+            elements = aea_model.aea_impact._elements(model)
+            touched = sorted(set(pack["targets"]) | {r["id"] for b in analysis["impacted"].values() for r in b if r["id"] in elements},
+                             key=aea_decision._natural)
+            governance = aea_decision.governance_view(model, [x["id"] for x in analysis["affected_adrs"]], TODAY)
+            signals = aea_decision.decision_signals(analysis, governance, aea_decision.time_flags(model, None, touched),
+                                                    aea_decision.sunset_flags(elements, touched, TODAY), elements, touched)
+            self.assertEqual(pack["risk"], aea_decision.score_risk(signals))
+
+    def test_a_partly_zoned_scope_is_incomplete(self):
+        model = decision_model("DS1", {"expires": "2027-12-31"})
+        del element_of(model, "app-b")["trust_zone"]
+        a = synth(model)["assessment"]
+        self.assertEqual(a["status"], "assessment_incomplete")
+        self.assertEqual(reason_codes(a, "assessment_incomplete"), {"missing-trust-zone": ["app-b"]})
+        self.assertEqual(aea_decision.assessment_by_element(a), {"app-b": ["missing-trust-zone"]})
+        self.assertIn("**Assessment: ASSESSMENT INCOMPLETE**", aea_decision.format_decision_markdown(synth(model)))
+
+    def test_a_partly_classified_scope_is_incomplete(self):
+        model = decision_model("DS1", {"expires": "2027-12-31"})
+        model["elements"].append({"id": "data-d", "name": "Notes", "type": "Data Object"})
+        model["relationships"].append({"source": "app-b", "type": "access", "target": "data-d"})
+        a = synth(model)["assessment"]
+        self.assertEqual((a["status"], a["missing_fields"]["data_classification"]), ("assessment_incomplete", ["data-d"]))
+        self.assertEqual(reason_codes(a, "assessment_incomplete"), {"missing-data-classification": ["data-d"]})
+        element_of(model, "data-d")["pii"] = False  # an explicit `pii: false` is a declared fact
+        self.assertEqual(synth(model)["assessment"]["status"], "complete")
+
+    def test_unknown_targets_and_dangling_impact_need_discovery(self):
+        model = decision_model("DS1", {"expires": "2027-12-31"})
+        a = synth(model, ["app-a", "app10", "app2"])["assessment"]
+        self.assertEqual((a["status"], reason_codes(a)["unknown-target"]), ("discovery_required", ["app2", "app10"]))
+        model["relationships"].append({"source": "app-b", "type": "serving", "target": "nowhere"})
+        pack = synth(model)
+        self.assertIn("DEC-12", rules(pack))
+        self.assertEqual((pack["assessment"]["status"], reason_codes(pack["assessment"])["dangling-impact"]), ("discovery_required", ["nowhere"]))
+
+    def test_unverified_evidence_needs_discovery(self):
+        model = decision_model("DS1", {"expires": "2027-12-31"})
+        element_of(model, "app-b")["evidence"] = "unknown"
+        pack = synth(model)
+        self.assertIn("DEC-12", rules(pack))
+        a = pack["assessment"]
+        self.assertEqual((a["status"], a["evidence_in_use"]), ("discovery_required", True))
+        self.assertEqual(reason_codes(a, "discovery_required")["unverified-evidence"], ["app-b"])  # the element's own evidence
+        self.assertEqual(a["evidence"]["unknown"], ["app-b"])
+
+    def test_evidence_counts_once_the_model_records_it(self):
+        model = evidenced(decision_model("DS1", {"expires": "2027-12-31"}))
+        self.assertEqual(synth(model)["assessment"]["status"], "complete")
+        cases = (({"evidence": "assumed"}, "assumed-evidence"), ({"evidence_as_of": "2020-01-01"}, "stale-evidence"))
+        for fields, code in cases:
+            changed = copy.deepcopy(model)
+            element_of(changed, "app-b").update(fields)
+            a = synth(changed)["assessment"]
+            self.assertEqual(a["status"], "assessment_incomplete", code)
+            self.assertIn("app-b", reason_codes(a, "assessment_incomplete")[code], code)
+        missing = copy.deepcopy(model)
+        del missing["relationships"][0]["evidence"]  # app-a -> app-b, on the path to app-b and data-c
+        a = synth(missing)["assessment"]
+        self.assertEqual((a["status"], reason_codes(a, "assessment_incomplete")), ("assessment_incomplete", {"missing-evidence": ["app-b", "data-c"]}))
+        inferred = copy.deepcopy(model)
+        element_of(inferred, "app-b")["evidence"] = "inferred"
+        a = synth(inferred)["assessment"]
+        self.assertEqual((a["status"], reason_codes(a, "advisory")["inferred-evidence"]), ("complete", ["app-b"]))
+
+    def test_criticality_is_advisory(self):
+        model = decision_model("DS1", {"expires": "2027-12-31"})
+        self.assertEqual(reason_codes(synth(model)["assessment"], "advisory")["missing-criticality"], ["app-a", "app-b"])
+        for eid in ("app-a", "app-b"):
+            element_of(model, eid)["criticality"] = "low"
+        a = synth(model)["assessment"]
+        self.assertNotIn("missing-criticality", reason_codes(a))
+        self.assertEqual(a["status"], "complete")
+
+    def test_complete_markdown_and_reason_table(self):
+        text = aea_decision.format_decision_markdown(synth(decision_model("DS1", {"expires": "2027-12-31"})))
+        self.assertIn("**Assessment: complete**", text)
+        self.assertLess(text.index("## Assessment integrity"), text.index("## Review checklist"))
+        self.assertIn("| missing-criticality | advisory |", text)
+
+    def test_reasons_are_well_formed(self):
+        codes = [c for c, _, _ in aea_decision.ASSESSMENT_REASONS]
+        self.assertEqual(len(codes), len(set(codes)))
+        for code, effect, basis in aea_decision.ASSESSMENT_REASONS:
+            self.assertIn(effect, aea_decision.ASSESSMENT_EFFECTS, code)
+            self.assertTrue(basis, code)
+        self.assertTrue(set(aea_decision.EVIDENCE_GATED_REASONS) <= set(codes))
+        a = synth(unannotated_model())["assessment"]
+        ranks = [aea_decision.ASSESSMENT_EFFECTS.index(r["effect"]) for r in a["reasons"]]
+        self.assertEqual(ranks, sorted(ranks))
+
+    def test_unbound_module_gives_the_same_assessment(self):
+        spec = importlib.util.spec_from_file_location("aea_decision_unbound", aea_decision.__file__)
+        unbound = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(unbound)
+        self.assertIsNone(unbound.core)
+        for model in (decision_model("DS1", {"expires": "2027-12-31"}), unannotated_model()):
+            self.assertEqual(unbound.synthesize_decision(model, "app-a", today=TODAY)["assessment"], synth(model)["assessment"])
+
 
 
 if __name__ == "__main__":

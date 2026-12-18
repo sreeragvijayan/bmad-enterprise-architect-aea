@@ -291,6 +291,10 @@ SENSITIVE_CLASSIFICATIONS = ("confidential", "restricted")
 # Element types that hold data, compared case- and separator-insensitively (`Data Object`, `data_object`, ...): the
 # ArchiMate® Data Object and Artifact, and the TOGAF® data entities the shipped rule pack writes as Data Objects.
 DATA_TYPES = ("data_object", "artifact", "data_entity", "logical_data_component", "physical_data_component")
+# Active structure that runs somewhere and so belongs in a trust zone (v2.6 assessment integrity), compared as DATA_TYPES.
+ZONE_TYPES = ("application_component", "logical_application_component", "physical_application_component",
+              "application_interface", "application_collaboration", "node", "device", "system_software",
+              "technology_interface", "communication_network", "logical_technology_component", "physical_technology_component")
 PROCESS_LINKS = ("capabilities", "applications", "data_objects")
 ADR_LINKS = ("governs", "affects", "principles", "conflicts_with")
 _DIGITS = re.compile(r"(\d+)")
@@ -360,11 +364,28 @@ def is_pii(element: dict) -> bool:
     return value is True or (isinstance(value, str) and value.strip().lower() in ("true", "yes"))
 
 
-def _is_data_type(element: dict, pack=None) -> bool:
+def _type_kinds(element: dict, pack=None) -> set[str]:
+    """The element's `type`, and its ArchiMate® mapping when a pack is bound, normalized (lower case, `_` separators)."""
     kinds = [element.get("type")]
     if pack is not None and core is not None and hasattr(core, "archimate_type"):
         kinds.append(core.archimate_type(element, pack))
-    return any(isinstance(k, str) and _SEPARATORS.sub("_", k.strip().lower()) in DATA_TYPES for k in kinds)
+    return {_SEPARATORS.sub("_", k.strip().lower()) for k in kinds if isinstance(k, str)}
+
+
+def _is_data_type(element: dict, pack=None) -> bool:
+    return bool(_type_kinds(element, pack) & set(DATA_TYPES))
+
+
+def is_data_candidate(element: dict, pack=None) -> bool:
+    """Whether an element holds data for assessment purposes: a DATA_TYPES type, or `pii` / `data_classification` stated."""
+    return isinstance(element, dict) and (_is_data_type(element, pack) or element_property(element, "pii") is not None
+                                          or element_property(element, "data_classification") is not None)
+
+
+def is_zone_candidate(element: dict, pack=None) -> bool:
+    """Whether an element is active structure that belongs in a trust zone: its type (or ArchiMate® mapping) is in
+    ZONE_TYPES. An application that also states `pii` or `data_classification` is both a zone and a data candidate."""
+    return isinstance(element, dict) and bool(_type_kinds(element, pack) & set(ZONE_TYPES))
 
 
 def _unverified(item) -> bool:

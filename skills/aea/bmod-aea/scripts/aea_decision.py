@@ -21,6 +21,13 @@ and `sunset` are optional, and `sunset` counts here only when it is a `YYYY-MM-D
 `check` its three warnings (`sunset-date`, `sunset-passed`, `time-sunset-mismatch`), none unless a `sunset` date or a
 stated `time_disposition` is present.
 
+Since v2.6 the pack also carries `assessment` (`assess_completeness`): how completely the model lets the change be
+assessed, kept apart from the score, which it never changes. Unknown targets or impact, unverified evidence, or a whole
+trust zone or data classification dimension undeclared in scope make it `discovery_required`; a field missing where
+others in scope declare it, or (once the model records evidence at all) stale, assumed or missing evidence, make it
+`assessment_incomplete`; otherwise it is `complete`. Unless complete, the review route is marked provisional, so an
+unannotated model never reads as a clean self-attest. Python reports these facts; judging confidence stays with people.
+
 Every function is pure: it reads what it is given and returns new, sorted data (natural order, so ADR2 before ADR10),
 never printing, exiting, writing or changing its input. `core` is the aea_model namespace, bound once by `bind`, so this
 module never imports aea_model; it reaches its siblings aea_impact and aea_adr through it. Unbound, it works on a plain
@@ -120,6 +127,30 @@ TIME_KEY = "time_disposition"
 _TIME_WORDS = {"t": "Tolerate", "tolerate": "Tolerate", "i": "Invest", "invest": "Invest",  # unbound fallback only
                "m": "Migrate", "migrate": "Migrate", "e": "Eliminate", "eliminate": "Eliminate"}
 _DATE_LIKE = re.compile(r"^\s*\d{4}-\d{1,2}-\d{1,2}\s*$")
+
+# ---- v2.6 assessment integrity: deterministic evidence completeness, kept apart from the risk score
+ASSESSMENT_STATUSES = ("discovery_required", "assessment_incomplete", "complete")  # worst first
+ASSESSMENT_EFFECTS = ("discovery_required", "assessment_incomplete", "advisory")  # what a reason does to the status
+ASSESSMENT_REASONS = (  # (code, effect, what raises it), in report order
+    ("unknown-target", "discovery_required", "a target id is not in the model"),
+    ("dangling-impact", "discovery_required", "a relationship on the way ends at an element the model does not hold"),
+    ("unverified-evidence", "discovery_required", "the element, or a relationship on its path, says `evidence: unknown`"),
+    ("no-trust-zone-in-scope", "discovery_required", "no zone-bearing element in scope declares a `trust_zone`"),
+    ("no-data-classification-in-scope", "discovery_required", "no data element in scope declares `data_classification` or `pii`"),
+    ("missing-trust-zone", "assessment_incomplete", "a zone-bearing element declares no `trust_zone` where others in scope do"),
+    ("missing-data-classification", "assessment_incomplete", "a data element declares neither `data_classification` nor `pii` where others in scope do"),
+    ("stale-evidence", "assessment_incomplete", "evidence on the element or its path is older than `max_evidence_age_days`"),
+    ("assumed-evidence", "assessment_incomplete", "evidence on the element or its path is only assumed"),
+    ("missing-evidence", "assessment_incomplete", "the element, or a relationship on its path, states no `evidence`"),
+    ("missing-criticality", "advisory", "a zone-bearing element states no `criticality`"),
+    ("inferred-evidence", "advisory", "evidence on the element or its path is inferred, not verified"),
+)
+REASON_EFFECT = {code: effect for code, effect, _ in ASSESSMENT_REASONS}
+REASON_BASIS = {code: basis for code, _, basis in ASSESSMENT_REASONS}
+EVIDENCE_GATED_REASONS = ("stale-evidence", "assumed-evidence", "missing-evidence")  # advisory unless the model records evidence
+_FLAG_REASONS = {"unknown": "unverified-evidence", "stale": "stale-evidence", "assumed": "assumed-evidence",
+                 "missing": "missing-evidence", "inferred": "inferred-evidence"}
+_EVIDENCE_COUNT_KEYS = ("verified", "inferred", "assumed", "missing", "unknown", "stale")
 
 
 # ---------------------------------------------------------------- helpers
@@ -303,6 +334,11 @@ def synthesize_decision(model, target_ids, *, max_depth=None, direction="both", 
     signals = decision_signals(analysis, governance, time_rows, sunset_rows, elements, touched)
     risk = score_risk(signals)
     findings = [f for f in validate_decision_fields(model, today=today) if f.get("element") in set(touched)]
+    evidence = _sibling("aea_evidence")
+    relationships = impact_module._field(model, "relationships")
+    assessment = assess_completeness(analysis, elements, touched, pack=pack, today=today,
+                                     max_evidence_age=evidence.max_evidence_age(impact_module._manifest_of(model))[0],
+                                     evidence_in_use=evidence.evidence_in_use(elements, relationships if isinstance(relationships, list) else []))
     return {"ok": True, "as_of": today.isoformat(), "horizon_days": horizon_days,
             "targets": list(analysis["targets"]), "unknown_targets": list(analysis["unknown_targets"]),
             "risk": risk,
@@ -313,8 +349,111 @@ def synthesize_decision(model, target_ids, *, max_depth=None, direction="both", 
                        "affected_processes": [p["id"] for p in analysis["affected_processes"]]},
             "governance": governance,
             "portfolio": {"time": time_rows, "sunset": sunset_rows},
-            "review_pack": {"tier": risk["tier"], "route": risk["route"], "checklist": _checklist(risk["signals"])},
-            "findings": findings}
+            "review_pack": {"tier": risk["tier"], "route": risk["route"], "checklist": _checklist(risk["signals"]),
+                            "assessment_status": assessment["status"], "provisional": assessment["provisional"]},
+            "findings": findings, "assessment": assessment}
+
+
+# ---------------------------------------------------------------- assessment integrity (v2.6)
+
+
+def assess_completeness(analysis: dict, elements: dict, touched, *, evidence_in_use: bool, pack=None, today=None,
+                        max_evidence_age: int | None = None) -> dict:
+    """How completely the model lets one change be assessed, apart from its risk score (which it never changes).
+
+    From an `analyze_impact` result, the elements by id, the touched ids (targets and what they reach), whether the
+    model records evidence at all, and the evidence age window. Each element in scope collects ASSESSMENT_REASONS codes:
+    an unknown target or dangling end, unverified evidence, a whole dimension undeclared in scope (no zone-bearing
+    element with a `trust_zone`; no data element with `data_classification` or `pii`), a field missing where others in
+    scope declare it, stale, assumed or missing evidence (advisory unless `evidence_in_use`), and the advisory
+    `missing-criticality` and `inferred-evidence`. The status is the worst effect met: `discovery_required`, then
+    `assessment_incomplete`, else `complete`; `provisional` is true unless complete.
+
+    Returns {status, provisional, evidence_in_use, scope, reasons: [{code, effect, basis, element_ids}], missing_fields,
+    evidence: {counts, unknown, stale, assumed, inferred, missing}}, every id list naturally sorted. Pure."""
+    impact, ev = _sibling("aea_impact"), _sibling("aea_evidence")
+    today = _today(today)
+    max_age = ev.DEFAULT_MAX_EVIDENCE_AGE_DAYS if max_evidence_age is None else max_evidence_age
+    touched = [e for e in dict.fromkeys(touched) if e in elements]
+    targets = set(analysis.get("targets") or ())
+    unknown_targets = list(analysis.get("unknown_targets") or ())
+    codes: dict[str, set] = {}
+
+    def add(eid, code):
+        codes.setdefault(code, set()).add(eid)
+
+    for t in unknown_targets:
+        add(t, "unknown-target")
+    rows = {}
+    for bucket in analysis["impacted"].values():
+        for r in bucket:
+            if r["id"] in elements:
+                rows[r["id"]] = r
+            elif r["id"] not in unknown_targets:
+                add(r["id"], "dangling-impact")
+
+    # evidence: a reached element reads its impact row (element and path); a target its own fields
+    lists = {k: set() for k in ("unknown", "stale", "assumed", "inferred", "missing")}
+    counts = {k: 0 for k in _EVIDENCE_COUNT_KEYS}
+    for eid in touched:
+        row = rows.get(eid)
+        if row is not None and eid not in targets:
+            status, flags = row.get("evidence_status") or "missing", set(row.get("evidence_flags") or ())
+            if row.get("unverified"):
+                flags.add("unknown")
+        else:
+            el = elements[eid]
+            status = impact.evidence_status_of(el)
+            flags = ({status} - {"verified"}) | ({"stale"} if ev.is_stale(el, today, max_age) else set())
+        counts[status] += 1
+        counts["stale"] += "stale" in flags
+        for flag in flags:
+            if flag in lists:
+                lists[flag].add(eid)
+                add(eid, _FLAG_REASONS[flag])
+
+    # boundary and data facts
+    zone_candidates = [e for e in touched if impact.is_zone_candidate(elements[e], pack)]
+    data_candidates = [e for e in touched if impact.is_data_candidate(elements[e], pack)]
+    unzoned = [e for e in zone_candidates if impact.trust_zone(elements[e]) is None]
+    unclassified = [e for e in data_candidates if impact.data_classification(elements[e]) is None
+                    and impact.element_property(elements[e], "pii") is None]
+    for eid in unzoned:
+        add(eid, "no-trust-zone-in-scope" if len(unzoned) == len(zone_candidates) else "missing-trust-zone")
+    for eid in unclassified:
+        add(eid, "no-data-classification-in-scope" if len(unclassified) == len(data_candidates) else "missing-data-classification")
+    uncritical = [e for e in zone_candidates if impact.element_property(elements[e], "criticality") is None]
+    for eid in uncritical:
+        add(eid, "missing-criticality")
+
+    reasons = []
+    for code, effect, basis in ASSESSMENT_REASONS:
+        if code in codes:
+            if code in EVIDENCE_GATED_REASONS and not evidence_in_use:
+                effect = "advisory"
+            reasons.append({"code": code, "effect": effect, "basis": basis, "element_ids": sorted(codes[code], key=_natural)})
+    reasons.sort(key=lambda r: ASSESSMENT_EFFECTS.index(r["effect"]))  # stable: report order kept within an effect
+    effects = {r["effect"] for r in reasons}
+    status = next((s for s in ASSESSMENT_STATUSES[:2] if s in effects), "complete")
+    return {"status": status, "provisional": status != "complete", "evidence_in_use": bool(evidence_in_use),
+            "scope": {"elements": len(touched) + len(unknown_targets), "zone_candidates": len(zone_candidates),
+                      "data_candidates": len(data_candidates)},
+            "reasons": reasons,
+            "missing_fields": {"trust_zone": sorted(unzoned, key=_natural), "data_classification": sorted(unclassified, key=_natural),
+                               "criticality": sorted(uncritical, key=_natural)},
+            "evidence": {"counts": counts, **{k: sorted(v, key=_natural) for k, v in lists.items()}}}
+
+
+def assessment_by_element(assessment: dict) -> dict[str, list[str]]:
+    """{element id: its non-advisory reason codes, in ASSESSMENT_REASONS order}, naturally sorted by id: what aea_preflight
+    raises PF-40 and PF-41 from."""
+    found: dict[str, list[str]] = {}
+    order = [code for code, _, _ in ASSESSMENT_REASONS]
+    for r in assessment["reasons"]:
+        if r["effect"] != "advisory":
+            for eid in r["element_ids"]:
+                found.setdefault(eid, []).append(r["code"])
+    return {eid: sorted(found[eid], key=order.index) for eid in sorted(found, key=_natural)}
 
 
 def decision_signals(analysis: dict, governance: dict, time_rows: list, sunset_rows: list, elements: dict, touched) -> list[dict]:
@@ -408,6 +547,31 @@ def _codes(values) -> str:
     return ", ".join(f"`{v}`" for v in values) or "—"
 
 
+def assessment_headline(assessment: dict) -> str:
+    """One bold line: `**Assessment: complete**`, or the status in capitals with the route marked provisional."""
+    if assessment["status"] == "complete":
+        return "**Assessment: complete**"
+    return (f"**Assessment: {assessment['status'].replace('_', ' ').upper()}**: the risk tier and review route are provisional; "
+            "the model lacks the facts listed under Assessment integrity")
+
+
+def assessment_markdown(assessment: dict) -> list[str]:
+    """The `## Assessment integrity` section (shared with aea_preflight): the status, the reasons and the evidence counts."""
+    counts = assessment["evidence"]["counts"]
+    lines = ["## Assessment integrity", "", f"- Status: **{assessment['status']}**"
+             + (" (provisional route)" if assessment["provisional"] else ""),
+             f"- Scope: {assessment['scope']['elements']} element(s), {assessment['scope']['zone_candidates']} zone-bearing, "
+             f"{assessment['scope']['data_candidates']} data",
+             f"- Evidence recorded in the model: {'yes' if assessment['evidence_in_use'] else 'no'}; "
+             + ", ".join(f"{k} {counts[k]}" for k in _EVIDENCE_COUNT_KEYS), ""]
+    if assessment["reasons"]:
+        lines += ["| Reason | Effect | What raised it | Elements |", "|---|---|---|---|"]
+        lines += [f"| {r['code']} | {r['effect']} | {_cell(r['basis'])} | {_codes(r['element_ids'])} |" for r in assessment["reasons"]]
+    else:
+        lines.append("Every fact the assessment reads is declared.")
+    return lines
+
+
 def format_decision_markdown(result: dict) -> str:
     """The decision review pack as Markdown."""
     if not result.get("ok"):
@@ -416,8 +580,11 @@ def format_decision_markdown(result: dict) -> str:
     counts = impact["counts"]
     lines = [f"# Decision review pack: {', '.join(result['targets']) or 'no target found'}", "",
              f"**Risk tier: {risk['tier']}** (score {risk['score']}); review route: **{risk['route']}**"
-             + (f"; held at this tier by {risk['floor_applied']}" if risk["floor_applied"] else ""), "",
-             f"- As of {result['as_of']}; horizon {result['horizon_days']} days"]
+             + (f"; held at this tier by {risk['floor_applied']}" if risk["floor_applied"] else ""), ""]
+    assessment = result.get("assessment")
+    if assessment:
+        lines += [assessment_headline(assessment), ""]
+    lines += [f"- As of {result['as_of']}; horizon {result['horizon_days']} days"]
     if result["unknown_targets"]:
         lines.append(f"- Not in the model: {_codes(result['unknown_targets'])}")
     lines += ["", "## Why this tier", ""]
@@ -447,6 +614,8 @@ def format_decision_markdown(result: dict) -> str:
     lines += ["", "## Portfolio: TIME and sunset", ""]
     lines += [f"- `{r['id']}` {_cell(r['name'])}: {r['disposition']} ({r['rule']}, {_cell(r['basis'])})" for r in portfolio["time"]] or ["No impacted application."]
     lines += [f"- `{r['id']}` {_cell(r['name'])}: sunset {r['sunset']} ({r['state']})" for r in portfolio["sunset"]]
+    if assessment:
+        lines += [""] + assessment_markdown(assessment)
     lines += ["", "## Review checklist", "", "| Check | Status |", "|---|---|"]
     lines += [f"| {c['rule']}: {_cell(c['item'])} | {c['status']} |" for c in result["review_pack"]["checklist"]]
     if result["findings"]:

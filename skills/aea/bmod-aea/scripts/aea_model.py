@@ -142,12 +142,15 @@ Commands, each printing one JSON object on stdout:
   decision-pack  (v2.3, aea_decision.py) --target <id[,id...]>: a risk-tiered review pack for a proposed change,
             from its impact, the ADRs and dispensations governing what it reaches, and the optional TIME disposition
             and `sunset` date of what it reaches; tier critical, high, moderate or low, each with a review route.
-            --max-depth, --direction, --baseline <snapshot>, --horizon-days (default 90); --format json or md; --out
+            --max-depth, --direction, --baseline <snapshot>, --horizon-days (default 90); --format json or md; --out.
+            v2.6: an `assessment` block (complete, assessment_incomplete or discovery_required) lists missing trust
+            zones, data classifications and weak evidence; unless complete, the review route is provisional
   preflight  (v2.3, aea_preflight.py) --target <id[,id...]> and/or --proposal <file.json|file.yaml>: lints a proposed
             change before it is built, laying the proposal over a copy of the model (nothing is written). PF-n findings
             in four sections: principles (ADRs, departures and dispensations), drift (since --baseline <snapshot>, and
             undeclared gaps), boundaries (trust zone crossings, sensitive data) and sunset (sunset dates, Eliminate and
-            Migrate dispositions), with the decision-pack risk tier. --max-depth, --direction (upstream gives what the
+            Migrate dispositions), with the decision-pack risk tier and assessment; PF-40 / PF-41 warn on each element
+            the change cannot fully assess (v2.6). --max-depth, --direction (upstream gives what the
             targets rely on), --horizon-days; --format json, md or sarif; --out. Exit 1 on an error finding (or a
             warning with --strict), 2 on bad arguments, an unusable proposal or no target in the model
   explore   (v2.3, aea_explorer.py) writes one self-contained, offline HTML page (no network, inline CSS and
@@ -1840,8 +1843,8 @@ def load_decision_module():
 aea_decision = load_decision_module()
 aea_decision.bind(globals())
 from aea_decision import (  # noqa: E402  (re-exports)
-    DECISION_FORMATS, DECISION_SIGNALS, DEFAULT_HORIZON_DAYS, REVIEW_ROUTES, RISK_TIERS, TIER_FLOORS, TIER_THRESHOLDS,
-    decision_signals, format_decision_markdown, governance_view, score_risk, sunset_flags, synthesize_decision, time_flags, validate_decision_fields,
+    ASSESSMENT_REASONS, ASSESSMENT_STATUSES, DECISION_FORMATS, DECISION_SIGNALS, DEFAULT_HORIZON_DAYS, REVIEW_ROUTES, RISK_TIERS,
+    TIER_FLOORS, TIER_THRESHOLDS, assess_completeness, decision_signals, format_decision_markdown, governance_view, score_risk, sunset_flags, synthesize_decision, time_flags, validate_decision_fields,
 )
 
 
@@ -1877,7 +1880,8 @@ def run_decision_pack(args) -> int:
     result = {"ok": True, "repository": str(model.repository), **({"initiative": model.initiative} if model.initiative else {}), **pack_result}
     text = json.dumps(result, indent=2, default=str) + "\n" if args.format == "json" else format_decision_markdown(result)
     return emit_impact(args, text, {"targets": result["targets"], "unknown_targets": result["unknown_targets"],
-                                    "tier": result["risk"]["tier"], "route": result["risk"]["route"], "counts": result["impact"]["counts"]})
+                                    "tier": result["risk"]["tier"], "route": result["risk"]["route"], "counts": result["impact"]["counts"],
+                                    "assessment": result["assessment"]["status"]})
 
 
 # ---------------------------------------------------------------- preflight (aea_preflight.py)
@@ -1943,11 +1947,16 @@ def run_preflight(args) -> int:
         raise unknown_targets_error(model, result["unknown_targets"]) if "unknown_targets" in result else InputError(result["error"])
     result = {"ok": True, "repository": str(model.repository), **({"initiative": model.initiative} if model.initiative else {}), **result}
     if args.format == "sarif":
-        text = json.dumps(findings_to_sarif(result["findings"], tool_version=module_version(), repo_root=None), indent=2) + "\n"
+        assessment = result["assessment"]
+        run_properties = {"aea": {"assessment": {"status": assessment["status"], "provisional": assessment["provisional"],
+                                                 "reasons": [r["code"] for r in assessment["reasons"] if r["effect"] != "advisory"]}}}
+        text = json.dumps(findings_to_sarif(result["findings"], tool_version=module_version(), repo_root=None,
+                                            run_properties=run_properties), indent=2) + "\n"
     else:
         text = json.dumps(result, indent=2, default=str) + "\n" if args.format == "json" else format_preflight_markdown(result)
     write_or_print(text, args.out, {"ok": True, "verdict": result["verdict"], "strict": result["strict"], "format": args.format,
-                                    "out": args.out, "counts": result["counts"], "tier": result["risk"]["tier"]})
+                                    "out": args.out, "counts": result["counts"], "tier": result["risk"]["tier"],
+                                    "assessment": result["assessment"]["status"]})
     return 0 if result["verdict"] == "pass" else 1
 
 

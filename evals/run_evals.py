@@ -103,6 +103,11 @@ PROPOSAL_WARN = {  # warnings only: the overdue review of ADR2 (PF-4) and a clas
     "id": "CR-13", "title": "Open the timetable to partners",
     "changes": {"data-timetable": {"data_classification": "public"}},
 }
+PROPOSAL_UNZONED = {  # v2.6: a new partner API with no trust zone, beside zoned applications: PF-41 (and ADR2's PF-4), warnings only
+    "id": "CR-14", "title": "Partner timetable API",
+    "new_elements": [{"id": "app-partner-api", "type": "Logical Application Component", "name": "Partner Timetable API", "gap": "new"}],
+    "add_relationships": [{"source": "app-partner-api", "type": "serving", "target": "app-trip-planner"}],
+}
 PROPOSAL_BLOCK = {  # errors: a new flow to the eliminated gateway (PF-12) and rider data reached across zones (PF-22)
     "id": "CR-12", "title": "Fare capping through the legacy gateway", "targets": [DECISION_TARGET],
     "changes": {"app-fare-engine": {"lifecycle": "retiring"}},
@@ -479,6 +484,10 @@ def decision_pack_steps(s: Scenario):
         checklist = {c.get("rule"): c.get("status") for c in data.get("review_pack", {}).get("checklist", [])}
         s.expect("decision-pack checklist: DEC-1, DEC-2 and DEC-8 pass, DEC-3 and DEC-4 warn",
                  [checklist.get(r) for r in ("DEC-1", "DEC-2", "DEC-8", "DEC-3", "DEC-4")] == ["pass", "pass", "pass", "warn", "warn"], checklist)
+        assessment = data.get("assessment") or {}
+        s.expect("decision-pack assessment is complete and the full-board route is not provisional",
+                 (assessment.get("status"), assessment.get("provisional"), data.get("review_pack", {}).get("provisional")) == ("complete", False, False),
+                 {k: assessment.get(k) for k in ("status", "provisional", "reasons")})
         again = s.cli(*argv)
         s.expect("decision-pack JSON is deterministic and json is the default", again.stdout == run.stdout, "stdout differs")
     md = s.cli(*argv, "--format", "md")
@@ -510,6 +519,8 @@ def preflight_steps(s: Scenario):
                  data.get("sections") == {"principles": "warn", "drift": "pass", "boundaries": "warn", "sunset": "pass"}, data.get("sections"))
         s.expect("lenient preflight scores the change moderate, as decision-pack would",
                  (data.get("risk", {}).get("tier"), data.get("risk", {}).get("route")) == ("moderate", "design-authority"), data.get("risk"))
+        s.expect("lenient preflight assessment is complete (every reached application zoned, every data entity classified)",
+                 (data.get("assessment") or {}).get("status") == "complete", (data.get("assessment") or {}).get("reasons"))
     strict = s.cli("preflight", "--repository", s.repo, "--proposal", warn_path, "--format", "json", "--strict")
     if s.expect_clean("preflight --strict of the same proposal exits 1", strict, 1):
         s.expect("strict preflight fails on warnings alone", strict.data.get("verdict") == "fail" and strict.data.get("strict") is True
@@ -550,6 +561,19 @@ def preflight_steps(s: Scenario):
                  sarif.data.get("version") == "2.1.0" and "sarif-2.1.0" in str(sarif.data.get("$schema"))
                  and (driver.get("name"), driver.get("version")) == ("bmad-aea", version) and errors == ["PF-12", "PF-22"],
                  {"version": sarif.data.get("version"), "driver": (driver.get("name"), driver.get("version")), "errors": errors})
+    unzoned_path = s.work / "proposal-unzoned.json"
+    unzoned_path.write_text(json.dumps(PROPOSAL_UNZONED, indent=2) + "\n", encoding="utf-8", newline="\n")
+    unzoned = s.cli("preflight", "--repository", s.repo, "--proposal", unzoned_path, "--format", "json")
+    if s.expect_clean("preflight of a new unzoned application exits 0 (lenient)", unzoned, 0):
+        found = [(f.get("rule"), f.get("severity"), f.get("element"), f.get("reasons")) for f in unzoned.data.get("findings", [])
+                 if f.get("rule") in ("PF-40", "PF-41")]
+        s.expect("unzoned preflight: PF-41 warns on the new partner API alone, no error, assessment incomplete",
+                 found == [("PF-41", "warning", "app-partner-api", ["missing-trust-zone"])] and unzoned.data.get("counts", {}).get("error") == 0
+                 and (unzoned.data.get("assessment") or {}).get("status") == "assessment_incomplete", found)
+    unzoned_strict = s.cli("preflight", "--repository", s.repo, "--proposal", unzoned_path, "--format", "json", "--strict")
+    s.expect("preflight --strict of the unzoned application exits 1 on PF-41",
+             unzoned_strict.code == 1 and not unzoned_strict.crashed and (unzoned_strict.data or {}).get("verdict") == "fail",
+             f"exit {unzoned_strict.code}")
     after = {p.name: p.read_bytes() for p in sorted((s.repo / "model").glob("*.yaml"))}
     s.expect("preflight never writes a proposal into the model", after == before, sorted(k for k in before if after.get(k) != before[k]))
 

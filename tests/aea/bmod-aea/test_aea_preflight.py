@@ -529,7 +529,7 @@ class DecisionSignalsExtractionTest(unittest.TestCase):
     def test_synthesize_decision_keys_unchanged(self):
         pack = aea_decision.synthesize_decision(model_of(), "app-a", today=TODAY)
         self.assertEqual(list(pack), ["ok", "as_of", "horizon_days", "targets", "unknown_targets", "risk", "impact", "governance",
-                                      "portfolio", "review_pack", "findings"])
+                                      "portfolio", "review_pack", "findings", "assessment"])  # v2.6 appends `assessment`
         self.assertEqual(list(pack["impact"]), ["max_depth", "direction", "counts", "direct", "indirect", "potential", "unknown",
                                                 "trust_zone_crossings", "data_lineage", "affected_processes"])
 
@@ -634,6 +634,129 @@ class PreflightCliTest(ImpactTestCase):
         for flag in ("--target", "--proposal", "--baseline", "--max-depth", "--direction", "--horizon-days", "--format", "--out",
                      "--strict", "--initiative"):
             self.assertIn(flag, text)
+
+
+# ---------------------------------------------------------------- assessment integrity (v2.6)
+
+
+def unzoned_model() -> dict:
+    """model_of with no trust zone on either application and no `pii` on the data object."""
+    model = model_of()
+    for eid in ("app-a", "app-b"):
+        del element(model, eid)["trust_zone"]
+    del element(model, "data-c")["pii"]
+    return model
+
+
+def quiet() -> dict:
+    model = model_of()
+    element(model, "app-b")["trust_zone"] = "internal"
+    return model
+
+
+class AssessmentPreflightTest(unittest.TestCase):
+    def test_rules_follow_pf_33_with_no_section(self):
+        ids = [r for r, _, _, _, _ in aea_preflight.PREFLIGHT_RULES]
+        self.assertEqual(ids[-2:], ["PF-40", "PF-41"])
+        for rule in ("PF-40", "PF-41"):
+            self.assertEqual((aea_preflight.RULE_SEVERITY[rule], aea_preflight.RULE_SECTION[rule], aea_preflight.RULE_SIGNAL[rule]),
+                             ("warning", None, None), rule)
+        self.assertEqual(aea_preflight.ASSESSMENT_RULES, {"discovery_required": "PF-40", "assessment_incomplete": "PF-41"})
+
+    def test_a_complete_assessment_adds_no_finding(self):
+        result = run(quiet())
+        self.assertEqual((result["assessment"]["status"], result["assessment"]["provisional"]), ("complete", False))
+        self.assertFalse({"PF-40", "PF-41"} & rules(result))
+
+    def test_unannotated_change_warns_and_fails_strict(self):
+        result = run(unzoned_model())
+        self.assertEqual(result["assessment"]["status"], "discovery_required")
+        self.assertEqual([(f["element"], f["reasons"], f["assessment_status"]) for f in hits(result, "PF-40")],
+                         [("app-a", ["no-trust-zone-in-scope"], "discovery_required"),
+                          ("app-b", ["no-trust-zone-in-scope"], "discovery_required"),
+                          ("data-c", ["no-data-classification-in-scope"], "discovery_required")])
+        self.assertTrue(all("section" not in f for f in hits(result, "PF-40")))
+        self.assertEqual((result["counts"]["error"], result["verdict"]), (0, "pass"))
+        self.assertEqual(run(unzoned_model(), strict=True)["verdict"], "fail")
+        self.assertEqual(set(result["sections"]), set(aea_preflight.PREFLIGHT_SECTIONS))
+        self.assertEqual((result["risk"]["tier"], result["risk"]["route"]), ("low", "self-attest"))
+
+    def test_a_new_element_without_a_zone_is_incomplete(self):
+        new = {"id": "app-x", "type": "Application Component", "name": "Partner API", "gap": "new"}
+        proposal = {"targets": ["app-a"], "new_elements": [new], "add_relationships": [{"source": "app-x", "type": "serving", "target": "app-a"}]}
+        result = run(quiet(), (), proposal)
+        self.assertEqual(result["assessment"]["status"], "assessment_incomplete")
+        self.assertEqual([(f["element"], f["reasons"]) for f in hits(result, "PF-41")], [("app-x", ["missing-trust-zone"])])
+        zoned = copy.deepcopy(proposal)
+        zoned["new_elements"][0]["trust_zone"] = "dmz"
+        self.assertFalse({"PF-40", "PF-41"} & rules(run(quiet(), (), zoned)))
+
+    def test_a_proposal_that_declares_the_zone_clears_the_warning(self):
+        model = quiet()
+        del element(model, "app-b")["trust_zone"]
+        self.assertEqual([f["element"] for f in hits(run(model), "PF-41")], ["app-b"])
+        fixed = run(model, (), {"targets": ["app-a"], "changes": {"app-b": {"trust_zone": "internal", "gap": "enhanced"}}})
+        self.assertFalse({"PF-40", "PF-41"} & rules(fixed))
+
+    def test_assessment_matches_the_decision_pack(self):
+        for model in (model_of(), quiet(), unzoned_model(), graph_model()):
+            target = "A" if "A" in aea_impact._elements(model) else "app-a"
+            pack = aea_decision.synthesize_decision(model, target, today=TODAY)
+            self.assertEqual(run(model, target)["assessment"], pack["assessment"], target)
+
+    def test_dec_12_always_means_discovery_required(self):
+        for model, targets in signal_cases():
+            pack = aea_decision.synthesize_decision(model, targets, today=TODAY)
+            if "DEC-12" in [s["rule"] for s in pack["risk"]["signals"]]:
+                self.assertEqual(pack["assessment"]["status"], "discovery_required", targets)
+
+    def test_markdown_shows_the_assessment(self):
+        text = aea_preflight.format_preflight_markdown(run(unzoned_model()))
+        self.assertIn("- Assessment **discovery_required**: the risk tier and review route are provisional", text)
+        self.assertLess(text.index("## Sections"), text.index("## Assessment integrity"))
+        self.assertIn("PF-40", text)
+        self.assertIn("- Assessment **complete**", aea_preflight.format_preflight_markdown(run(quiet())))
+
+    def test_sarif_run_properties_are_optional(self):
+        findings = run(unzoned_model())["findings"]
+        plain = aea_model.aea_ci.findings_to_sarif(findings, tool_version="2.5.0")
+        self.assertNotIn("properties", plain["runs"][0])
+        bag = {"aea": {"assessment": {"status": "discovery_required", "provisional": True, "reasons": ["no-trust-zone-in-scope"]}}}
+        tagged = aea_model.aea_ci.findings_to_sarif(findings, tool_version="2.5.0", run_properties=bag)
+        self.assertEqual(tagged["runs"][0]["properties"], bag)
+        self.assertEqual(tagged["runs"][0]["results"], plain["runs"][0]["results"])
+        self.assertEqual(tagged["version"], "2.1.0")
+        pf40 = [r for r in plain["runs"][0]["results"] if r["ruleId"] == "PF-40"]
+        self.assertEqual(sorted(r["locations"][0]["logicalLocations"][0]["name"] for r in pf40), ["app-a", "app-b", "data-c"])
+        self.assertTrue(all(r["properties"]["reasons"] for r in pf40))
+
+
+class AssessmentPreflightCliTest(ImpactTestCase):
+    def test_json_md_and_sarif_carry_the_assessment(self):
+        self.write(phase_ef_model(), None)
+        argv = ("preflight", "--repository", str(self.repo), "--target", "app-kyc,nope")
+        rc, result = self.run_cli(*argv)
+        self.assertEqual((rc, result["verdict"]), (0, "pass"))
+        self.assertEqual(result["assessment"]["status"], "discovery_required")
+        self.assertIn(("PF-40", "nope"), [(f["rule"], f.get("element")) for f in result["findings"]])
+        rc, strict = self.run_cli(*argv, "--strict")
+        self.assertEqual((rc, strict["verdict"]), (1, "fail"))
+        rc, sarif = self.run_cli(*argv, "--format", "sarif")
+        self.assertEqual((rc, sarif["version"]), (0, "2.1.0"))
+        run_props = sarif["runs"][0]["properties"]["aea"]["assessment"]
+        self.assertEqual((run_props["status"], run_props["provisional"]), ("discovery_required", True))
+        self.assertIn("unknown-target", run_props["reasons"])
+        nope = next(r for r in sarif["runs"][0]["results"] if r["ruleId"] == "PF-40"
+                    and r["locations"][0]["logicalLocations"][0]["name"] == "nope")
+        self.assertEqual(nope["properties"]["reasons"], ["unknown-target"])
+        rc, text = self.raw(*argv, "--format", "md")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("## Assessment integrity", text)
+
+    def test_pr_check_sarif_has_no_run_properties(self):
+        self.write(phase_ef_model(), None)
+        rc, sarif = self.run_cli("pr-check", "--repository", str(self.repo), "--format", "sarif")
+        self.assertNotIn("properties", sarif["runs"][0])
 
 
 if __name__ == "__main__":
