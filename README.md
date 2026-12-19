@@ -11,6 +11,7 @@
 
 ## Release notes
 
+- [v3.0.0: Deterministic Governance & Cross-Session Integrity](docs/releases/v3.0.0.md)
 - [v2.7.0: Agent Intelligence & Validation](docs/releases/v2.7.0.md)
 - [v2.6.0: Assessment Integrity & Brownfield Reconciliation](docs/releases/v2.6.0.md)
 - [v2.5.0: Thin-Facade Modularization](docs/releases/v2.5.0.md)
@@ -265,7 +266,7 @@ Then ask your agent to run `bmad setup aea`. It asks one question, where the arc
 - `examples/messy-memo/`: an unstructured CEO memo taken through Phase A, then Phase B, then a messy CIO email taken through Phase C, then infrastructure notes taken through Phase D, then the gap analysis taken through Phases E and F into a migration roadmap, with zero reformatting between them. Its `views/` include the operating model, traceability and application portfolio (TIME) views.
 - `examples/northbridge-business-architecture/`: a Phase B business architecture built from a written vision, with an Architecture Review Board Charter and a business-only capability-gap roadmap (Phases E and F on the business layer alone). It also serves as the checker's regression baseline.
 
-## Known limits (v2.7.0)
+## Known limits (v3.0.0)
 
 - Evidence staleness, ADR `review_date` and dispensation expiry are judged against today's date. `adr-review-required` from a material change needs a baseline: `diff --since` or `pr-check --baseline` with a snapshot taken before the change; `check` alone flags only an overdue `review_date`.
 - `query --touches` walks one hop of neighbours only and leaves out prose and diagrams; for a wider view use `impact` or a work-package `handoff`.
@@ -301,7 +302,7 @@ uv run --with pytest --with pyyaml --with python-docx pytest tests/aea
 python -m unittest discover -s tests/aea/bmod-aea
 ```
 
-The suite holds 1565 tests.
+The suite holds 1620 tests.
 
 `evals/run_evals.py` is the end-to-end benchmark suite (v2.2): it drives the real CLI against six synthetic repositories, `greenfield`, `brownfield_modernization`, `regulated_organization`, `negative_evidence_unknown`, `impact_trust_lineage` (v2.3: `impact --target`, trust zone crossings, PII lineage and the sensitivity checks) and `decision_preflight_explorer` (v2.4: `decision-pack` tiers and signals, `preflight` lenient, `--strict` and SARIF exits with PF-12 and PF-22, and a byte-identical `explore --as-of` page), 144 assertions in all, and exits 0 when every scenario passes (`--format json|md`, `--scenario <name>`). See [evals/README.md](evals/README.md).
 

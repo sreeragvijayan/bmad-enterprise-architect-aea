@@ -87,7 +87,7 @@ class ExplorerFacadeTest(unittest.TestCase):
     def test_registered_in_bmod_toml_at_2_4_0(self):
         toml = (base.ROOT / "skills" / "aea" / "bmod-aea" / "bmod.toml").read_text(encoding="utf-8")
         self.assertIn('"scripts/aea_preflight.py", "scripts/aea_explorer.py"', toml)
-        self.assertIn('version = "2.7.0"', toml)
+        self.assertIn('version = "3.0.0"', toml)
         self.assertIn("`explore` (v2.4)", toml)
         self.assertEqual(aea_model.aea_ci.SARIF_VERSION, "2.1.0")
 

@@ -235,7 +235,7 @@ class HygieneTest(unittest.TestCase):
             self.assertNotIn("/" + "Users/", text, path.name)
 
     def test_module_version_stays_pinned(self):
-        self.assertEqual(tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]["version"], "2.7.0")
+        self.assertEqual(tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]["version"], "3.0.0")
 
 
 if __name__ == "__main__":
