@@ -2581,7 +2581,7 @@ def load_contradictions_module():
 # names are re-exported here.
 aea_contradictions = load_contradictions_module()
 from aea_contradictions import (  # noqa: E402  (re-exports)
-    HIGH_SIGNAL_ELEMENT_FIELDS, RELATIONSHIP_COMPARED_FIELDS, INTAKE_EVIDENCE_KEYS, INTAKE_PROVENANCE_KEYS, CONTRADICTION_KINDS,
+    HIGH_SIGNAL_ELEMENT_FIELDS, RELATIONSHIP_COMPARED_FIELDS, INTAKE_EVIDENCE_KEYS, INTAKE_RELATIONSHIP_EVIDENCE_KEYS, INTAKE_PROVENANCE_KEYS, CONTRADICTION_KINDS,
     provenance_problems, provenance_of, detect_element_contradictions, detect_relationship_contradictions, contradiction_key,
     sort_contradictions, contradiction_subject, summarize_contradictions, contradictions_markdown,
 )

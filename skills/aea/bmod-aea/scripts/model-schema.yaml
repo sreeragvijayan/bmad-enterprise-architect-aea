@@ -56,6 +56,7 @@ elements:
     # validation: confirmed  # optional (v2.1): where its review stands; pending | confirmed | rejected | expired
     # evidence_as_of: 2026-03-31   # optional (v2.1): when the evidence was gathered, YYYY-MM-DD (a real calendar date)
     # verified_by: Head of Onboarding  # optional (v2.1): who confirmed it, non-empty text
+    # confirmed_by: Head of Onboarding # optional (Stage 2.2): who confirmed it, as `ingest` records it from a source; non-empty text; either it or `verified_by` satisfies `evidence-accountability`
     # verified_date: 2026-04-02    # optional (v2.1): when they confirmed it, YYYY-MM-DD
                            # All five are optional and absent = as before: a model using none of them checks, gates
                            # and exports exactly as v2.0 did. `source` is kept as it is when a fact is confirmed.

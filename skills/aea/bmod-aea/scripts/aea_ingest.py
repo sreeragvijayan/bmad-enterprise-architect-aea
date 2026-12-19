@@ -25,8 +25,11 @@ aea_model.py (it subclasses `InputError` when that module loads) and is read her
 re-exports every public name here, so `aea_model.run_ingest`, `core.apply_intake` in aea_xml.py and the CLI work as before.
 
 v2.7.0 evidence-aware intake: elements may carry `evidence`, `evidence_as_of` and `validation` (written into the model) and
-relationships `evidence` and `evidence_as_of`; either may carry `source_excerpt` and `extraction_confidence` (reported, never
-written). `plan_ingest` lists every disagreement with the model on a high-signal fact in `contradictions`, read through
+relationships `evidence` and `evidence_as_of`; Stage 2.2 adds `confirmed_by` (who confirmed the fact, non-empty text) to both.
+An element left `validation: confirmed` with nobody named (`confirmed_by` or `verified_by`) is a plan `warnings` entry, not a
+refusal, so sources written before `confirmed_by` still ingest. Stage 2.2 also holds each fact in one place: `merge_fields`
+updates a top-level field in place from an incoming `attributes.<field>` instead of writing a duplicate beside it. Elements and relationships
+may carry `source_excerpt` and `extraction_confidence` (reported, never written). `plan_ingest` lists every disagreement with the model on a high-signal fact in `contradictions`, read through
 `core` from aea_contradictions.py; `apply_intake(..., fail_on_contradictions=True)` (`ingest --strict-contradictions`)
 refuses to write them. By default the merge is unchanged and the contradictions are only reported.
 """
@@ -64,13 +67,14 @@ def bind(namespace) -> None:
 
 INTAKE_TOP_KEYS = {"source", "description", "elements", "relationships", "open_questions"}
 INTAKE_ELEMENT_KEYS = {"id", "type", "name", "aliases", "description", "source", "gap", "gap_note", "attributes", "initiative", "initiatives", "order",
-                       "evidence", "evidence_as_of", "validation", "source_excerpt", "extraction_confidence"}  # v2.7.0 evidence and provenance
+                       "evidence", "evidence_as_of", "validation", "confirmed_by",  # v2.7.0 evidence (Stage 2.2: confirmed_by)
+                       "source_excerpt", "extraction_confidence"}  # v2.7.0 provenance
 INTAKE_RELATIONSHIP_KEYS = {"source", "from", "type", "relationship", "target", "to", "label", "basis", "access", "attributes", "initiative", "initiatives",
-                            "evidence", "evidence_as_of", "source_excerpt", "extraction_confidence"}
+                            "evidence", "evidence_as_of", "confirmed_by", "source_excerpt", "extraction_confidence"}
 INTAKE_QUESTION_KEYS = {"about", "question", "owner", "change_request", "initiative", "initiatives"}
 INTAKE_CSV_COLUMNS = {"record", "id", "type", "name", "aliases", "description", "source", "gap", "gap_note", "initiative", "order",
                       "from", "relationship", "to", "label", "basis", "access", "about", "question", "owner",
-                      "evidence", "evidence_as_of", "validation", "source_excerpt", "extraction_confidence"}
+                      "evidence", "evidence_as_of", "validation", "confirmed_by", "source_excerpt", "extraction_confidence"}
 INTAKE_RECORDS = ("element", "relationship", "open_question")
 INTAKE_HISTORY = "history"
 CSV_ALIAS_SEPARATOR = ";"  # v2.6.0: the `aliases` CSV column holds several aliases separated by this
@@ -362,9 +366,29 @@ def where(entry: dict, section: str, i: int) -> str:
     return f"{section}[{i}]" + (f" (row {entry['_row']})" if "_row" in entry else "")
 
 
-def merge_fields(target: dict, entry: dict, fields: tuple) -> dict:
-    """Sets each field `entry` carries on `target` (attributes key by key); returns {field: {from, to}} for what changed."""
+_STRUCTURAL_KEYS = ("id", "type", "attributes")  # never set from `attributes`, even when an element states them at the top level
+_RELATIONSHIP_STRUCTURAL_KEYS = ("source", "target", "label")  # a relationship's ends and label: likewise never set from `attributes`
+
+
+def _drop_stale_attribute(target: dict, key, changes: dict) -> None:
+    """Removes `attributes.<key>` from `target` (recording it in `changes`) once `key` is held at the top level."""
+    attrs = target.get("attributes")
+    if isinstance(attrs, dict) and key in attrs:
+        changes[f"attributes.{key}"] = {"from": attrs.pop(key), "to": None}
+        if not attrs:
+            target.pop("attributes", None)
+
+
+def merge_fields(target: dict, entry: dict, fields: tuple, single_home: bool = False) -> dict:
+    """Sets each field `entry` carries on `target` (attributes key by key); returns {field: {from, to}} for what changed.
+
+    Stage 2.2, with `single_home` (as `ingest` merges): one fact is held in one place. An incoming `attributes.<k>` whose `k` the target already states at the top
+    level (other than `id`, `type`, or a relationship's `source`, `target` and `label`) updates that top-level field in
+    place, recorded under `k`; a stale `attributes.<k>` beside a top-level field that the merge sets is removed. Without it
+    (`import-archimate`, which round-trips a top-level key and the same key under `attributes` apart, and the receipts)
+    the merge is as before."""
     changes = {}
+    protected = set(_STRUCTURAL_KEYS) | (set(_RELATIONSHIP_STRUCTURAL_KEYS) if "target" in target else set())
     for key in fields:
         if key not in entry or entry[key] in (None, ""):
             continue
@@ -373,14 +397,24 @@ def merge_fields(target: dict, entry: dict, fields: tuple) -> dict:
                 target["attributes"] = {}
             attrs = target["attributes"]
             for k, v in entry["attributes"].items():
+                if single_home and k in target and k not in protected:  # held at the top level: update it there, never beside it
+                    if target[k] != v:
+                        changes[k] = {"from": target[k], "to": v}
+                        target[k] = v
+                    if k in attrs:
+                        changes[f"attributes.{k}"] = {"from": attrs.pop(k), "to": None}
+                    continue
                 if attrs.get(k) != v:
                     changes[f"attributes.{k}"] = {"from": attrs.get(k), "to": v}
                     attrs[k] = v
             if not attrs:
                 target.pop("attributes", None)
-        elif target.get(key) != entry[key]:
-            changes[key] = {"from": target.get(key), "to": entry[key]}
-            target[key] = entry[key]
+        else:
+            if target.get(key) != entry[key]:
+                changes[key] = {"from": target.get(key), "to": entry[key]}
+                target[key] = entry[key]
+            if single_home and key not in protected:
+                _drop_stale_attribute(target, key, changes)
     return changes
 
 
@@ -426,7 +460,7 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
     identity = identity_index(files)  # v2.6.0: the model's elements as they were before this source, by name and alias
     resolve_type = type_resolver(pack)
     plan = {"files": files, "changed": set(), "added": [], "updated": [], "unchanged": [], "normalized": [], "duplicates": [],
-            "types_resolved": [], "ambiguous": [], "contradictions": [],
+            "types_resolved": [], "ambiguous": [], "contradictions": [], "warnings": [],
             "relationships_added": [], "relationships_skipped": [], "open_questions_added": [], "open_questions_skipped": []}
     aliases, names, seen = {}, defaultdict(set), {}
     skipped_refs, skipped_names = {}, {}  # the ids and names of entries skipped as ambiguous -> where they are in the source
@@ -532,7 +566,8 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
             plan["contradictions"] += core.detect_element_contradictions(item, entry, source_label=default_source)
             fields = ("name",) * rename + ("description", "source", "gap", "gap_note", "order", "initiative", "initiatives", "attributes",
                                            *core.INTAKE_EVIDENCE_KEYS)
-            changes = merge_fields(item, entry, fields)
+            changes = merge_fields(item, entry, fields, single_home=True)
+            plan["warnings"] += _confirmation_warnings(at, existing, item)
             alias_change = merge_aliases(item, incoming_aliases)
             if alias_change:
                 changes["aliases"] = alias_change
@@ -551,6 +586,11 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
             if entry.get(key) not in (None, "", {}, []):
                 item[key] = entry[key]
         item["source"] = entry.get("source") or default_source
+        if isinstance(item.get("attributes"), dict):  # Stage 2.2: a fact the entry states at the top level is not repeated under attributes
+            item["attributes"] = {k: v for k, v in item["attributes"].items() if k not in item or k in _STRUCTURAL_KEYS}
+            if not item["attributes"]:
+                item.pop("attributes")
+        plan["warnings"] += _confirmation_warnings(at, eid, item)
         layer_data(files, layer)["elements"].append(item)
         by_id[eid] = (layer, item)
         names[item["name"].casefold()].add(eid)
@@ -590,7 +630,7 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
             elif found is None:
                 bad.append(f"{at}: {end} {ref!r} is not an element id or unique name in the model or the source")
         rel = {"source": s, "type": typ, "target": t, **{k: entry[k] for k in ("label", "basis", "access", "attributes", "initiative", "initiatives",
-                                                                                  "evidence", "evidence_as_of") if entry.get(k) not in (None, "", {}, [])}}
+                                                                                  *core.INTAKE_RELATIONSHIP_EVIDENCE_KEYS) if entry.get(k) not in (None, "", {}, [])}}
         bad += [f"{at}: {p}" for p in core.bad_fields(rel, strings=("label", "basis", "access")) + core.attribute_problems(rel) + core.initiative_problems(rel)]
         bad += [f"{at}: {p}" for p in _evidence_intake_problems(entry, rel)]
         if rel.get("basis") is not None and rel["basis"] not in core.RELATIONSHIP_BASES:
@@ -659,6 +699,15 @@ def _evidence_intake_problems(entry: dict, target: dict | None = None) -> list[s
     if not problems and isinstance(target.get("evidence_as_of"), str):
         target["evidence_as_of"] = core.aea_evidence.parse_iso_date(target["evidence_as_of"])
     return problems
+
+
+def _confirmation_warnings(at: str, eid: str, item: dict) -> list[str]:
+    """Stage 2.2: a warning when an element ingest wrote (or updated) is `validation: confirmed` but names nobody who
+    confirmed it (neither `confirmed_by` nor `verified_by`). A warning, not a refusal: sources written before
+    `confirmed_by` existed still ingest; `check` reports the same gap as `evidence-accountability`."""
+    if item.get("validation") != "confirmed" or core.aea_evidence.confirmer_of(item):
+        return []
+    return [f"{at}: {eid} is `validation: confirmed` but names no `confirmed_by`; record who confirmed it"]
 
 
 def require_clean_model(repository: Path, pack: core.RulePack, model: core.Model, findings: list, command: str):
@@ -739,8 +788,8 @@ def apply_intake(repository: Path, pack: core.RulePack, model: core.Model, plan:
         result["notice"] = "rewritten layer files are re-serialized: YAML comments in them are not kept (the originals are in the snapshot folder)"
     else:
         result["notice"] = "nothing to change: every entry is already in the model; nothing was written"
-    if pack.warning:
-        result["warnings"] = [pack.warning]
+    if pack.warning:  # Stage 2.2: the pack warning comes first; warnings the caller already put in `result` are kept
+        result["warnings"] = [pack.warning] + [w for w in result.get("warnings") or [] if w != pack.warning]
     print(json.dumps(result, indent=2, default=str))
     return 0
 
@@ -761,6 +810,7 @@ def run_ingest(args) -> int:
                           "ambiguous": len(plan["ambiguous"]), "ambiguous_skipped": sum(1 for a in plan["ambiguous"] if a["action"] == "skipped"),
                           "contradictions": len(plan["contradictions"])},
               **{k: plan[k] for k in ("added", "updated", "unchanged", "duplicates", "normalized", "types_resolved", "ambiguous", "contradictions",
-                                      "relationships_added", "relationships_skipped", "open_questions_added", "open_questions_skipped")}}
+                                      "relationships_added", "relationships_skipped", "open_questions_added", "open_questions_skipped")},
+              **({"warnings": list(plan["warnings"])} if plan["warnings"] else {})}
     return apply_intake(repository, pack, model, plan, args.dry_run, "pre-ingest", result,
                         fail_on_contradictions=bool(getattr(args, "strict_contradictions", False)))

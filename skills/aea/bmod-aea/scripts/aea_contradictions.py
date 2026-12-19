@@ -14,7 +14,7 @@ relationships that share (source, type, target, label) on `basis`, `access`, `ev
 attribute key both carry. Either side empty, or both values equal once normalized, is no contradiction.
 `summarize_contradictions` and `contradictions_markdown` report them. `provenance_problems` and `provenance_of` read the
 optional intake provenance keys (`source_excerpt`, `extraction_confidence`), which are reported but never written into
-the model.
+the model. Stage 2.2: `confirmed_by` (who confirmed a fact, non-empty text) is an intake evidence key written into the model.
 
 Pure and deterministic: no I/O, no clock, no import of aea_model (it re-exports every public name here).
 """
@@ -28,7 +28,8 @@ import re
 HIGH_SIGNAL_ELEMENT_FIELDS = ("owner", "lifecycle", "trust_zone", "criticality", "data_classification", "pii", "sunset_date",
                               "time_quadrant")
 RELATIONSHIP_COMPARED_FIELDS = ("basis", "access", "evidence", "evidence_as_of")  # plus every attribute key both carry
-INTAKE_EVIDENCE_KEYS = ("evidence", "evidence_as_of", "validation")  # written into the model (model-schema.yaml, v2.1)
+INTAKE_EVIDENCE_KEYS = ("evidence", "evidence_as_of", "validation", "confirmed_by")  # written into the model (model-schema.yaml, v2.1; confirmed_by Stage 2.2)
+INTAKE_RELATIONSHIP_EVIDENCE_KEYS = ("evidence", "evidence_as_of", "confirmed_by")  # what a relationship's intake writes of them
 INTAKE_PROVENANCE_KEYS = ("source_excerpt", "extraction_confidence")  # reported only, never written into the model
 CONTRADICTION_KINDS = ("attribute_conflict", "relationship_conflict")
 

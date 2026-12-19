@@ -7,6 +7,8 @@ Five optional fields, on any element and any relationship, say how far a modelle
   validation      pending | confirmed | rejected | expired  where its review stands
   evidence_as_of  YYYY-MM-DD                                when the evidence was gathered
   verified_by     non-empty text                            who confirmed it
+  (confirmed_by   non-empty text                            who confirmed it, as `ingest` records it: Stage 2.2; either
+                                                            one satisfies `evidence-accountability`)
   verified_date   YYYY-MM-DD                                when they confirmed it
 
 None is required: a model that uses none of them checks, gates and exports exactly as before. `source` is never read or
@@ -31,6 +33,7 @@ EVIDENCE_VALUES = ("verified", "inferred", "assumed", "unknown")
 VALIDATION_VALUES = ("pending", "confirmed", "rejected", "expired")
 EVIDENCE_FIELDS = ("evidence", "validation", "evidence_as_of", "verified_by", "verified_date")
 EVIDENCE_DATE_FIELDS = ("evidence_as_of", "verified_date")
+CONFIRMER_FIELDS = ("verified_by", "confirmed_by")  # either names who confirmed a fact (confirmed_by: Stage 2.2, from ingest)
 DEFAULT_MAX_EVIDENCE_AGE_DAYS = 365
 MAX_EVIDENCE_AGE_KEY = "max_evidence_age_days"  # manifest.yaml
 EVIDENCE_GATE_STATUSES = ("pass", "warn", "fail", "not_applicable")
@@ -153,9 +156,20 @@ def field_problems(item: dict) -> list[str]:
     for key in EVIDENCE_DATE_FIELDS:
         if item.get(key) is not None and parse_iso_date(item[key]) is None:
             problems.append(f"`{key}` is {item[key]!r}; give a real calendar date as YYYY-MM-DD")
-    if item.get("verified_by") is not None and not (isinstance(item["verified_by"], str) and item["verified_by"].strip()):
-        problems.append(f"`verified_by` is {item['verified_by']!r}; name who verified it as non-empty text")
+    for key in CONFIRMER_FIELDS:
+        if item.get(key) is not None and not (isinstance(item[key], str) and item[key].strip()):
+            problems.append(f"`{key}` is {item[key]!r}; name who {'verified' if key == 'verified_by' else 'confirmed'} it as non-empty text")
     return problems
+
+
+def confirmer_of(item: dict) -> str | None:
+    """Who confirmed a fact: its `verified_by`, else its `confirmed_by` (Stage 2.2, written by `ingest`), stripped; None
+    when neither names anyone."""
+    for key in CONFIRMER_FIELDS:
+        value = item.get(key) if isinstance(item, dict) else None
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
 
 
 def evidence_age(item: dict, today: dt.date) -> int | None:
@@ -208,7 +222,7 @@ def validate_evidence(model, manifest=None, today=None) -> list[dict]:
         for problem in bad:
             findings.append(_finding("error", "schema", problem, **where))
         evidence, validation = item.get("evidence"), item.get("validation")
-        if validation == "confirmed" and not (isinstance(item.get("verified_by"), str) and item["verified_by"].strip()):
+        if validation == "confirmed" and not confirmer_of(item):
             findings.append(_finding("warning", "evidence-accountability", "`validation: confirmed` names no `verified_by`; record who confirmed it", **where))
         if evidence == "verified" and validation == "rejected":
             findings.append(_finding("error", "evidence-contradiction", "`evidence: verified` contradicts `validation: rejected`; correct the evidence or the review outcome", **where))

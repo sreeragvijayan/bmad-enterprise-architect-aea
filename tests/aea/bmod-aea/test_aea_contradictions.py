@@ -248,7 +248,7 @@ class ApplyContradictionTest(IntakeCase):
     CONFLICT = {"source": "CMDB 2026", "elements": [{**KYC, "attributes": {"owner": "Retail Banking"}, "evidence": "verified",
                                                      "evidence_as_of": "2026-03-31"}]}
 
-    def test_default_reports_and_merges_as_before(self):
+    def test_default_reports_and_merges_into_the_top_level_field(self):
         with self.repository():
             result = self.ingest(self.CONFLICT)
             self.assertTrue(result["ok"])
@@ -257,7 +257,9 @@ class ApplyContradictionTest(IntakeCase):
             self.assertEqual(result["contradictions"][0]["field"], "owner")
             self.assertEqual(result["contradictions_summary"], {"count": 1, "by_kind": {"attribute_conflict": 1, "relationship_conflict": 0}})
             kyc = element_on_disk(self.repo, "cap-kyc")
-            self.assertEqual((kyc["attributes"]["owner"], kyc["evidence"], kyc["evidence_as_of"]), ("Retail Banking", "verified", dt.date(2026, 3, 31)))
+            # Stage 2.2: the model's top-level `owner` is updated in place, not shadowed by a duplicate `attributes.owner`
+            self.assertEqual((kyc["owner"], kyc["evidence"], kyc["evidence_as_of"]), ("Retail Banking", "verified", dt.date(2026, 3, 31)))
+            self.assertNotIn("owner", kyc.get("attributes") or {})
 
     def test_strict_refuses_and_writes_nothing(self):
         with self.repository():
