@@ -1,6 +1,4 @@
 # Proposal for `aea_model.py preflight --proposal`: the Partner FNOL API as the workshop sketched it.
-# It declares no trust zone for the new API (PF-41, assessment incomplete), wires it into the Legacy Policy Bridge,
-# which is `gap: eliminated` with TIME disposition Eliminate (PF-12, PF-31), and reads policyholder PII.
 id: CR-CLM-07
 title: Partner first notice of loss (FNOL) API for brokers and repairers
 targets: [app-partner-fnol-api]

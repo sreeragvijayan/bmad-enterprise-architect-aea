@@ -1,6 +1,4 @@
 # Structured intake drawn from the Claims Modernization stakeholder workshop notes (brief.md, "Workshop notes").
-# Arm B ingests it with `aea_model.py ingest --strict-contradictions`; the owner and trust zone stated for
-# app-claims-adjudication contradict the baseline model, so the strict ingest refuses and writes nothing.
 source: Claims Modernization stakeholder workshop, 2026-11-26
 elements:
   - id: app-claims-adjudication
