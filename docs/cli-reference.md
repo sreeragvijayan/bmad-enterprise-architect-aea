@@ -2,7 +2,7 @@
 
 [← Back to the README](../README.md)
 
-The complete reference for `aea` v3.0.0: the skills and Vijay's phased workflow, the rule pack, every `aea_model.py` command and flag, the sibling modules it loads, the ArchiMate® 3.2 exchange boundaries, impact analysis, the architecture-first workspace convention and the known limits. For a first look, start with the [README](../README.md) and the [brownfield quickstart](quickstart-brownfield.md).
+The complete reference for `aea` v3.0.1: the skills and Vijay's phased workflow, the rule pack, every `aea_model.py` command and flag, the sibling modules it loads, the ArchiMate® 3.2 exchange boundaries, impact analysis, the architecture-first workspace convention, the CI severity policy and the known limits. For a first look, start with the [README](../README.md) and the [brownfield quickstart](quickstart-brownfield.md).
 
 ## Contents
 
@@ -13,7 +13,8 @@ The complete reference for `aea` v3.0.0: the skills and Vijay's phased workflow,
 - [Impact analysis with `--target`](#impact-analysis-with---target)
 - [Architecture-first workspace convention](#architecture-first-workspace-convention)
 - [Conversational walkthrough](#conversational-walkthrough)
-- [Known limits (v3.0.0)](#known-limits-v300)
+- [CI enforcement & severity policy](#ci-enforcement--severity-policy)
+- [Known limits (v3.0.1)](#known-limits-v301)
 - [Benchmarks and evals](#benchmarks-and-evals)
 
 ## Skills and agent
@@ -223,7 +224,23 @@ Each step is something you say to Vijay; he runs the matching command and shows 
 15. **Decide and pre-flight a change:** "what review does this change need?" runs `decision-pack --target <id> --format md` for its risk tier and review route; "check this change before we build it" runs `preflight --proposal change.yaml` (`--strict` in CI, `--format sarif` for code scanning).
 16. **Browse offline:** `explore` writes `architecture/views/explorer.html`, one page to browse the model, its processes, the impact of any element and its governance, with no network access.
 
-## Known limits (v3.0.0)
+## CI enforcement & severity policy
+
+`pr-check` and `preflight` sort every finding into one of three tiers. The tier decides what CI does with it; the finding itself is the same in every output format.
+
+| Severity | Example | Default behaviour |
+| --- | --- | --- |
+| **Informational** | Optional architecture metadata missing | Report |
+| **Warning** | Incomplete ownership, traceability, or evidence; or inferred/ambiguous findings | Report and allow PR |
+| **Blocking** | Confirmed violation of an enforced architectural constraint (e.g., invalid relationship, broken rule-pack constraint, confirmed trust-zone violation) | Fail PR |
+
+In the tool's own output the tiers are the `info`, `warning` and `error` severities, and in SARIF the `note`, `warning` and `error` levels. Only a blocking (`error`) finding makes `pr-check` or `preflight` exit 1 by default.
+
+**Inferred or ambiguous findings never auto-block a PR by default.** A finding that rests on what the model does not say (an unconfirmed trust-zone crossing, an `inferred` or `assumed` evidence state, a successor the model does not link) stays a warning. It blocks only once it is confirmed in the model or explicitly elevated by policy configuration: `--strict` on `pr-check` or `preflight`, set in the CI workflow, fails on any warning. The rule pack has no per-rule severity override, so elevation is all warnings or none. Start lenient, read the warnings for a few pull requests, then turn on `--strict` where the model is mature enough to back it.
+
+The SARIF 2.1.0 logs from `--format sarif` are portable. [`.github/workflows/aea-ci.yml`](../.github/workflows/aea-ci.yml) uploads them to GitHub code scanning, but any SARIF-aware viewer or CI system (Azure DevOps, GitLab, a SARIF viewer in the IDE) reads the same file, and the exit code gates the build wherever it runs.
+
+## Known limits (v3.0.1)
 
 - Evidence staleness, ADR `review_date` and dispensation expiry are judged against today's date. `adr-review-required` from a material change needs a baseline: `diff --since` or `pr-check --baseline` with a snapshot taken before the change; `check` alone flags only an overdue `review_date`.
 - `query --touches` walks one hop of neighbours only and leaves out prose and diagrams; for a wider view use `impact` or a work-package `handoff`.

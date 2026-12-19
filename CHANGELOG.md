@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.1 - 2026-12-19
+
+Documentation and CI: a slimmer README, the full reference moved to its own page, a GitHub Actions workflow that dogfoods the CI gate, and a written severity policy for what fails a pull request. No behaviour change: the same model gives the same findings, exit codes and SARIF results as in 3.0.0.
+
+- **Slimmed `README.md`.** A 60-second pitch, one concrete caught violation (`preflight` refusing a flow to an eliminated gateway and personal data reached across a trust zone), and a 5-minute quickstart. The full CLI and module reference moved to `docs/cli-reference.md`.
+- **CI workflow.** `.github/workflows/aea-ci.yml` runs the unit suite on Ubuntu (with `cairosvg` installed for the rasterizer tests) and the E2E evals on every push and pull request to `main`, then dogfoods `preflight` and `pr-check` as portable SARIF 2.1.0 on `examples/messy-memo/architecture` and uploads the logs for code scanning.
+- **3-tier CI severity policy.** `docs/cli-reference.md` documents Informational (report), Warning (report and allow the PR) and Blocking (fail the PR), with a short summary in the README. Inferred or ambiguous findings never auto-block a PR by default unless confirmed in the model or elevated with `--strict`. SARIF output is portable and not tied to GitHub.
+- **Tests:** `test_cover_shows_a_relative_repository_path` no longer depends on the operating system, so it passes on Linux runners whose temporary folder is `/tmp`.
+- No rule pack change (still 0.9.0). No new scripts in `bmod.toml`.
+- Tests: 1621 in all; the six E2E scenarios (144 assertions) pass unchanged.
+- **Packaging:** module version 3.0.1 in `bmod.toml` (also the SARIF tool version for `pr-check` and `preflight`; the SARIF format itself stays 2.1.0).
+
 ## 3.0.0 - 2026-12-19
 
 Deterministic governance and cross-session integrity: a handoff now names the exact model version it was cut from and `ingest-decision` refuses a receipt answered against an older one, `ingest` holds each fact in one place and records who confirmed it, every intake write leaves a reviewable change-set beside its snapshot, and a relationship the rule pack does not allow names the types it would. A v2.7 repository loads, checks and exports as before; the one behaviour change is that a receipt carrying a stale `base_model_fingerprint` is refused unless `--allow-stale` is given.

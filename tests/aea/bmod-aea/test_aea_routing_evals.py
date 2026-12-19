@@ -151,7 +151,7 @@ class TriggerMatrixTest(unittest.TestCase):
             self.assertFalse(any(name.startswith("aea-") for name in row["also_ok"]), row)
 
     def test_module_version_stays_pinned(self):
-        self.assertEqual("3.0.0", tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]["version"])
+        self.assertEqual("3.0.1", tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]["version"])
 
 
 class ClassifyTest(unittest.TestCase):

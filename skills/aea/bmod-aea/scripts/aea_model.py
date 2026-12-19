@@ -2515,11 +2515,11 @@ def run_tier(args) -> int:
 
 
 def module_version() -> str:
-    """The aea module version bmod.toml states (the SARIF tool version); 3.0.0 when bmod.toml is not beside the scripts."""
+    """The aea module version bmod.toml states (the SARIF tool version); 3.0.1 when bmod.toml is not beside the scripts."""
     try:
         return tomllib.loads((Path(__file__).resolve().parent.parent / "bmod.toml").read_text(encoding="utf-8"))["bmod"]["version"]
     except (OSError, KeyError, tomllib.TOMLDecodeError):
-        return "3.0.0"
+        return "3.0.1"
 
 
 # ---------------------------------------------------------------- role-targeted handoffs (aea_handoffs.py)
