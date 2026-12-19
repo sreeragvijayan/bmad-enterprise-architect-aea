@@ -498,7 +498,8 @@ class AeaModelTest(unittest.TestCase):
         xsi_type = f"{{{aea_model.XSI_NS}}}type"
         root = ET.parse(out).getroot()
         self.assertEqual(root.tag, f"{{{aea_model.ARCHIMATE_NS}}}model")
-        self.assertEqual([c.tag.split("}")[1] for c in root], ["name", "documentation", "elements", "relationships", "propertyDefinitions"])
+        # v3.1.1: the model's open questions travel in <properties> on <model>
+        self.assertEqual([c.tag.split("}")[1] for c in root], ["name", "documentation", "properties", "elements", "relationships", "propertyDefinitions"])
         elements = root.findall("a:elements/a:element", ns)
         ids = [e.get("identifier") for e in elements]
         self.assertEqual(len(ids), len(set(ids)))

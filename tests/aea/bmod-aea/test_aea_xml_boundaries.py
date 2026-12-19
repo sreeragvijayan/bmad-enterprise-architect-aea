@@ -6,9 +6,9 @@
 
 Lossless (export -> import-archimate into a fresh repository gives them back, and a second export is byte for byte
 the first): elements (id, TOGAF® type, name), documentation, relationships (type, label, access), the
-EXCHANGE_PROPERTIES, every `attributes` key, the GOVERNANCE_KEYS and the v2.1 evidence fields.
-Not exported, so lost on a fresh export -> import: first-class `adrs:`, `processes`, `open_questions`, element
-`aliases` (an import into the existing model leaves them as they are, since `merge_fields` never names them),
+EXCHANGE_PROPERTIES, every `attributes` key, the GOVERNANCE_KEYS and the v2.1 evidence fields, and (v3.1.1) the
+model-level `adrs:`, `processes:` and `open_questions:` lists, as JSON in <properties> on <model>.
+Not exported, so lost on a fresh export -> import: element `aliases` (an import into the existing model leaves them as they are, since `merge_fields` never names them),
 diagrams and views, and manifest.yaml.
 Skipped on import: ArchiMate® types with no TOGAF® entity in the rule pack (and every relationship incident to one),
 relationship types the model does not hold, and properties no element or relationship field can take
@@ -40,8 +40,8 @@ EVIDENCE = {"evidence": "verified", "validation": "confirmed", "evidence_as_of":
 
 def boundary_model() -> dict:
     """The valid model with something on each side of the exchange boundary: documentation, gap fields, `attributes`,
-    a governance key and the evidence fields (all carried), and an ADR, a process, an open question and element
-    aliases (none carried)."""
+    a governance key, the evidence fields, an ADR, a process and an open question (all carried), and element aliases
+    (not carried)."""
     model = base.valid_model()
     cap = model["strategy"]["elements"][0]
     cap.update({"description": "Brings a new retail customer on board", "gap": "enhanced", "gap_note": "self-service first",
@@ -88,10 +88,10 @@ class XmlRoundTripBoundaryTest(unittest.TestCase):
 
     # ------------------------------------------------------------ lossless
 
-    def test_export_holds_only_elements_relationships_and_property_definitions(self):
+    def test_export_holds_only_model_properties_elements_relationships_and_property_definitions(self):
         root = ET.parse(self.export()).getroot()
         children = [child.tag.split("}", 1)[1] for child in root]
-        self.assertEqual(children, ["name", "documentation", "elements", "relationships", "propertyDefinitions"])  # no views, organizations or diagrams
+        self.assertEqual(children, ["name", "documentation", "properties", "elements", "relationships", "propertyDefinitions"])  # no views, organizations or diagrams
 
     def test_elements_relationships_and_documentation_round_trip(self):
         xml, fresh, result = self.round_trip()
@@ -119,16 +119,18 @@ class XmlRoundTripBoundaryTest(unittest.TestCase):
         composed = next(r for r in self.layers(fresh)["strategy"]["relationships"] if r["type"] == "composition" and r["target"] == "cap-kyc")
         self.assertEqual((composed["basis"], composed["evidence"], composed["attributes"]), ("inferred", "assumed", {"criticality": "high"}))
 
-    # ------------------------------------------------------------ not exported
-
-    def test_adrs_processes_and_open_questions_are_not_exported(self):
+    def test_adrs_processes_and_open_questions_round_trip_to_their_layers(self):
         text = self.export().read_text(encoding="utf-8")
         for phrase in (ADR["title"], PROCESS["name"], QUESTION):
-            self.assertNotIn(phrase, text)
-        _, fresh, _ = self.round_trip()
-        for layer, data in self.layers(fresh).items():
-            for key in ("adrs", "processes", "open_questions"):
-                self.assertFalse(data.get(key), (layer, key))
+            self.assertIn(phrase, text)
+        _, fresh, result = self.round_trip()
+        self.assertEqual((len(result["adrs_added"]), len(result["processes_added"]), len(result["open_questions_added"])), (1, 1, 1))
+        layers = self.layers(fresh)
+        self.assertEqual(layers["motivation"]["adrs"], [ADR])
+        self.assertEqual(layers["business"]["processes"], [PROCESS])
+        self.assertEqual(layers["business"]["open_questions"], [{"about": "cap-kyc", "question": QUESTION}])
+
+    # ------------------------------------------------------------ not exported
 
     def test_element_aliases_are_not_exported(self):
         text = self.export().read_text(encoding="utf-8")

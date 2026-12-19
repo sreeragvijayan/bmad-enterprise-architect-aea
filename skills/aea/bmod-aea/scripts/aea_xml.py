@@ -8,12 +8,18 @@ namespace, as `export`, Archi or Sparx EA write it) back into additions and upda
 
 The round trip is lossless for what the model holds beside an element's name, type and documentation: the TOGAF®
 entity, `source`, `gap`, `gap_note`, a relationship's `basis`, the business case fields, every `attributes` key, and
-the governance keys (`trust_zone`, `maturity`, `criticality`, `owner`, `change_ref`, `code`, `basis`) and the v2.1
+the governance keys (`trust_zone`, `maturity`, `criticality`, `owner`, `change_ref`, `code`, `basis`, and the v3.1.1
+sensitivity keys `pii` and `data_classification`) and the v2.1
 evidence fields (`evidence`, `validation`, `evidence_as_of`, `verified_by`, `verified_date`), each restored
 where the model kept it, top level or under `attributes`. A top-level governance key is written as a typed
 `<propertyDefinition identifier="pd-<key>">`; an attribute as `pd-attr-<key>` (named `attributes.<key>` when the same
 key is also used top level), so the import never moves a value from one to the other. A property another tool wrote
 under a governance name goes where the model already holds that key, else under `attributes`.
+
+The model-level `processes:`, `adrs:` and `open_questions:` lists travel as deterministic JSON in <properties> on
+<model> (`aea.processes`, `aea.adrs`, `aea.open_questions`), each record tagged `_layer` with the layer file holding
+it; a model without them exports byte for byte as before. The import merges them back by `id` (an open question
+without one by `about` and `question`): added, updated in place, or skipped when unchanged.
 
 `core` is the aea_model namespace (its helper functions and constants), bound once by `bind` so this module never
 imports aea_model. Standard library and PyYAML only.
@@ -38,7 +44,13 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 ARCHIMATE_NAMESPACE = re.compile(r"^http://www\.opengroup\.org/xsd/archimate/3\.[0-9]/$")  # 3.0 and 3.1 use .../3.0/; some 3.2 tools write 3.1/ or 3.2/
 EXCHANGE_PROPERTIES = ("togaf_entity", "source", "gap", "gap_note", "basis")  # the properties `export` always defines beside `attributes`
 # Governance and model metadata kept across the round trip, top level or under `attributes`, on elements and relationships.
-GOVERNANCE_KEYS = ("trust_zone", "maturity", "criticality", "owner", "change_ref", "code", "basis")
+GOVERNANCE_KEYS = ("trust_zone", "maturity", "criticality", "owner", "change_ref", "code", "basis", "pii", "data_classification")
+# Model-level sections carried as JSON in <properties> on <model>: (section, property definition identifier, its name, the
+# layer a new record goes to when the JSON names none). Each record carries `_layer`, the layer file that holds it.
+MODEL_SECTIONS = (("processes", "pd-aea-processes", "aea.processes", "business"), ("adrs", "pd-aea-adrs", "aea.adrs", "motivation"),
+                  ("open_questions", "pd-aea-open-questions", "aea.open_questions", "business"))
+SECTION_LAYER_KEY = "_layer"
+SECTION_DATE_KEYS = ("date", "review_date")  # a record's top-level YYYY-MM-DD text under these keys reads back as a date
 # v2.1 evidence and provenance fields (aea_evidence.EVIDENCE_FIELDS, set by `bind`), kept across the round trip exactly as
 # the governance keys are; the two dates are typed `date` property definitions and read back as dates.
 EVIDENCE_KEYS: tuple = ()
@@ -124,6 +136,29 @@ def property_type(values: list, key: str | None = None) -> str:
     return "string"
 
 
+def json_default(value):
+    """JSON for what YAML parses beyond JSON's own types: a date or time as ISO text, anything else as text."""
+    return value.isoformat() if isinstance(value, (dt.date, dt.time)) else str(value)
+
+
+def canonical_json(value) -> str:
+    """Deterministic JSON text: keys sorted, non-ASCII kept, dates as YYYY-MM-DD."""
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, default=json_default)
+
+
+def section_records(model, section: str) -> list[dict]:
+    """A model-level section's records as the repository's own layer files hold them (never an include's), layer by
+    layer in name order, each tagged with SECTION_LAYER_KEY."""
+    records = []
+    for layer in sorted(getattr(model, "files", None) or {}):
+        data = model.files[layer]
+        items = data.get(section) if isinstance(data, dict) else None
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict):
+                records.append({SECTION_LAYER_KEY: layer, **{k: v for k, v in item.items() if k != SECTION_LAYER_KEY}})
+    return records
+
+
 def archimate_xml(model, pack, model_name: str) -> bytes:
     ET.register_namespace("", ARCHIMATE_NS)
     ET.register_namespace("xsi", XSI_NS)
@@ -158,6 +193,13 @@ def archimate_xml(model, pack, model_name: str) -> bytes:
     root = ET.Element(q("model"), {"identifier": "id-aea-model"})
     text_child(root, "name", model_name)
     text_child(root, "documentation", "Generated by aea_model.py from the aea YAML model (TOGAF® Standard, 10th Edition content metamodel entities mapped to ArchiMate® 3.2 element types).")
+    sections = [(identifier, name, section_records(model, section)) for section, identifier, name, _ in MODEL_SECTIONS]
+    sections = [s for s in sections if s[2]]  # none: no <properties> on <model>, so older exports stay byte for byte
+    if sections:
+        props = ET.SubElement(root, q("properties"))
+        for identifier, _, records in sections:
+            prop = ET.SubElement(props, q("property"), {"propertyDefinitionRef": identifier})
+            text_child(prop, "value", canonical_json(records))
     elements = ET.SubElement(root, q("elements"))
     for eid in sorted(model.elements):
         el = model.elements[eid]
@@ -188,6 +230,8 @@ def archimate_xml(model, pack, model_name: str) -> bytes:
     for key, identifier in attr_ids.items():
         definition = ET.SubElement(definitions, q("propertyDefinition"), {"identifier": identifier, "type": "string"})
         text_child(definition, "name", f"attributes.{key}" if key in reserved else key)  # never two definitions with one name
+    for identifier, name, _ in sections:
+        text_child(ET.SubElement(definitions, q("propertyDefinition"), {"identifier": identifier, "type": "string"}), "name", name)
     ET.indent(root, space="  ")
     return ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
 
@@ -334,6 +378,103 @@ def archimate_togaf(pack) -> dict[str, str]:
     for togaf, entry in pack.elements.items():
         mapping.setdefault(str(entry["archimate"]).replace(" ", ""), togaf)
     return mapping
+
+
+def section_key(section: str, record: dict) -> tuple:
+    """What a model-level record is matched by: its `id`; an open question without one by (about, question)."""
+    if section == "open_questions" and record.get("id") in (None, ""):
+        return ("question", record.get("about") or "model", record.get("question"))
+    return ("id", record.get("id"))
+
+
+def section_record_problem(section: str, record, pack) -> str | None:
+    """Why one record of an `aea.<section>` property cannot be imported, or None."""
+    if not isinstance(record, dict):
+        return "must be a JSON object"
+    if section == "open_questions":
+        if not (isinstance(record.get("question"), str) and record["question"].strip()):
+            return "an open question needs non-empty `question` text"
+        if record.get("id") not in (None, "") and not isinstance(record["id"], str):
+            return "`id` must be text"
+    elif not (isinstance(record.get("id"), str) and record["id"].strip()):
+        return "lacks a non-empty text `id`"
+    layer = record.get(SECTION_LAYER_KEY)
+    if layer is not None and (not isinstance(layer, str) or layer not in pack.layers):
+        return f"`{SECTION_LAYER_KEY}` is {layer!r}, not a layer in the rule pack"
+    return None
+
+
+def section_dates(record: dict) -> dict:
+    """The record with the YYYY-MM-DD text under SECTION_DATE_KEYS read back as dates, as YAML first parsed them."""
+    for key in SECTION_DATE_KEYS:
+        value = record.get(key)
+        if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            try:
+                record[key] = dt.date.fromisoformat(value)
+            except ValueError:
+                pass
+    return record
+
+
+def merge_model_sections(plan: dict, files: dict, pack, props: list, problems: list, model_id: str | None = None) -> None:
+    """Merges the `aea.processes`, `aea.adrs` and `aea.open_questions` properties on <model> into the layer files: a
+    record matched by `section_key` is updated in place where the model holds it (or skipped when unchanged), a new one is
+    added to the layer its `_layer` names (else the section's usual layer). Any other model property is ignored."""
+    by_name = {name: (section, home) for section, _, name, home in MODEL_SECTIONS}
+    for definition, text in props:
+        if definition["name"] not in by_name:
+            plan["ignored_properties"].append({"model": model_id, "property": definition["name"], "reason": "not a model-level section the exchange file can set"})
+            continue
+        section, home = by_name[definition["name"]]
+        at = f"model property {definition['name']}"
+        try:
+            records = json.loads(text)
+        except ValueError as exc:
+            problems.append(f"{at}: is not valid JSON ({exc})")
+            continue
+        if not isinstance(records, list):
+            problems.append(f"{at}: must be a JSON list of {section} records, not {type(records).__name__}")
+            continue
+        index = {}
+        for layer, data in files.items():
+            items = data.get(section) if isinstance(data, dict) else None
+            for pos, item in enumerate(items if isinstance(items, list) else []):
+                if isinstance(item, dict):
+                    index.setdefault(section_key(section, item), (layer, items, pos))
+        seen = set()
+        for i, record in enumerate(records):
+            problem = section_record_problem(section, record, pack)
+            key = section_key(section, record) if problem is None else None
+            if problem is None and key in seen:
+                problem = f"{key[0]} {key[1:] if key[0] == 'question' else key[1]!r} appears twice"
+            if problem:
+                problems.append(f"{at}[{i}]: {problem}")
+                continue
+            seen.add(key)
+            layer = record.pop(SECTION_LAYER_KEY, None)
+            record = section_dates(record)
+            ref = {"id": key[1]} if key[0] == "id" else {"about": key[1], "question": key[2]}
+            if key in index:
+                held, items, pos = index[key]
+                old = items[pos]
+                if canonical_json(old) == canonical_json(record):
+                    plan[f"{section}_skipped"].append({**ref, "layer": held, "reason": "already in the model, unchanged"})
+                    continue
+                changes = {k: {"from": old.get(k), "to": record.get(k)} for k in sorted(set(old) | set(record)) if canonical_json(old.get(k)) != canonical_json(record.get(k))}
+                items[pos] = record
+                plan[f"{section}_updated"].append({**ref, "layer": held, "changes": changes})
+                plan["changed"].add(held)
+                continue
+            layer = layer or home
+            if layer not in files:
+                files[layer] = yaml.safe_load(core.layer_file(layer, pack))
+            data = core.layer_data(files, layer)
+            if not isinstance(data.get(section), list):
+                data[section] = []
+            data[section].append(record)
+            index[key] = (layer, data[section], len(data[section]) - 1)
+            plan[f"{section}_added"].append({**ref, "layer": layer})
+            plan["changed"].add(layer)
 
 
 def plan_import_archimate(model, pack, root: ET.Element, ns: str, label: str) -> dict:
@@ -546,6 +687,8 @@ def plan_import_archimate(model, pack, root: ET.Element, ns: str, label: str) ->
         known[core.relationship_signature(rel)] = rel
         plan["relationships_added"].append({"relationship": text, "layer": layer})
         plan["changed"].add(layer)
+    plan.update({f"{section}_{k}": [] for section, *_ in MODEL_SECTIONS for k in ("added", "updated", "skipped")})
+    merge_model_sections(plan, files, pack, exchange_properties(root, ns, definitions, "model", problems), problems, root.get("identifier"))
     if problems:
         raise core.IntakeError(label, problems)
     return plan
@@ -561,7 +704,8 @@ def run_import_archimate(args) -> int:
     root, ns = read_exchange(source)
     plan = plan_import_archimate(model, pack, root, ns, source.name)
     lists = ("added", "updated", "unchanged", "duplicates", "normalized", "types_mapped", "skipped", "ignored_properties",
-             "relationships_added", "relationships_updated", "relationships_skipped")
+             "relationships_added", "relationships_updated", "relationships_skipped") + tuple(
+             f"{section}_{k}" for section, *_ in MODEL_SECTIONS for k in ("added", "updated", "skipped"))
     result = {"ok": True, "dry_run": bool(args.dry_run), "source": str(source), "namespace": ns,
               "summary": {("elements_" + k if k in ("added", "updated", "unchanged", "skipped") else k): len(plan[k]) for k in lists},
               **{k: plan[k] for k in lists}}
