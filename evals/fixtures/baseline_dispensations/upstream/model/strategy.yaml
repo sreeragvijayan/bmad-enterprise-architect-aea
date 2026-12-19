@@ -1,0 +1,47 @@
+layer: strategy
+elements:
+  - id: cap-onboarding
+    type: Business Capability
+    name: Member Onboarding
+    source: enterprise strategy 2.1
+  - id: cap-kyc
+    type: Business Capability
+    name: Identity Verification
+    status: eliminated
+    source: enterprise strategy 2.1
+  - id: vs-join
+    type: Value Stream
+    name: Join the Credit Union
+    source: enterprise strategy 3
+  - id: vs-join-apply
+    type: Value Stream
+    name: Apply
+    order: 1
+    source: enterprise strategy 3
+  - id: vs-join-verify
+    type: Value Stream
+    name: Verify
+    order: 2
+    source: enterprise strategy 3
+relationships:
+  - source: cap-onboarding
+    type: composition
+    target: cap-kyc
+  - source: vs-join
+    type: composition
+    target: vs-join-apply
+  - source: vs-join
+    type: composition
+    target: vs-join-verify
+  - source: vs-join-apply
+    type: flow
+    target: vs-join-verify
+  - source: cap-onboarding
+    type: serving
+    target: vs-join-apply
+  - source: cap-kyc
+    type: serving
+    target: vs-join-verify
+  - source: cap-onboarding
+    type: realization
+    target: obj-same-day

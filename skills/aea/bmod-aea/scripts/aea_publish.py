@@ -1430,7 +1430,7 @@ def architecture_decision_rows(r: Reader) -> tuple[list[list[str]], set[str]]:
     return [rows[k] for k in sorted(rows, key=adr.adr_sort_key)], legacy
 
 
-def governance_pack(r: Reader, by_slug: dict, drift: dict | None, meta: list[tuple[str, str]], gates: dict | None = None) -> Doc:
+def governance_pack(r: Reader, by_slug: dict, drift: dict | None, meta: list[tuple[str, str]], gates: dict | None = None, findings=None) -> Doc:
     doc = Doc("Governance and Change Log", "Phase G implementation governance and Phase H change management", meta, GOVERNANCE_FILE)
     el, core, model, pack = r.el, r.core, r.model, r.pack
     ids = sorted(r.records, key=lambda e: record_key(r, e))
@@ -1474,6 +1474,7 @@ def governance_pack(r: Reader, by_slug: dict, drift: dict | None, meta: list[tup
         doc.h(2, title)
         doc.table(["Ref", "Dispensation", "Status", "Applies to", "Description"],
                   [[row[0], row[2], row[3], row[4], el[e].get("description") or ""] for e, row in zip(chosen, register_rows(r, chosen))], f"No {title.lower()} dispensation.")
+    provenance_sections(doc, r, findings)
     section("Change requests", ("Change request",), "Build-time change requests from Phase G and change requests triaged in Phase H, with the decision recorded on each.")
     section("Drift observations and value realization", ("Drift observation", "Value realization"), "Phase H observations of the operating architecture against its target, and the value realized so far.")
     section("Governance requirements and constraints", ("Governance requirement",), "Requirements and constraints Phases G and H added to the model.")
@@ -1508,6 +1509,18 @@ def governance_pack(r: Reader, by_slug: dict, drift: dict | None, meta: list[tup
                       heading="Open decisions on governance records")
     add_diagrams(doc, by_slug, SECTION_DIAGRAMS["governance"])
     return doc
+
+
+def provenance_sections(doc: Doc, r: Reader, findings) -> None:
+    """v3.1: the upstream baselines the model reads and its local `dispensations:` (aea_dispensations.governance_tables),
+    one level-2 section each under the dispensations; nothing when the model has neither or the core predates them."""
+    module = getattr(r.core, "aea_dispensations", None)
+    if module is None:
+        return
+    for heading, intro, header, rows in module.governance_tables(r.model, findings or [], r.today):
+        doc.h(2, heading)
+        doc.p(intro)
+        doc.table(header, rows)
 
 
 # ---------------------------------------------------------------- declarative viewpoints and organization templates
@@ -2164,7 +2177,7 @@ def publish(model, pack, core, diagrams, out: Path, packs: tuple, check: dict, d
             doc = brief_pack(r, by_slug, check, brief_meta(model_name, r.today, check.get("phase"), r))
             held = organization(doc, "brief")
         else:
-            doc = governance_pack(r, by_slug, drift, meta, check.get("gates"))
+            doc = governance_pack(r, by_slug, drift, meta, check.get("gates"), check.get("findings"))
             held = organization(doc, "governance")
         custom += [{**h, "pack": name} for h in held]
         path = out / f"{doc.file_stem}.docx"

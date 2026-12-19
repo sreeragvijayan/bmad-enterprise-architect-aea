@@ -4,7 +4,7 @@
 # ///
 """run_evals: the end-to-end benchmark suite for the aea architecture model CLI (aea_model.py).
 
-Six synthetic repositories under evals/fixtures/ are each copied into a temporary folder (the fixtures are never
+Seven synthetic repositories under evals/fixtures/ are each copied into a temporary folder (the fixtures are never
 changed) and driven through the real CLI, one subprocess per command:
 
   greenfield                 lite tier: a single-team product; check, tier, SARIF pr-check, query --touches and an
@@ -24,6 +24,11 @@ changed) and driven through the real CLI, one subprocess per command:
                              exit 0, `--strict` exit 1) and on a blocking one (PF-12, PF-22 and drift, exit 1, SARIF
                              2.1.0); and `explore --as-of`, whose offline HTML page carries a Content-Security-Policy and
                              the embedded `aea-explorer/1` data, byte for byte the same on a second run
+  baseline_dispensations     lite tier (v3.1): a repository reading a read-only baseline include whose eliminated
+                             capability it still references under a time-bound local dispensation; `check` and
+                             `pr-check` pass with the finding dispensed (SARIF 2.1.0 accepted suppressions, baseline
+                             provenance), `publish` lists the baseline and the dispensation, and once the dispensation
+                             expires, or is removed, the finding is enforced again
 
 Every date in a fixture is written relative to REFERENCE_DATE. The CLI judges evidence age and dispensation expiry
 against the wall clock, so the temporary copy has each YYYY-MM-DD date moved forward by as many days as today is past
@@ -38,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import importlib.util
 import json
 import os
 import re
@@ -61,10 +67,10 @@ TIMEOUT_SECONDS = 180
 ISO_DATE = re.compile(r"(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-])")
 EVIDENCE_FIELDS = ("evidence", "validation", "evidence_as_of", "verified_by", "verified_date")
 SCENARIOS = ("greenfield", "brownfield_modernization", "regulated_organization", "negative_evidence_unknown", "impact_trust_lineage",
-             "decision_preflight_explorer")
+             "decision_preflight_explorer", "baseline_dispensations")
 EXPECTED_TIER = {"greenfield": "lite", "brownfield_modernization": "initiative",
                  "regulated_organization": "enterprise", "negative_evidence_unknown": "lite", "impact_trust_lineage": "initiative",
-                 "decision_preflight_explorer": "initiative"}
+                 "decision_preflight_explorer": "initiative", "baseline_dispensations": "lite"}
 NEGATIVE_FINDINGS = [  # (severity, rule, subject): what `check` must report on the negative fixture, nothing more
     ("warning", "evidence-accountability", "req-offline-loans"),
     ("warning", "evidence-contradiction", "goal-self-checkout"),
@@ -631,9 +637,79 @@ def decision_preflight_explorer(s: Scenario):
     explorer_steps(s)
 
 
+def write_manifest(s: Scenario, change) -> None:
+    """Applies `change` to the temporary copy's manifest.yaml (never the fixture)."""
+    path = s.repo / "manifest.yaml"
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+    change(manifest)
+    path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8", newline="\n")
+
+
+def baseline_dispensations(s: Scenario):
+    dispensed_rule, target, dispensation = "include-ref-eliminated", "cap-kyc", "DISP-001"
+    run = s.cli("check", "--repository", s.repo)
+    if s.expect_clean("check exits 0 with JSON", run):
+        counts = run.data.get("counts", {})
+        s.expect("check ok with 0 errors, 0 warnings and 2 dispensed findings", run.data.get("ok") is True and counts.get("error") == 0
+                 and counts.get("warning") == 0 and counts.get("dispensed") == 2, counts)
+        hits = [f for f in run.data.get("findings", []) if f.get("rule") == dispensed_rule]
+        s.expect("the eliminated-baseline references are kept at info, dispensed by DISP-001",
+                 len(hits) == 2 and all(f.get("severity") == "info" and f.get("dispensed_from") == "error" and f.get("element") == target
+                                        and (f.get("dispensation") or {}).get("id") == dispensation for f in hits), hits)
+        s.expect("each dispensed finding names its baseline origin",
+                 bool(hits) and all((f.get("origin") or {}).get("include") == "enterprise-core" and (f.get("origin") or {}).get("ref") == "v1.4.0"
+                                    for f in hits), [f.get("origin") for f in hits])
+        rows = [(d.get("id"), d.get("state"), d.get("dispensed"), d.get("owner")) for d in run.data.get("dispensations") or []]
+        s.expect("check summarizes the dispensation as active", rows == [(dispensation, "active", 2, "CTO")], rows)
+    s.tier_is("lite")
+    s.pr_check("json", strict=True)
+    run = s.pr_check("sarif", strict=False)
+    results = [r for r in s.sarif_results(run) if r.get("ruleId") == dispensed_rule]
+    s.expect("SARIF 2.1.0 reports the dispensed findings at error level as accepted suppressions",
+             run.data is not None and run.data.get("version") == "2.1.0" and len(results) == 2
+             and all(r.get("level") == "error" and [x.get("status") for x in r.get("suppressions", [])] == ["accepted"]
+                     and dispensation in r["suppressions"][0].get("justification", "") for r in results), results)
+    props = ((run.data or {}).get("runs") or [{}])[0].get("properties") or {}
+    s.expect("SARIF run properties carry the baseline and the dispensation",
+             [b.get("id") for b in props.get("baselines", [])] == ["enterprise-core"]
+             and [(d.get("id"), d.get("state")) for d in props.get("dispensations", [])] == [(dispensation, "active")], props)
+    if importlib.util.find_spec("docx") is None:
+        for name in ("publish --pack governance exits 0", "publish lists the baseline and the dispensation"):  # same count either way
+            s.expect(name + " (python-docx not installed: not run)", True)
+    else:
+        out = s.work / "publish"
+        published = s.cli("publish", "--repository", s.repo, "--pack", "governance", "--out", out, "--pdf", "never", "--rasterizer", "none")
+        if s.expect_clean("publish --pack governance exits 0", published):
+            data = published.data
+            s.expect("publish lists the baseline and the dispensation",
+                     [b.get("id") for b in data.get("baselines", [])] == ["enterprise-core"]
+                     and [(d.get("id"), d.get("dispensed")) for d in data.get("dispensations", [])] == [(dispensation, 2)]
+                     and (data.get("check") or {}).get("dispensed") == 2, {k: data.get(k) for k in ("baselines", "dispensations", "check")})
+    expired = (s.today - dt.timedelta(days=1)).isoformat()
+    write_manifest(s, lambda m: m["dispensations"][0].update(expires=expired))
+    run = s.cli("check", "--repository", s.repo)
+    if s.expect_clean("check with the dispensation expired exits 1", run, 1):
+        hits = [f for f in run.data.get("findings", []) if f.get("rule") == dispensed_rule]
+        s.expect("the expired dispensation enforces both findings again as errors",
+                 len(hits) == 2 and all(f.get("severity") == "error" and "dispensation" not in f for f in hits), hits)
+        notes = [(f.get("severity"), f.get("dispensation_id")) for f in run.data.get("findings", []) if f.get("rule") == "local-dispensation-expired"]
+        s.expect("check warns local-dispensation-expired", notes == [("warning", dispensation)], notes)
+    run = s.pr_check("sarif", strict=False, code=1)
+    s.expect("SARIF has no suppressions once the dispensation expired",
+             bool(s.sarif_results(run)) and all("suppressions" not in r for r in s.sarif_results(run)), s.sarif_results(run))
+    write_manifest(s, lambda m: m.pop("dispensations"))
+    run = s.cli("check", "--repository", s.repo)
+    if s.expect_clean("check without dispensations exits 1", run, 1):
+        s.expect("without dispensations the result carries no dispensation keys",
+                 "dispensations" not in run.data and "dispensed" not in run.data.get("counts", {})
+                 and not any({"dispensation", "dispensed_from", "dispensation_id"} & set(f) for f in run.data.get("findings", [])),
+                 run.data.get("counts"))
+
+
 RUNNERS = {"greenfield": greenfield, "brownfield_modernization": brownfield_modernization,
            "regulated_organization": regulated_organization, "negative_evidence_unknown": negative_evidence_unknown,
-           "impact_trust_lineage": impact_trust_lineage, "decision_preflight_explorer": decision_preflight_explorer}
+           "impact_trust_lineage": impact_trust_lineage, "decision_preflight_explorer": decision_preflight_explorer,
+           "baseline_dispensations": baseline_dispensations}
 
 
 # ---------------------------------------------------------------- run and report

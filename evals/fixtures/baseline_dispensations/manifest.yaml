@@ -1,0 +1,19 @@
+# Synthetic benchmark fixture (v3.1): a fictional credit union's member onboarding initiative that reads the shared
+# enterprise baseline in upstream/ as a read-only include. The baseline has eliminated its identity verification
+# capability, which this initiative still relies on until a scheduled migration, so the dependency is accepted for a
+# time by a local dispensation. Every date is written relative to the eval reference date 2026-12-01; the eval runner
+# shifts them by the same number of days as the wall clock has moved past it, so the scenario never goes stale.
+schema_version: "2.0"
+tier: lite
+includes:
+  - id: enterprise-core
+    source: upstream
+    ref: "v1.4.0"
+    mode: readonly
+dispensations:
+  - id: DISP-001
+    rule: include-ref-eliminated
+    target: cap-kyc
+    owner: CTO
+    expires: "2027-06-30"
+    rationale: "Migration to the shared identity platform is scheduled in the Q2 work package."

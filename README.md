@@ -114,7 +114,7 @@ Metamodel extensions are not built yet. Vijay states this explicitly and offers 
 - [**Brownfield quickstart (5 minutes)**](docs/quickstart-brownfield.md): scaffold, ingest findings, `check`, `audit`, `handoff --target sa|ba|pm`, `ingest-decision --dry-run`, render and publish.
 - [**PilotEnterprise walkthrough**](docs/pilot-enterprise-walkthrough.md): a full omnichannel-retail model with multi-initiative governance and ARB gate readiness (PilotEnterprise is a separate reference repository, not shipped here).
 - **Examples** (illustrative sample data only; Northbridge Financial is fictional): [`examples/messy-memo/`](examples/messy-memo/) takes a CEO memo from Phase A through Phases E and F with zero reformatting, and [`examples/northbridge-business-architecture/`](examples/northbridge-business-architecture/) is a Phase B business architecture with an ARB Charter that also serves as the checker's regression baseline.
-- **Release notes:** [v3.0.1: CI Severity Policy & Docs](docs/releases/v3.0.1.md) and [v3.0.0: Deterministic Governance & Cross-Session Integrity](docs/releases/v3.0.0.md), with every earlier version in [`docs/releases/`](docs/releases/) and [CHANGELOG.md](CHANGELOG.md).
+- **Release notes:** [v3.1.0: Federated Baselines & Time-Bound Dispensations](docs/releases/v3.1.0.md), [v3.0.1: CI Severity Policy & Docs](docs/releases/v3.0.1.md) and [v3.0.0: Deterministic Governance & Cross-Session Integrity](docs/releases/v3.0.0.md), with every earlier version in [`docs/releases/`](docs/releases/) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Development
 
@@ -125,9 +125,9 @@ python -m unittest discover -s tests/aea/bmod-aea
 python evals/run_evals.py --format md
 ```
 
-The suite holds 1621 tests.
+The suite holds 1719 tests.
 
-`evals/run_evals.py` drives the real CLI end to end against six synthetic repositories; see [evals/README.md](evals/README.md) and the [reference](docs/cli-reference.md#benchmarks-and-evals) for the routing matrix and the A/B benchmark. [`.github/workflows/aea-ci.yml`](.github/workflows/aea-ci.yml) runs the unit suite and the evals on every push and pull request to `main`, then dogfoods `preflight` and `pr-check` as SARIF 2.1.0 on `examples/messy-memo/architecture` and uploads the results for code scanning. `docs/design/` keeps the build plans.
+`evals/run_evals.py` drives the real CLI end to end against seven synthetic repositories; see [evals/README.md](evals/README.md) and the [reference](docs/cli-reference.md#benchmarks-and-evals) for the routing matrix and the A/B benchmark. [`.github/workflows/aea-ci.yml`](.github/workflows/aea-ci.yml) runs the unit suite and the evals on every push and pull request to `main`, then dogfoods `preflight` and `pr-check` as SARIF 2.1.0 on `examples/messy-memo/architecture` and uploads the results for code scanning. `docs/design/` keeps the build plans.
 
 ### CI severity policy
 

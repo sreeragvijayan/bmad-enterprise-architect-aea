@@ -115,20 +115,22 @@ def _root_uri(repo_root) -> str:
     return text
 
 
-def findings_to_sarif(findings, tool_version: str = "3.0.1", repo_root=None, run_properties=None) -> dict:
+def findings_to_sarif(findings, tool_version: str = "3.1.0", repo_root=None, run_properties=None) -> dict:
     """A SARIF 2.1.0 log of `findings` (aea finding dicts: severity, rule, message, and file, element, relationship, adr
     and the like where known). One run, tool `bmad-aea`; each rule seen once in `rules`, sorted by id; each finding a
     result whose level maps error -> error, warning -> warning, info -> note, its `file` (forward slashes, relative to
     `repo_root` when given) the artifact location, and every other key it carries kept under `properties`. Results
     are sorted by file, rule, level, element and message, so the same findings always give the same log. A mapping
     `run_properties` (v2.6; preflight passes its assessment) becomes the run's `properties` bag; None leaves the log as
-    before."""
+    before. A finding a v3.1 local dispensation covers (`dispensation` and `dispensed_from`) keeps its original level and
+    carries an accepted external `suppressions` entry."""
     findings = [f for f in (findings or []) if isinstance(f, dict)]
     rule_ids = sorted({str(f.get("rule") or "aea") for f in findings})
     worst = {}
     for f in findings:
         rid = str(f.get("rule") or "aea")
-        sev = f.get("severity") if f.get("severity") in SARIF_LEVELS else "warning"
+        sev = f.get("dispensed_from") if isinstance(f.get("dispensation"), dict) and f.get("dispensed_from") in SARIF_LEVELS else f.get("severity")
+        sev = sev if sev in SARIF_LEVELS else "warning"
         if rid not in worst or SEVERITY_RANK[sev] < SEVERITY_RANK[worst[rid]]:
             worst[rid] = sev
     rules = [{"id": rid, "name": rid, "shortDescription": {"text": f"aea rule `{rid}`"},
@@ -137,7 +139,8 @@ def findings_to_sarif(findings, tool_version: str = "3.0.1", repo_root=None, run
     results = []
     for f in findings:
         rid = str(f.get("rule") or "aea")
-        level = SARIF_LEVELS.get(f.get("severity"), "warning")
+        dispensed = isinstance(f.get("dispensation"), dict) and f.get("dispensed_from") in SARIF_LEVELS
+        level = SARIF_LEVELS.get(f.get("dispensed_from") if dispensed else f.get("severity"), "warning")
         result = {"ruleId": rid, "ruleIndex": index[rid], "level": level, "message": {"text": str(f.get("message") or rid)}}
         if f.get("file"):
             location = {"artifactLocation": {"uri": _uri(f["file"], repo_root)}}
@@ -151,6 +154,10 @@ def findings_to_sarif(findings, tool_version: str = "3.0.1", repo_root=None, run
         props = {k: _json_safe(v) for k, v in sorted(f.items()) if k not in FINDING_CORE_KEYS and v is not None}
         if props:
             result["properties"] = props
+        if dispensed:  # v3.1: a locally dispensed finding keeps its level and is reported as an accepted suppression
+            d = f["dispensation"]
+            result["suppressions"] = [{"kind": "external", "status": "accepted",
+                                       "justification": f"{d.get('id')} (owner {d.get('owner')}, expires {d.get('expires')}): {d.get('rationale')}"}]
         results.append(result)
     results.sort(key=lambda r: (r.get("locations", [{}])[0].get("physicalLocation", {}).get("artifactLocation", {}).get("uri", ""),
                                 r["ruleId"], r["level"], _compact(r.get("properties", {})), r["message"]["text"]))

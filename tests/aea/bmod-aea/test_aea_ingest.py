@@ -92,7 +92,7 @@ class IngestFacadeTest(unittest.TestCase):
         bmod = tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]
         self.assertIn("scripts/aea_ingest.py", bmod["scripts"])
         self.assertEqual(bmod["scripts"].index("scripts/aea_ingest.py"), bmod["scripts"].index("scripts/aea_bootstrap.py") + 1)
-        self.assertEqual(bmod["version"], "3.0.1")
+        self.assertEqual(bmod["version"], "3.1.0")
 
     def test_trademark_wording(self):
         text = INGEST_SCRIPT.read_text(encoding="utf-8")

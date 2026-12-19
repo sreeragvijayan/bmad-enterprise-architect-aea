@@ -1,0 +1,36 @@
+layer: business
+elements:
+  - id: ou-member-services
+    type: Organization Unit
+    name: Member Services
+    source: initiative brief 4
+  - id: ou-ops
+    type: Organization Unit
+    name: Operations
+    source: initiative brief 4
+  - id: proc-open-membership
+    type: Process
+    name: Open Membership
+    source: initiative brief 3
+  - id: proc-check-id
+    type: Process
+    name: Check Identity
+    source: initiative brief 3
+relationships:
+  - source: ou-member-services
+    type: association
+    target: cap-onboarding
+    label: owns
+  - source: ou-ops
+    type: association
+    target: cap-kyc
+    label: owns
+  - source: ou-member-services
+    type: assignment
+    target: proc-open-membership
+  - source: proc-open-membership
+    type: realization
+    target: cap-onboarding
+open_questions:
+  - about: cap-kyc
+    question: Which team runs identity checks once the shared identity platform replaces them?

@@ -800,6 +800,7 @@ class Model:
         self.tailoring: dict = default_tailoring()  # manifest.yaml `tailoring:`, resolved; the standard scope when absent
         self.schema_version: dict = {"value": LEGACY_SCHEMA_VERSION, "declared": False}  # manifest.yaml `schema_version`
         self.includes: list[dict] = []  # manifest.yaml `includes:`, resolved: upstream repositories read as context
+        self.dispensations: list[dict] = []  # v3.1 manifest.yaml `dispensations:`, resolved (aea_dispensations.py)
         if not model_dir.is_dir():
             if not allow_missing:
                 raise InputError(f"no model folder at {model_dir}")
@@ -828,6 +829,8 @@ class Model:
                                         f"{self.schema_version['value']}", file=MANIFEST_FILE))
             else:
                 self.includes = resolve_includes(self.repository, self.manifest["includes"], findings)
+        if self.manifest.get("dispensations") is not None:
+            self.dispensations = aea_dispensations.resolve_dispensations(self.manifest["dispensations"], findings)
         if self.manifest.get("tailoring") is not None:
             self.tailoring, problems = resolve_tailoring(self.manifest["tailoring"])
             if problems:
@@ -861,6 +864,7 @@ class Model:
     def index(self, findings: list, pack: RulePack):
         self.schema_version = {"value": LEGACY_SCHEMA_VERSION, "declared": False}
         self.includes = []
+        self.dispensations = []
         self.adrs = []
         self.processes = []
         self.index_manifest(findings)
@@ -1047,6 +1051,7 @@ def scope_to_initiative(model: "Model", initiative: str) -> "Model":
     scoped.initiative, scoped.full = entry, model
     scoped.tailoring = model.tailoring
     scoped.schema_version, scoped.includes = model.schema_version, model.includes
+    scoped.dispensations = getattr(model, "dispensations", [])  # local dispensations are repository-wide
     scoped.elements = {e: el for e, el in model.elements.items() if in_initiative(el, initiative)}
     kept = lambda eid: eid in scoped.elements or eid not in model.elements
     scoped.relationships = [r for r in model.relationships if in_initiative(r, initiative) and kept(r.get("source")) and kept(r.get("target"))]
@@ -1108,6 +1113,26 @@ aea_includes = load_includes_module()
 aea_includes.bind(globals())
 from aea_includes import include_alias, resolve_includes  # noqa: E402  (re-exports)
 
+DISPENSATIONS_SCRIPT = Path(__file__).resolve().parent / "aea_dispensations.py"  # v3.1 local time-bound dispensations, provenance surfacing
+
+
+def load_dispensations_module():
+    """aea_dispensations.py beside this script, loaded once under the name `aea_dispensations` (it never imports this module)."""
+    if "aea_dispensations" in sys.modules and getattr(sys.modules["aea_dispensations"], "__file__", None) == str(DISPENSATIONS_SCRIPT):
+        return sys.modules["aea_dispensations"]
+    spec = importlib.util.spec_from_file_location("aea_dispensations", DISPENSATIONS_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# manifest.yaml `dispensations:` (time-bound local acceptance of one finding on one subject) and the provenance and
+# dispensation records check, pr-check (JSON and SARIF) and publish surface live in aea_dispensations.py.
+aea_dispensations = load_dispensations_module()
+aea_dispensations.bind(globals())
+from aea_dispensations import apply_dispensations  # noqa: E402  (re-export; aea_checks.run_checks calls it)
+
 
 def readonly_aliases(model: "Model") -> set[str]:
     return {i["alias"] for i in getattr(model, "includes", None) or [] if i["readonly"]}
@@ -1147,6 +1172,17 @@ def manifest_summary(model: "Model", result: dict) -> dict:
         result["schema_version"] = version["value"]
     if includes_summary(model):
         result["includes"] = includes_summary(model)
+    return result
+
+
+def dispensation_summary(model: "Model", result: dict, findings: list, today=None) -> dict:
+    """Adds `dispensations` (one row per local dispensation, with its state and how many findings it dispenses) and
+    `counts.dispensed` to a command's result when manifest.yaml lists any; leaves the result as it is otherwise."""
+    rows = aea_dispensations.summary(model, findings, today)
+    if rows:
+        result["dispensations"] = rows
+        if isinstance(result.get("counts"), dict):
+            result["counts"]["dispensed"] = len(aea_dispensations.dispensed_findings(findings))
     return result
 
 
@@ -1470,6 +1506,9 @@ def load(repository: str, rule_pack: str | None, allow_missing: bool = False):
     model = Model(Path(repository), allow_missing)
     findings: list[dict] = []
     model.index(findings, pack)
+    # v3.1: dispense load-time findings (such as include-ref-eliminated) now, so the commands that refuse a model with
+    # errors honour a live local dispensation; the dispensations' own findings are added once every check has run.
+    aea_dispensations.apply_dispensations(model, findings, report=False)
     return pack, model, findings
 
 
@@ -2173,6 +2212,11 @@ def run_publish(args) -> int:
     result["gate_readiness"] = {"ok": gates["ok"], "current_gate": gates["current_gate"], **{g["gate"]: g["status"] for g in gates["gates"]}}
     if model.initiative:
         result["initiative"] = model.initiative
+    if aea_dispensations.baselines(model):
+        result["baselines"] = aea_dispensations.baselines(model)
+    if aea_dispensations.summary(model, findings):
+        result["dispensations"] = aea_dispensations.summary(model, findings)
+        result["check"]["dispensed"] = len(aea_dispensations.dispensed_findings(findings))
     print(json.dumps(result, indent=2))
     return 0
 
@@ -2406,7 +2450,9 @@ def run_pr_check(args) -> int:
     pack, model, findings = load(args.repository, args.rule_pack)
     result = run_pr_check_core(model, pack, baseline_state=baseline, strict=args.strict, findings=findings)
     if args.format == "sarif":
-        text = json.dumps(findings_to_sarif(result["findings"], tool_version=module_version(), repo_root=None), indent=2) + "\n"
+        run_properties = aea_dispensations.sarif_run_properties(model, result["findings"])
+        text = json.dumps(findings_to_sarif(result["findings"], tool_version=module_version(), repo_root=None, run_properties=run_properties),
+                          indent=2) + "\n"
     elif args.format == "text":
         text = aea_ci.pr_check_text(result)
     else:
@@ -2481,11 +2527,11 @@ def run_tier(args) -> int:
 
 
 def module_version() -> str:
-    """The aea module version bmod.toml states (the SARIF tool version); 3.0.1 when bmod.toml is not beside the scripts."""
+    """The aea module version bmod.toml states (the SARIF tool version); 3.1.0 when bmod.toml is not beside the scripts."""
     try:
         return tomllib.loads((Path(__file__).resolve().parent.parent / "bmod.toml").read_text(encoding="utf-8"))["bmod"]["version"]
     except (OSError, KeyError, tomllib.TOMLDecodeError):
-        return "3.0.1"
+        return "3.1.0"
 
 
 # ---------------------------------------------------------------- role-targeted handoffs (aea_handoffs.py)

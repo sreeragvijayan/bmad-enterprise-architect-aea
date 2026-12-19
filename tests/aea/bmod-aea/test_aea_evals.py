@@ -29,9 +29,9 @@ RUNNER = EVALS / "run_evals.py"
 FIXTURES = EVALS / "fixtures"
 BMOD_TOML = ROOT / "skills" / "aea" / "bmod-aea" / "bmod.toml"
 SCENARIOS = ["greenfield", "brownfield_modernization", "regulated_organization", "negative_evidence_unknown", "impact_trust_lineage",
-             "decision_preflight_explorer"]
+             "decision_preflight_explorer", "baseline_dispensations"]
 TIERS = {"greenfield": "lite", "brownfield_modernization": "initiative", "regulated_organization": "enterprise", "negative_evidence_unknown": "lite",
-         "impact_trust_lineage": "initiative", "decision_preflight_explorer": "initiative"}
+         "impact_trust_lineage": "initiative", "decision_preflight_explorer": "initiative", "baseline_dispensations": "lite"}
 
 spec = importlib.util.spec_from_file_location("run_evals", RUNNER)
 run_evals = importlib.util.module_from_spec(spec)
@@ -65,8 +65,8 @@ class FullRunTest(unittest.TestCase):
         failed = [(s["name"], a) for s in self.report["scenarios"] for a in s["assertions"] if not a["ok"]]
         self.assertEqual(failed, [])
         self.assertTrue(self.report["ok"])
-        self.assertEqual(self.report["counts"]["scenarios"], 6)
-        self.assertEqual((self.report["counts"]["passed"], self.report["counts"]["failed"], self.report["counts"]["assertions_failed"]), (6, 0, 0))
+        self.assertEqual(self.report["counts"]["scenarios"], 7)
+        self.assertEqual((self.report["counts"]["passed"], self.report["counts"]["failed"], self.report["counts"]["assertions_failed"]), (7, 0, 0))
 
     def test_scenarios_in_fixed_order_with_tiers(self):
         self.assertEqual([s["name"] for s in self.report["scenarios"]], SCENARIOS)
@@ -235,7 +235,7 @@ class HygieneTest(unittest.TestCase):
             self.assertNotIn("/" + "Users/", text, path.name)
 
     def test_module_version_stays_pinned(self):
-        self.assertEqual(tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]["version"], "3.0.1")
+        self.assertEqual(tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]["version"], "3.1.0")
 
 
 if __name__ == "__main__":

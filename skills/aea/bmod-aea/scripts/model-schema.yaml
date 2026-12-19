@@ -465,3 +465,20 @@ open_questions:
 # An element in a baseline may state `status: eliminated` or `status: deprecated` (top level or under `attributes`): a
 # local relationship end, open question `about` or ADR `governs` / `principles` naming it is then an
 # `include-ref-eliminated` error or an `include-ref-deprecated` warning. v2.0 includes are not checked this way.
+#
+# dispensations:             # optional (v3.1): time-bound local acceptance of one finding on one subject
+#   - id: DISP-001           # required, unique: a label such as DISP-001
+#     rule: include-ref-eliminated   # required: the finding code it dispenses. `schema`, the include integrity codes
+#                            # (include-cycle, include-id-conflict, include-missing, include-not-synced, ...) and the
+#                            # dispensation codes are structural and cannot be dispensed (a `schema` error).
+#     target: cap-kyc        # required: the element or ADR id the finding is about (its `element` or `adr`)
+#     owner: CTO             # required: who answers for it
+#     expires: "2027-06-30"  # required: a real ISO YYYY-MM-DD date; the dispensation covers through this day
+#     rationale: "Migration scheduled in Q2 work package."   # required
+# A matching error or warning is kept but dispensed: severity `info`, `dispensed_from` (the original severity) and
+# `dispensation` {id, owner, expires, rationale}; it no longer fails check, pr-check or the commands that refuse a model
+# with errors, and pr-check SARIF reports it at its original level with an accepted `suppressions` entry. Once expired
+# the finding is enforced again with a `local-dispensation-expired` warning; one expiring within 30 days that dispenses
+# something is `local-dispensation-expiring`, an active one matching nothing `local-dispensation-unused` (warnings).
+# Findings about a baseline-contract element carry its `origin` {include, source, ref?, file, via?}. A manifest with
+# neither `includes:` nor `dispensations:` gives exactly the output it gave before v3.1.

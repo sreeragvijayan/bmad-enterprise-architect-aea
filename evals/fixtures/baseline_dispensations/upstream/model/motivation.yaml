@@ -1,0 +1,24 @@
+layer: motivation
+elements:
+  - id: drv-attrition
+    type: Driver
+    name: Member attrition
+    source: enterprise strategy 1
+  - id: goal-membership
+    type: Goal
+    name: Grow membership
+    source: enterprise strategy 1
+  - id: obj-same-day
+    type: Objective
+    name: Open a membership the same day
+    source: enterprise strategy 1
+    attributes:
+      measures:
+        - 90% within 24h
+relationships:
+  - source: drv-attrition
+    type: influence
+    target: goal-membership
+  - source: obj-same-day
+    type: realization
+    target: goal-membership

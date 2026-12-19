@@ -757,11 +757,13 @@ def run_checks(model: core.Model, pack: core.RulePack, phase: str | None, findin
     findings += core.validate_tier_config(model)  # none unless manifest.yaml states a v2.2 `tier:` that is not valid
     findings += core.validate_decision_fields(model, today=today)  # none unless sunset dates or a stated time_disposition are present
     findings += core.alias_conflicts(model)  # v2.6.0: none unless elements carry `aliases` (aea_ingest.py)
-    if not phase:
-        return []
-    check_completeness(model, pack, phase, findings)
-    check_s2e_state(model, pack, phase, findings)
-    return prior_phase_findings(model, pack, phase, findings)
+    rolled = []
+    if phase:
+        check_completeness(model, pack, phase, findings)
+        check_s2e_state(model, pack, phase, findings)
+        rolled = prior_phase_findings(model, pack, phase, findings)
+    core.apply_dispensations(model, findings, today)  # v3.1: no change unless manifest.yaml has `dispensations:` or baseline includes
+    return rolled
 
 
 def check_plateau_transitions(model: core.Model, pack: core.RulePack, findings: list):
@@ -836,6 +838,7 @@ def run_check(args) -> int:
     if core.tailoring_summary(model):
         result["tailoring"] = core.tailoring_summary(model)
     core.manifest_summary(model, result)
+    core.dispensation_summary(model, result, findings)
     if model.includes:
         result["counts"]["upstream_elements"] = sum(1 for el in model.elements.values() if el.get("_included"))
         result["upstream_findings"] = upstream + upstream_prior
@@ -884,6 +887,7 @@ def report_markdown(result: dict) -> str:
         for f in prior:
             lines.append(f"| {f['phase']} | {f['rule']} | `{f.get('element') or f.get('relationship') or f.get('adr') or f.get('file', '')}` | {core.cell_text(f['message'])} |")
         lines.append("")
+    lines += core.aea_dispensations.report_lines(result)
     unverified_used = sum(1 for f in result["findings"] if f["rule"] == "unverified-rule")
     if unverified_used:
         lines += [f"{unverified_used} relationships pass only on unverified rules; `aea_model.py rules --status unverified` lists the rules to check.", ""]
