@@ -268,7 +268,7 @@ class ViewTest(GraphCase):
 class DocsTest(GraphCase):
     def test_docs_describe_the_four_tier_model(self):
         root = Path(__file__).resolve().parents[3]
-        readme = (root / "README.md").read_text(encoding="utf-8")
+        readme = (root / "README.md").read_text(encoding="utf-8") + (root / "docs" / "cli-reference.md").read_text(encoding="utf-8")
         changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
         self.assertIn("## 1.4.2 - 2026-12-13", changelog)
         self.assertIn(f'version = "{base.MODULE_VERSION}"', (root / "skills" / "aea" / "bmod-aea" / "bmod.toml").read_text(encoding="utf-8"))

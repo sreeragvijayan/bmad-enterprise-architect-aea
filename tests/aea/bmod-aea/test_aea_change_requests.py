@@ -466,7 +466,8 @@ class ReleaseDocsTest(unittest.TestCase):
     def test_release_docs_describe_v160(self):
         root = Path(__file__).resolve().parents[3]
         read = lambda *parts: (root.joinpath(*parts)).read_text(encoding="utf-8")
-        readme, changelog = read("README.md"), read("CHANGELOG.md")
+        readme_only, changelog = read("README.md"), read("CHANGELOG.md")
+        readme = readme_only + "\n" + read("docs", "cli-reference.md")  # the CLI reference moved to docs/ in v3.0.0
         self.assertIn("## 1.6.0 - 2026-12-14", changelog)  # kept below the newer releases
         self.assertIn("## 1.7.0 - 2026-12-14", changelog)
         self.assertIn("## 1.8.0 - 2026-12-14", changelog)
@@ -499,7 +500,7 @@ class ReleaseDocsTest(unittest.TestCase):
                        "aea_bootstrap.py", "aea_ingest.py", "aea_receipts.py", "aea_lifecycle.py", "aea_portfolio.py", "aea_opmodel.py",
                        "aea_views.py", "aea_checks.py", "aea_contradictions.py"):
             self.assertIn(f'"scripts/{script}"', toml)
-        self.assertIn("Known limits (v3.0.0)", readme)
+        self.assertIn("Known limits (v3.0.0)", read("docs", "cli-reference.md"))
         # v2.4.0: decision review packs, the pre-flight linter, the offline explorer and their E2E scenario
         for text, where in ((readme, "README"), (changelog, "CHANGELOG")):
             for phrase in ("decision-pack --target", "preflight", "--proposal", "explore", "--as-of", "decision_preflight_explorer"):
@@ -521,9 +522,9 @@ class ReleaseDocsTest(unittest.TestCase):
         for phrase in ("SARIF 2.1.0", "evidence-stale", "adr-principle-conflict", "adr-review-required", "review_required",
                        "max_evidence_age_days", "--strict"):
             self.assertIn(phrase, changelog, ("CHANGELOG", phrase))
-        self.assertIn("Trademarks & Non-Affiliation", readme)
-        self.assertIn("not affiliated with, endorsed by, sponsored by or certified by The Open Group", " ".join(readme.split()))
-        self.assertRegex(readme, r"The suite holds \d+ tests\.")
+        self.assertIn("Trademarks & Non-Affiliation", readme_only)
+        self.assertIn("not affiliated with, endorsed by, sponsored by or certified by The Open Group", " ".join(readme_only.split()))
+        self.assertRegex(readme_only, r"The suite holds \d+ tests\.")
         # v2.0.0: tailoring, viewpoints, the exchange round trip, poly-repo includes and the manifest schema version
         for text, where in ((readme, "README"), (changelog, "CHANGELOG")):
             for phrase in ("tailoring:", "includes:", "schema_version", "upstream_findings", "include-cycle", "include-missing"):

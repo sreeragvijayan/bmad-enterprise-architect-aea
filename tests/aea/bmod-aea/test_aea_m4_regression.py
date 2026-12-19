@@ -237,6 +237,19 @@ class IpNoticeTest(unittest.TestCase):
                 self.assertIn(phrase, flat, (name, phrase))
             self.assertEqual(TRADEMARK_MISUSE.findall(section), [], name)
 
+    def test_cli_reference_exists_with_lf_and_marks_as_adjectives(self):
+        path = self.root / "docs" / "cli-reference.md"
+        self.assertTrue(path.is_file(), path)
+        raw = path.read_bytes()
+        self.assertNotIn(b"\r", raw)  # LF line endings
+        text = raw.decode("utf-8")
+        self.assertIn("](../README.md)", text)  # links back to the README
+        for heading in ("## `aea_model.py`", "## The rule pack", "## Known limits (v3.0.0)"):
+            self.assertIn(heading, text)
+        self.assertEqual(TRADEMARK_MISUSE.findall(text), [])
+        readme = (self.root / "README.md").read_text(encoding="utf-8")
+        self.assertIn("docs/cli-reference.md", readme)
+
 
 if __name__ == "__main__":
     unittest.main()

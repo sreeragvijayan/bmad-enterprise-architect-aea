@@ -481,7 +481,7 @@ class Milestone3DocsTest(unittest.TestCase):
     ROOT = Path(__file__).resolve().parents[3]
 
     def test_docs_describe_the_milestone(self):
-        readme = (self.ROOT / "README.md").read_text(encoding="utf-8")
+        readme = (self.ROOT / "README.md").read_text(encoding="utf-8") + (self.ROOT / "docs" / "cli-reference.md").read_text(encoding="utf-8")
         changelog = (self.ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         for text in (readme, changelog):
             for word in ("gate-check", "business-case.md", "traceability.md"):

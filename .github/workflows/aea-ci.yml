@@ -1,0 +1,82 @@
+name: aea CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Unit tests and E2E evals
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip pyyaml python-docx
+
+      - name: Unit test suite
+        run: python -m unittest discover -s tests/aea/bmod-aea
+
+      - name: Standalone E2E evals
+        run: python evals/run_evals.py --format md
+
+  sarif-gate:
+    name: Dogfood SARIF gate
+    runs-on: ubuntu-latest
+    needs: test
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      AEA: skills/aea/bmod-aea/scripts/aea_model.py
+      REPO: examples/messy-memo/architecture
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip pyyaml python-docx
+
+      - name: Pre-flight the onboarding application (SARIF)
+        run: python "$AEA" preflight --repository "$REPO" --target app-digital-onboarding --format sarif --out aea-preflight.sarif
+
+      - name: Pull request gate (SARIF)
+        run: python "$AEA" pr-check --repository "$REPO" --format sarif --out aea-pr-check.sarif
+
+      - name: Upload SARIF files as an artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aea-sarif
+          path: |
+            aea-preflight.sarif
+            aea-pr-check.sarif
+          if-no-files-found: warn
+
+      - name: Upload pre-flight SARIF to code scanning
+        if: always()
+        continue-on-error: true  # forked PRs get no security-events: write
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: aea-preflight.sarif
+          category: aea-preflight
+
+      - name: Upload pr-check SARIF to code scanning
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: aea-pr-check.sarif
+          category: aea-pr-check

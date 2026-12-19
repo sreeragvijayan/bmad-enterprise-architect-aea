@@ -456,7 +456,7 @@ class CliAndDocsTest(unittest.TestCase):
         self.assertIn("Executive-Decision-Brief.docx", out.getvalue())
 
     def test_docs_describe_the_new_views_and_pack(self):
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8") + (ROOT / "docs" / "cli-reference.md").read_text(encoding="utf-8")
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         for text, where in ((readme, "README"), (changelog, "CHANGELOG"), (aea_model.__doc__, "aea_model docstring")):
             for expected in ("portfolio-time.md", "--pack brief", "TIME"):

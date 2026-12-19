@@ -588,7 +588,7 @@ class PublishTrademarkTest(PublishTestCase):
         self.assertIn("TOGAF® and ArchiMate® are registered trademarks of The Open Group", texts["Architecture-Definition-and-Roadmap.docx"])
 
     def test_new_readme_and_skill_text_use_marks_as_adjectives(self):
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8") + "\n" + (ROOT / "docs" / "cli-reference.md").read_text(encoding="utf-8")
         for line in readme.splitlines():
             if any(k in line for k in ("`publish", "`handoff", "`PK`", "`HO`", "**Publish:**", "**Hand off:**")):
                 self.assertEqual(TRADEMARK_MISUSE.findall(line), [], line)

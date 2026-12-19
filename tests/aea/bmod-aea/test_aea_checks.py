@@ -123,7 +123,7 @@ class ChecksFacadeTest(unittest.TestCase):
         raw = CHECKS_SCRIPT.read_bytes()
         self.assertNotIn(b"\r", raw)
         self.assertTrue(820 <= raw.count(b"\n") <= 940, raw.count(b"\n"))
-        for path in (Path(aea_model.__file__), BMOD_TOML, Path(__file__), base.ROOT / "README.md"):
+        for path in (Path(aea_model.__file__), BMOD_TOML, Path(__file__), base.ROOT / "README.md", base.ROOT / "docs" / "cli-reference.md"):
             self.assertNotIn(b"\r", path.read_bytes(), path)
 
     def test_bmod_toml_ships_the_script_at_2_4_0(self):
@@ -132,10 +132,11 @@ class ChecksFacadeTest(unittest.TestCase):
         self.assertEqual(bmod["scripts"].index("scripts/aea_checks.py"), bmod["scripts"].index("scripts/aea_views.py") + 1)
         self.assertEqual(bmod["version"], "3.0.0")
 
-    def test_readme_lists_the_module(self):
-        readme = (base.ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("| `aea_checks.py` |", readme)
-        self.assertLess(readme.index("| `aea_views.py` |"), readme.index("| `aea_checks.py` |"))
+    def test_cli_reference_lists_the_module(self):
+        # the sibling module table moved from README.md to docs/cli-reference.md in v3.0.0
+        reference = (base.ROOT / "docs" / "cli-reference.md").read_text(encoding="utf-8")
+        self.assertIn("| `aea_checks.py` |", reference)
+        self.assertLess(reference.index("| `aea_views.py` |"), reference.index("| `aea_checks.py` |"))
 
     def test_trademark_wording(self):
         text = CHECKS_SCRIPT.read_text(encoding="utf-8")

@@ -486,7 +486,7 @@ class RoutingRuleTest(unittest.TestCase):
 class DocsTest(unittest.TestCase):
     def test_release_docs_describe_v150(self):
         root = Path(__file__).resolve().parents[3]
-        readme = (root / "README.md").read_text(encoding="utf-8")
+        readme = (root / "README.md").read_text(encoding="utf-8") + (root / "docs" / "cli-reference.md").read_text(encoding="utf-8")
         changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
         skill = (root / "skills" / "aea" / "aea-agent-chief-architect" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("## 1.5.0 - 2026-12-13", changelog)
