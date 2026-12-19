@@ -138,13 +138,16 @@ class EntryValidationTest(ContractTestCase):
             with self.subTest(entry=entry):
                 self.assert_schema_error(entry, phrase)
 
-    def test_remote_sources_are_reserved(self):
+    def test_git_sources_need_a_sync_and_other_remotes_are_refused(self):
+        # slice 2 reads git sources from the `sync` cache (test_aea_includes_git.py); until synced they block offline
         for source in ("https://example.com/org/baseline.git", "git@example.com:org/baseline.git", "ssh://git@host/repo", "../baseline.git"):
             with self.subTest(source=source):
                 self.manifest({"includes": [{"id": "core", "source": source, "ref": "v2.4.0"}]})
                 code, result = self.check()
                 self.assertEqual(code, 1)
-                self.assertIn("include-source-unsupported", {f["rule"] for f in result["findings"] if f["severity"] == "error"})
+                self.assertIn("include-not-synced", {f["rule"] for f in result["findings"] if f["severity"] == "error"})
+        self.manifest({"includes": [{"id": "core", "source": "me@host:org/baseline", "ref": "v2.4.0"}]})
+        self.assertIn("include-source-unsupported", {f["rule"] for f in self.check()[1]["findings"] if f["severity"] == "error"})
 
     def test_missing_local_source_is_include_missing(self):
         self.manifest({"includes": [{"id": "core", "source": "../nowhere"}]})
@@ -402,7 +405,7 @@ class HelperTest(unittest.TestCase):
         self.assertNotIn(b"\r\n", data)
         self.assertNotIn(b"import aea_model", data)
         self.assertNotIn(b"from aea_model", data)
-        self.assertLessEqual(len(data.decode("utf-8").splitlines()), 600)
+        self.assertLessEqual(len(data.decode("utf-8").splitlines()), 800)
 
     def test_reexports(self):
         self.assertIs(aea_model.resolve_includes, aea_includes.resolve_includes)

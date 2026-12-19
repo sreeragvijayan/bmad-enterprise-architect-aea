@@ -186,6 +186,11 @@ Commands, each printing one JSON object on stdout:
             flags (--regulated, --brownfield, --multi-team, --domains, --stakeholder-groups, --compliance,
             --horizon-months); --repository reads manifest.yaml `tier` as the explicit tier unless --explicit is given.
             --format json (default) or md. Exit 1 on an invalid tier or signal, 2 on a repository folder that is missing
+  sync      fetch every git `includes:` baseline (source https://, http://, ssh://, git@, file:// or *.git; `ref` pinned
+            to a tag or a full 40-character SHA; optional `subdir`) into <repository>/.aea-cache/includes/<id>/ with an
+            .aea-sync.json record. The only command that runs git: check, preflight and pr-check read the cache and
+            report `include-not-synced` when it is missing or stale. --format json (default) or md. Exit 1 on an error
+            finding (`include-ref-unpinned`, `include-sync-failed`, ...), 2 on a repository folder that is missing
 
 check, gate-check, impact, render, publish and handoff take --initiative <id>: the model cut to the shared enterprise elements (tagged with
 no `initiative` or `initiatives`) plus those tagged with <id>, an id from the `initiatives` registry in
@@ -2442,6 +2447,18 @@ def run_process(args) -> int:
     return 0 if ok else 1
 
 
+def run_sync(args) -> int:
+    """`sync`: fetch the pinned git `includes:` baselines into <repository>/.aea-cache/includes/ (aea_includes.py), the
+    only command that runs git. Exit 0, 1 on an error finding, 2 (InputError) on a missing repository folder."""
+    repository = Path(args.repository)
+    if not repository.is_dir():
+        raise InputError(f"no repository folder at {repository}")
+    manifest = load_yaml(repository / MANIFEST_FILE) if (repository / MANIFEST_FILE).is_file() else None
+    result = aea_includes.sync_repository(repository, manifest)
+    write_or_print(aea_includes.format_sync_markdown(result) if args.format == "md" else json.dumps(result, indent=2) + "\n", None, {})
+    return 0 if result["ok"] else 1
+
+
 def run_tier(args) -> int:
     """`tier`: the engagement tier from the signal flags, --explicit or the repository's manifest.yaml `tier`
     (aea_tier.py). Exit 0, 1 on an invalid tier or signal, 2 (InputError) on a missing repository folder."""
@@ -2840,13 +2857,16 @@ def main(argv=None) -> int:
     tier.add_argument("--compliance", help="comma-separated compliance frameworks in scope, such as PCI-DSS,SOC2")
     tier.add_argument("--horizon-months", type=int, help="planning horizon in months")
     tier.add_argument("--format", default="json", choices=["json", "md"], help="json (the default) or md")
+    sync = sub.add_parser("sync", help="fetch the pinned git `includes:` baselines into <repository>/.aea-cache/includes/ so check, preflight and pr-check stay offline")
+    sync.add_argument("--repository", required=True)
+    sync.add_argument("--format", default="json", choices=["json", "md"], help="json (the default) or md")
     args = parser.parse_args(argv)
     if args.command == "handoff" and args.target not in ("ba", "pm") and not (args.work_package or args.all or args.list):
         handoff.error("one of the arguments --work-package --all --list is required (or --target ba or --target pm)")
     commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff, "promote": run_promote, "gate-check": run_gate_check, "impact": run_impact, "audit": run_audit,
                 "ingest": run_ingest, "import-archimate": run_import_archimate, "ingest-decision": run_ingest_decision, "migrate-rules": run_migrate_rules,
                 "pr-check": run_pr_check, "query": run_query, "process": run_process, "tier": run_tier, "decision-pack": run_decision_pack,
-                "preflight": run_preflight, "explore": run_explore}
+                "preflight": run_preflight, "explore": run_explore, "sync": run_sync}
     try:
         return commands[args.command](args)
     except InputError as exc:
