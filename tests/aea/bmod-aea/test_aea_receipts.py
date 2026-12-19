@@ -29,6 +29,7 @@ RECEIPTS_PUBLIC = (
     "DECISION_STATUSES", "WAIVER_STATUSES", "WORK_PACKAGE_STATUSES",
     "iso_date", "status_word", "record_label", "plan_decisions", "run_ingest_decision",
     "adr_records", "ADR_RECORD_LAYER",  # v2.6.0 slice 3: first-class ADR write path
+    "receipt_fingerprint", "stale_receipt_check",  # v2.7.1 Stage 2.1: version-pinned receipts
 )
 # the moved names the sibling modules read through `core`
 GATES_READS = ("CHANGE_REQUEST_STATUSES", "CHANGE_REQUEST_UNDECIDED", "status_word")
@@ -44,7 +45,7 @@ BOUND_HELPERS = (
 
 class ReceiptsFacadeTest(unittest.TestCase):
     def test_moved_names_are_re_exported_by_identity(self):
-        self.assertEqual(len(RECEIPTS_PUBLIC), 24)
+        self.assertEqual(len(RECEIPTS_PUBLIC), 26)
         for public in RECEIPTS_PUBLIC:
             self.assertIs(getattr(aea_model, public), getattr(aea_receipts, public), public)
         self.assertIs(aea_model.aea_receipts, sys.modules["aea_receipts"])

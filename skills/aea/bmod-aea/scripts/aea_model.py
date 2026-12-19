@@ -83,7 +83,7 @@ Commands, each printing one JSON object on stdout:
             exits 2; element types the pack cannot map, and relationships to them, are skipped and listed. The merged model
             must pass `check` or nothing is written; model/ is archived to history/pre-import-archimate-<timestamp>/ first.
             --dry-run prints the plan, a YAML diff and the check, and writes nothing
-  ingest-decision  --source <file.json|file.yaml> [--dry-run]: a return receipt from Winston (sa), Sofia (po) or the
+  ingest-decision  --source <file.json|file.yaml> [--dry-run] [--allow-stale]: a return receipt from Winston (sa), Sofia (po) or the
             review board (arb): ADRs and building block selections, waivers with expiries, work package status
             (planned -> in_progress -> completed) and closed open questions, written as Phase G governance records,
             and change requests ({id, title, kind: incremental | targeted_update | new_cycle, status: raised |
@@ -1316,6 +1316,7 @@ def scope_to_tailoring(model: "Model", pack: "RulePack") -> "Model":
         return model
     scoped = object.__new__(Model)
     scoped.__dict__.update(model.__dict__)
+    scoped.untailored = model  # the model before tailoring, as model_fingerprint reads it
     scoped.elements = {e: el for e, el in model.elements.items() if not out_of_domain(model, pack, e)}
     dropped = set(model.elements) - set(scoped.elements)
     scoped.relationships = [r for r in model.relationships if r.get("source") not in dropped and r.get("target") not in dropped]
@@ -1512,6 +1513,38 @@ def load(repository: str, rule_pack: str | None, allow_missing: bool = False):
     findings: list[dict] = []
     model.index(findings, pack)
     return pack, model, findings
+
+
+MODEL_FINGERPRINT_LENGTH = 12  # hex characters of SHA-256 kept (48 bits): enough to tell model versions apart
+
+
+def _fingerprint_value(value):
+    """A record as canonical JSON-ready data: mappings without the loader's `_file`/`_layer`-style bookkeeping keys."""
+    if isinstance(value, dict):
+        return {str(k): _fingerprint_value(v) for k, v in value.items() if not str(k).startswith("_")}
+    if isinstance(value, (list, tuple)):
+        return [_fingerprint_value(v) for v in value]
+    return value
+
+
+def model_fingerprint(model) -> str:
+    """A stable short fingerprint of a model's content (v2.7.1, Stage 2.1): the first 12 hex characters of SHA-256 over
+    canonical JSON of its elements (by id), relationships and ADR records (each list sorted by its canonical form). It
+    reads the parsed records, so YAML formatting, key order, comments, line endings and the file a record sits in do not
+    change it; any change to an element, relationship or ADR does. A scoped copy (`--initiative`) is fingerprinted as the
+    whole model it was cut from, and a tailored copy (`scope_to_tailoring`) as the model before tailoring: the one
+    `ingest-decision` loads."""
+    import hashlib
+    while getattr(model, "untailored", None) is not None:
+        model = model.untailored
+    model = getattr(model, "full", None) or model
+    canonical = lambda v: json.dumps(_fingerprint_value(v), sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    payload = {
+        "elements": {str(e): _fingerprint_value(el) for e, el in sorted((getattr(model, "elements", None) or {}).items(), key=lambda kv: str(kv[0]))},
+        "relationships": sorted(canonical(r) for r in (getattr(model, "relationships", None) or [])),
+        "adrs": sorted(canonical(a) for a in (getattr(model, "adrs", None) or [])),
+    }
+    return hashlib.sha256(canonical(payload).encode("utf-8")).hexdigest()[:MODEL_FINGERPRINT_LENGTH]
 
 
 def archimate_type(element: dict, pack: RulePack) -> str | None:
@@ -2194,6 +2227,7 @@ def run_handoff(args) -> int:
     if refusal:
         print(json.dumps(refusal, indent=2))
         return 1
+    fingerprint = model_fingerprint(model)  # the whole model's version, before any tailoring cut
     model = scope_to_tailoring(model, pack)
     available = publisher.list_work_packages(model, pack, diagram_core(), load_diagrams_module())
     scoped = {"initiative": model.initiative} if model.initiative else {}
@@ -2216,7 +2250,7 @@ def run_handoff(args) -> int:
     try:
         result = publisher.handoff(model, pack, diagram_core(), load_diagrams_module(), out, wanted, model_label(args, model),
                                    rasterizer=args.rasterizer, pdf=args.pdf, docx=not args.markdown_only, initiative=model.initiative,
-                                   target=target)
+                                   target=target, model_fingerprint=fingerprint)
     except publisher.PublishError as exc:
         raise InputError(str(exc)) from exc
     except OSError as exc:
@@ -2610,6 +2644,7 @@ from aea_receipts import (  # noqa: E402  (re-exports)
     CHANGE_REQUEST_KEYS, CHANGE_REQUEST_KINDS, CHANGE_REQUEST_KIND_ALIASES, CHANGE_REQUEST_STATUSES, CHANGE_REQUEST_UNDECIDED,
     CHANGE_REQUEST_TRANSITIONS, DECISION_KINDS, DECISION_STATUSES, WAIVER_STATUSES, WORK_PACKAGE_STATUSES,
     iso_date, status_word, record_label, adr_records, ADR_RECORD_LAYER, plan_decisions, run_ingest_decision,
+    receipt_fingerprint, stale_receipt_check,
 )
 
 
@@ -2735,6 +2770,8 @@ def main(argv=None) -> int:
     decision.add_argument("--rule-pack")
     decision.add_argument("--source", required=True, help="JSON or YAML receipt: {from: sa | po | arb, by?, date?, work_package?, decisions, waivers, change_requests, work_packages, questions_closed}")
     decision.add_argument("--dry-run", action="store_true", help="preview the records and status changes with a YAML diff, the post-merge check and gate readiness; write nothing")
+    decision.add_argument("--allow-stale", action="store_true", help="apply a receipt whose base_model_fingerprint names an older model version, "
+                          "with a warning; only after checking its decisions still hold against the current model")
     trace = sub.add_parser("trace", help="line a Phase A Architecture Vision up with the model")
     trace.add_argument("--repository", required=True)
     trace.add_argument("--rule-pack")
@@ -2859,7 +2896,7 @@ def main(argv=None) -> int:
         return commands[args.command](args)
     except InputError as exc:
         print(json.dumps({"ok": False, "error": str(exc), **({"problems": exc.problems} if isinstance(exc, IntakeError) else {})}, indent=2 if isinstance(exc, IntakeError) else None), file=sys.stderr)
-        return 2
+        return getattr(exc, "exit_code", 2)  # 2, but 1 for a refusal such as a stale ingest-decision receipt
     except Exception as exc:  # a model shape the checks above did not foresee; still a reason, not a traceback
         print(json.dumps({"ok": False, "error": f"unexpected {type(exc).__name__}: {exc}"}), file=sys.stderr)
         return 2

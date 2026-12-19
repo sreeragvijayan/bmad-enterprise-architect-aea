@@ -52,7 +52,8 @@ def bind(namespace) -> None:
 # ---------------------------------------------------------------- inbound intake: ingest-decision (v1.5)
 
 DECISION_ORIGINS = {"sa": "Winston (Solution Architect)", "po": "Sofia (Product Owner)", "arb": "Architecture Review Board"}
-DECISION_TOP_KEYS = {"from", "by", "date", "work_package", "summary", "decisions", "waivers", "change_requests", "work_packages", "questions_closed"}
+DECISION_TOP_KEYS = {"from", "by", "date", "work_package", "summary", "decisions", "waivers", "change_requests", "work_packages", "questions_closed",
+                     "base_model_fingerprint"}
 DECISION_SECTIONS = ("decisions", "waivers", "change_requests", "work_packages", "questions_closed")
 DECISION_KEYS = {"kind", "id", "ref", "title", "status", "decision", "rationale", "product", "applies_to", "principles", "date", "superseded_by"}
 WAIVER_KEYS = {"id", "ref", "title", "status", "expires", "principles", "applies_to", "rationale", "conditions", "date"}
@@ -134,11 +135,45 @@ def _adr_label(value) -> str | None:
     return f"ADR{int(m.group(1))}" if m else None
 
 
-def plan_decisions(model: core.Model, pack: core.RulePack, data, label: str, today: str) -> dict:
-    """The governance records, work-package status changes and closed questions a return receipt makes."""
+def receipt_fingerprint(data) -> str | None:
+    """A receipt's `base_model_fingerprint` as text, or None when it states none (a legacy receipt). An unquoted YAML
+    value read as a number is taken back as the digits it was written with."""
+    value = data.get("base_model_fingerprint") if isinstance(data, dict) else None
+    if value is None or isinstance(value, bool) or (isinstance(value, str) and not value.strip()):
+        return None
+    return value.strip().lower() if isinstance(value, str) else str(value)
+
+
+def stale_receipt_check(model: core.Model, data, label: str, allow_stale: bool = False) -> list[str]:
+    """v2.7.1 (Stage 2.1) version-pinned receipts: compares a receipt's `base_model_fingerprint` with
+    core.model_fingerprint(model). Returns the warnings to report (one when a stale receipt is let through with
+    `allow_stale`); raises IntakeError, marked exit 1, when it is stale and `allow_stale` is not set. A receipt without
+    `base_model_fingerprint` passes unchecked, as before."""
+    stated = receipt_fingerprint(data)
+    if stated is None:
+        return []
+    current = core.model_fingerprint(model)
+    if stated == current:
+        return []
+    if not allow_stale:
+        error = core.IntakeError(label, [
+            f"stale receipt: its base_model_fingerprint is {stated!r}, but the current model fingerprint is {current!r}; the model has "
+            "changed since the handoff this receipt answers was generated. Regenerate the handoff (aea_model.py handoff) and report back "
+            "against it, or, after verifying the decisions still hold against the current model, rerun with --allow-stale"])
+        error.exit_code = 1
+        raise error
+    return [f"stale receipt applied with --allow-stale: its base_model_fingerprint is {stated!r}, but the current model fingerprint is "
+            f"{current!r}; the model changed after the handoff was generated, so check the decisions against the current model"]
+
+
+def plan_decisions(model: core.Model, pack: core.RulePack, data, label: str, today: str, allow_stale: bool = False) -> dict:
+    """The governance records, work-package status changes and closed questions a return receipt makes. A receipt whose
+    `base_model_fingerprint` does not match the model is refused (stale_receipt_check) unless `allow_stale`; the plan's
+    `warnings` then say so."""
     import copy
     if not isinstance(data, dict):
         raise core.IntakeError(label, ["the receipt must be a mapping with `from` and at least one of " + ", ".join(DECISION_SECTIONS)])
+    warnings = stale_receipt_check(model, data, label, allow_stale)
     problems = [f"top-level key {k!r} is not a receipt key; use {', '.join(sorted(DECISION_TOP_KEYS))}" for k in data if k not in DECISION_TOP_KEYS]
     origin = data.get("from")
     if origin not in DECISION_ORIGINS:
@@ -524,19 +559,38 @@ def plan_decisions(model: core.Model, pack: core.RulePack, data, label: str, tod
     if problems:
         raise core.IntakeError(label, problems)
     plan["origin"] = {"from": origin, "by": by, "date": date}
+    plan["warnings"] = warnings
     return plan
 
 
 def run_ingest_decision(args) -> int:
     import datetime as dt
+    import sys
     repository, source = Path(args.repository), Path(args.source)
     pack, model, findings = core.load(args.repository, args.rule_pack)
     refusal = core.require_clean_model(repository, pack, model, findings, "ingest-decision")
     if refusal:
         print(json.dumps(refusal, indent=2))
         return 1
-    plan = plan_decisions(model, pack, core.read_intake(source, (".json", ".yaml", ".yml")), source.name, dt.date.today().isoformat())
+    allow_stale = bool(getattr(args, "allow_stale", False))
+    data = core.read_intake(source, (".json", ".yaml", ".yml"))
+    try:
+        plan = plan_decisions(model, pack, data, source.name, dt.date.today().isoformat(), allow_stale=allow_stale)
+    except core.IntakeError as exc:
+        if getattr(exc, "exit_code", None) != 1:
+            raise
+        print(json.dumps({"ok": False, "error": str(exc), "problems": exc.problems, "reason": "stale receipt",
+                          "receipt_fingerprint": receipt_fingerprint(data), "model_fingerprint": core.model_fingerprint(model)},
+                         indent=2), file=sys.stderr)
+        return 1
+    for warning in plan["warnings"]:
+        print(f"warning: {warning}", file=sys.stderr)
     keys = ("records_added", "records_updated", "relationships_added", "work_packages", "questions_closed", "unchanged")
     result = {"ok": True, "dry_run": bool(args.dry_run), "source": str(source), "receipt": plan["origin"],
               "summary": {k: len(plan[k]) for k in keys}, **{k: plan[k] for k in keys}}
+    if receipt_fingerprint(data) is not None:
+        result["model_fingerprint"] = {"receipt": receipt_fingerprint(data), "current": core.model_fingerprint(model),
+                                       "stale": receipt_fingerprint(data) != core.model_fingerprint(model)}
+    if plan["warnings"]:
+        result["warnings"] = plan["warnings"]
     return core.apply_intake(repository, pack, model, plan, args.dry_run, "pre-decision", result, gates=True)

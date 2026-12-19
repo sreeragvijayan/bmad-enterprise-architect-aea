@@ -1973,18 +1973,19 @@ def pm_focus_section(doc: Doc, r: Reader, scope: Scope):
                for c in scope.change_requests], "No open or active change request is tied to this work package.")
 
 
-def return_receipt_section(doc: Doc, r: Reader, wp: str, origin: str):
-    """How the agent reports back: the `ingest-decision` receipt shape, prefilled with this work package, and the
-    dry-run validation step, as aea_model.return_receipt_template and RETURN_RECEIPT_STEPS give them."""
+def return_receipt_section(doc: Doc, r: Reader, wp: str, origin: str, fingerprint: str | None = None):
+    """How the agent reports back: the `ingest-decision` receipt shape, prefilled with this work package and pinned to
+    the model version (`base_model_fingerprint`), and the dry-run validation step, as aea_model.return_receipt_template
+    and RETURN_RECEIPT_STEPS give them."""
     if not hasattr(r.core, "return_receipt_template"):
         return
     doc.h(1, "Return receipt (`ingest-decision`)")
     doc.bullets(list(r.core.RETURN_RECEIPT_STEPS))
-    doc.code("yaml", r.core.return_receipt_template(origin, wp))
+    doc.code("yaml", r.core.return_receipt_template(origin, wp, fingerprint) if fingerprint else r.core.return_receipt_template(origin, wp))
 
 
 def handoff_doc(r: Reader, scope: Scope, by_slug: dict, meta: list[tuple[str, str]], conformance: list[dict] | None = None,
-                target: str | None = None) -> Doc:
+                target: str | None = None, fingerprint: str | None = None) -> Doc:
     el, wp = r.el, scope.wp
     doc = Doc(f"Handoff: {r.name(wp)}", f"Scoped context package for work package `{wp}`", meta, f"Handoff-{wp}")
     doc.p("This package holds only the parts of the enterprise architecture model tied to this work package. Element ids in `code` trace every "
@@ -2058,7 +2059,7 @@ def handoff_doc(r: Reader, scope: Scope, by_slug: dict, meta: list[tuple[str, st
     doc.p("Winston owns the design inside this scope; the scope, the target state and the principles stay with the enterprise model. A design decision "
           "that contradicts the model, adds an application, data entity or technology service, or changes this work package's scope or order goes back "
           "to the chief enterprise architect as a Phase G build-time change request, never straight into the model.")
-    return_receipt_section(doc, r, wp, "po" if target == "pm" else "sa")
+    return_receipt_section(doc, r, wp, "po" if target == "pm" else "sa", fingerprint)
     doc.h(1, "Scope manifest")
     doc.code("yaml", scope_manifest(r, scope))
     return doc
@@ -2192,11 +2193,14 @@ def board_only(slug: str, diagrams) -> bool:
 
 
 def handoff(model, pack, core, diagrams, out: Path, wp_ids: list[str], model_name: str, rasterizer: str = "auto", pdf: str = "auto",
-            docx: bool = True, today: dt.date | None = None, initiative: dict | None = None, target: str | None = None) -> dict:
+            docx: bool = True, today: dt.date | None = None, initiative: dict | None = None, target: str | None = None,
+            model_fingerprint: str | None = None) -> dict:
     """Writes Handoff-<id>.md (always), .docx and .pdf for each work package to out/<id>/; or, when `out` ends in .md and
     one work package is asked for, the Markdown to `out` itself with the .docx, .pdf and diagrams beside it. `initiative`
     as for `publish`. `target` "sa" adds the Phase G must-pass conformance checklist for the solution architect; "pm"
-    adds the PM/PO planning focus."""
+    adds the PM/PO planning focus. `model_fingerprint` (v2.7.1) pins every handoff to a model version: it is stated in
+    the header and prefilled as the return receipt's `base_model_fingerprint`; it defaults to core.model_fingerprint(model)."""
+    fingerprint = model_fingerprint or (core.model_fingerprint(model) if hasattr(core, "model_fingerprint") else None)
     as_file = out.suffix.lower() == ".md"
     if as_file and len(wp_ids) != 1:
         raise PublishError(f"{out} names one Markdown file; give a folder to hand off {len(wp_ids)} work packages")
@@ -2207,7 +2211,7 @@ def handoff(model, pack, core, diagrams, out: Path, wp_ids: list[str], model_nam
         docx = False
         notices.append("python-docx is not installed; wrote the Markdown handoffs only")
     raster = Rasterizer(rasterizer if docx else "none")
-    result = {"ok": True, "written": [], "handoffs": {}, **({"target": target} if target else {})}
+    result = {"ok": True, "written": [], "handoffs": {}, **({"target": target} if target else {}), **({"model_fingerprint": fingerprint} if fingerprint else {})}
     docs = []
     for wp in wp_ids:
         scope = work_package_scope(r, wp)
@@ -2216,9 +2220,10 @@ def handoff(model, pack, core, diagrams, out: Path, wp_ids: list[str], model_nam
         built = [d for d in diagrams.build_diagrams(sliced, pack, core) if (d.slug != "governance-and-drift" or scope.governance) and not board_only(d.slug, diagrams)]
         folder = out.parent if as_file else out / wp
         folder.mkdir(parents=True, exist_ok=True)
-        meta = cover_meta(model_name, model.repository, r.today, [("Work package", f"{r.name(wp)} (`{wp}`)")], r)
+        extra = [("Work package", f"{r.name(wp)} (`{wp}`)")] + ([("Model fingerprint", f"`{fingerprint}`")] if fingerprint else [])
+        meta = cover_meta(model_name, model.repository, r.today, extra, r)
         checklist = conformance_checklist(r, scope) if target == "sa" else None
-        doc = handoff_doc(r, scope, {d.slug: d for d in built}, meta, checklist, target)
+        doc = handoff_doc(r, scope, {d.slug: d for d in built}, meta, checklist, target, fingerprint)
         pngs, svgs = write_pictures(built, folder / "diagrams", raster) if built else ({}, {})
         md = out if as_file else folder / f"Handoff-{wp}.md"
         md.write_text(to_markdown(doc, {d.slug: f"diagrams/{d.slug}.svg" for d in built},

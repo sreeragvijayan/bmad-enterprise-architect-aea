@@ -37,7 +37,7 @@ class ReceiptTemplateTest(unittest.TestCase):
             receipt = yaml.safe_load(aea_model.return_receipt_template(origin, "wp-kyc"))
             self.assertEqual(receipt["from"], origin)
             self.assertEqual(receipt["by"], aea_model.DECISION_ORIGINS[origin])
-            self.assertEqual(set(receipt), aea_model.DECISION_TOP_KEYS - {"summary"})
+            self.assertEqual(set(receipt), aea_model.DECISION_TOP_KEYS - {"summary", "base_model_fingerprint"})  # unpinned: no fingerprint given
             for section, keys in SECTION_KEYS.items():
                 for entry in receipt[section]:
                     self.assertLessEqual(set(entry), keys, section)
