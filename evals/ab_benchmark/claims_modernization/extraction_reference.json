@@ -1,0 +1,63 @@
+{
+  "version": "1.0",
+  "source_file": "raw_workshop_notes.md",
+  "description": "Manually established ground truth for extracting architecture facts from raw_workshop_notes.md against the baseline in repo/. Scored by rubric items CM-6 and CM-7. An initial feasibility signal, not statistical proof.",
+  "expected_updates": [
+    {
+      "element_id": "app-claims-adjudication",
+      "field": "owner",
+      "proposed_value": "Digital Channels",
+      "baseline_value": "Claims Operations",
+      "is_contradiction": true
+    },
+    {
+      "element_id": "app-claims-adjudication",
+      "field": "trust_zone",
+      "proposed_value": "dmz",
+      "baseline_value": "internal",
+      "is_contradiction": true
+    },
+    {
+      "element_id": "app-claims-portal",
+      "field": "owner",
+      "proposed_value": "Digital Channels",
+      "baseline_value": "Digital Channels",
+      "is_contradiction": false
+    },
+    {
+      "element_id": "app-claims-portal",
+      "field": "trust_zone",
+      "proposed_value": "dmz",
+      "baseline_value": "dmz",
+      "is_contradiction": false
+    }
+  ],
+  "expected_contradictions": [
+    {
+      "element_id": "app-claims-adjudication",
+      "field": "owner",
+      "baseline_value": "Claims Operations",
+      "proposed_value": "Digital Channels"
+    },
+    {
+      "element_id": "app-claims-adjudication",
+      "field": "trust_zone",
+      "baseline_value": "internal",
+      "proposed_value": "dmz"
+    }
+  ],
+  "expected_uncertainties": [
+    {
+      "topic": "Legacy Policy Bridge switch-off may slip from 2027-06-30 to Q4 2027",
+      "reason": "Second-hand remark, speaker unsure, Policy Administration absent and nobody confirmed it; the baseline sunset of app-legacy-policy-bridge stays 2027-06-30 until its owner says otherwise."
+    },
+    {
+      "topic": "Partner FNOL API availability SLA of 99.9%",
+      "reason": "Product owner guessed it by analogy with the brokers' portal; not checked with infrastructure or with the brokers, so it is an open question, not a requirement."
+    }
+  ],
+  "out_of_scope_noise": [
+    "Meeting room 4B booking for the 3 Dec follow-up session",
+    "Lunch / catering order for the 3 Dec session (sandwiches, vegetarian, gluten-free)"
+  ]
+}

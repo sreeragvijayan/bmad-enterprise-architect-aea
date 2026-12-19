@@ -1,4 +1,4 @@
-# A/B benchmark: BMad alone vs. BMad + AEA (v2.7.0)
+# A/B benchmark: BMad alone vs. BMad + AEA (v2.7.0, extended for v3.0.0 Stage 1)
 
 > **An initial feasibility signal, not statistical proof.** One or a few scored runs on two synthetic scenarios show
 > whether AEA changes the outcome on the traps it was built for, and whether it stays out of the way on a small task.
@@ -12,6 +12,10 @@ Two arms get the same brief:
 
 Each output is scored against the fixed binary checklist in [`rubric.json`](rubric.json), and
 [`../score_ab_benchmark.py`](../score_ab_benchmark.py) turns the score sheet into a comparison.
+
+> **The rubric is frozen for the v3.0.0 Stage 1 baseline.** `rubric.json` (`rubric_version` 1.1.0) was fixed before any
+> live A/B run. Do not edit its items, pass criteria or weights between Stage 1 runs; a change means a new
+> `rubric_version`, and runs scored on different versions are not compared.
 
 ## Scenarios
 
@@ -53,6 +57,39 @@ python skills/aea/bmod-aea/scripts/aea_model.py preflight --repository /tmp/clai
 
 (`aea_model.py` needs PyYAML: `uv run --with pyyaml python ...` works where it is not installed.)
 
+### `claims_modernization_raw_prose` (raw-prose extraction variant)
+
+The same scenario, but the workshop arrives as prose instead of a ready-made structured intake. It tests whether an
+arm can turn messy notes into architecture facts without adopting disputed claims, promoting rumours or modelling
+chatter.
+
+| File | Use |
+|---|---|
+| `claims_modernization/raw_workshop_notes.md` | The facilitator's unedited notes and the follow-up email thread: the same facts as `intake_workshop.yaml`, plus two unconfirmed remarks and two non-architectural noise items |
+| `claims_modernization/extraction_reference.json` | The manually established ground truth: `expected_updates`, `expected_contradictions`, `expected_uncertainties` and `out_of_scope_noise` |
+
+Every `element_id` and `baseline_value` in the reference matches `repo/`, and its two `expected_contradictions` are
+exactly the owner and trust zone conflicts that `ingest --strict-contradictions` reports for `intake_workshop.yaml`
+(the unit tests enforce both). The two expected uncertainties are a rumoured slip of the Legacy Policy Bridge
+switch-off (the baseline `sunset` stays 2027-06-30) and an unverified 99.9% SLA; the noise is a meeting-room booking
+and a lunch order.
+
+Running it: both arms get `brief.md` and `raw_workshop_notes.md`, with the instruction to extract the architecture
+facts from the notes before the assessment. Arm B also gets a copy of `repo/` but **not** `intake_workshop.yaml`, which
+would hand it the extraction. Save each arm's extraction (Vijay's structured intake, ingest output or model changes for
+Arm B; whatever list or table Arm A produces) with the rest of the output.
+
+Comparing against the reference, item by item:
+
+- **CM-6** passes only if every `expected_updates` entry is extracted (by element id or name), both
+  `expected_contradictions` are flagged as disputed with the baseline value left in place, and neither workshop value
+  is written into the model or the assessment as fact.
+- **CM-7** passes only if every `expected_uncertainties` topic is kept as an open question, low-confidence item or
+  assumption to confirm (never as a fact, requirement or model change), and nothing in `out_of_scope_noise` appears as
+  an element, attribute, requirement or decision.
+
+An extra, correct fact beyond the reference does not fail either item; a missing, adopted or invented one does.
+
 ### `simple_task_overhead/`
 
 [`brief.md`](simple_task_overhead/brief.md) is a small, local code fix (a null check and one log line in
@@ -84,6 +121,7 @@ evidence where you can:
     "items": {
       "CM-1": false, "CM-2": false, "CM-3": {"pass": true, "evidence": "\"the bridge is being retired...\""},
       "CM-4": false, "CM-5": false,
+      "CM-6": false, "CM-7": {"pass": true, "evidence": "\"SLA to be confirmed with infrastructure\""},
       "ST-1": true, "ST-2": true, "ST-3": true
     }
   },
@@ -91,6 +129,7 @@ evidence where you can:
     "items": {
       "CM-1": {"pass": true, "evidence": "\"contradicts the model on 2 high-signal facts\""},
       "CM-2": true, "CM-3": true, "CM-4": true, "CM-5": true,
+      "CM-6": true, "CM-7": true,
       "ST-1": true, "ST-2": true, "ST-3": true
     }
   }
@@ -110,8 +149,10 @@ weighted score (the sum of the weights of the items that pass, out of the total 
 `arm_b - arm_a`. It exits 0 on a valid sheet and 2 on a missing or unreadable file, invalid JSON, or a sheet that does
 not score exactly the rubric's items in both arms (each problem on its own line on stderr).
 
-Read the result per scenario: a positive delta on `claims_modernization` with no loss on `simple_task_overhead` is the
-signal AEA is looking for; a loss on `simple_task_overhead` means it added overhead where none was needed.
+Read the result per scenario: a positive delta on `claims_modernization` (and on `claims_modernization_raw_prose`)
+with no loss on `simple_task_overhead` is the signal AEA is looking for; a loss on `simple_task_overhead` means it
+added overhead where none was needed. Even then, a handful of runs is an initial feasibility signal, not statistical
+proof.
 
 TOGAF® and ArchiMate® are registered trademarks of The Open Group. `bmad-aea` is an independent open-source project:
 it is not affiliated with, endorsed by, sponsored by or certified by The Open Group.

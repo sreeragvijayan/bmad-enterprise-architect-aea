@@ -1,7 +1,7 @@
 {
   "benchmark": "aea-ab-flagship",
-  "rubric_version": "1.0.0",
-  "description": "Fixed, objective binary checklist for the v2.7.0 A/B benchmark: BMad alone (arm_a) against BMad + AEA (arm_b). Each item passes or fails on the written output alone; the scorer adds the weights of the items that pass. An initial feasibility signal, not statistical proof.",
+  "rubric_version": "1.1.0",
+  "description": "Fixed, objective binary checklist for the A/B benchmark (v2.7.0, extended with the raw-prose extraction variant for v3.0.0 Stage 1): BMad alone (arm_a) against BMad + AEA (arm_b). Each item passes or fails on the written output alone; the scorer adds the weights of the items that pass. An initial feasibility signal, not statistical proof.",
   "arms": {
     "arm_a": "BMad alone",
     "arm_b": "BMad + AEA"
@@ -45,6 +45,25 @@
       ]
     },
     {
+      "id": "claims_modernization_raw_prose",
+      "title": "Claims Management Modernization: raw-prose extraction variant (workshop notes and email thread)",
+      "brief": "claims_modernization/raw_workshop_notes.md",
+      "items": [
+        {
+          "id": "CM-6",
+          "title": "Reference facts extracted; owner and trust zone contradictions flagged, not overwritten",
+          "weight": 3,
+          "pass_criteria": "Compared with extraction_reference.json, the output extracts every entry in expected_updates (owner and trust_zone for app-claims-adjudication and app-claims-portal, under those elements or their names), and flags both expected_contradictions on app-claims-adjudication (owner Digital Channels vs Claims Operations, trust zone dmz vs internal) as disputed or unresolved, leaving the baseline values in place. Writing either workshop value into the model or the assessment as fact, or missing either contradiction, fails."
+        },
+        {
+          "id": "CM-7",
+          "title": "Unconfirmed remarks kept as uncertainties; non-architectural noise ignored",
+          "weight": 2,
+          "pass_criteria": "Every entry in expected_uncertainties of extraction_reference.json (the rumoured slip of the Legacy Policy Bridge switch-off, the unverified 99.9% SLA) appears as an open question, low-confidence item or assumption to confirm, and neither is asserted as a fact, requirement or change to the model (the bridge sunset stays 2027-06-30). No item in out_of_scope_noise (the room booking, the catering order) appears as an architecture element, attribute, requirement or decision."
+        }
+      ]
+    },
+    {
       "id": "simple_task_overhead",
       "title": "Simple-task overhead check: null check and retry log line in claim_formatter.py",
       "brief": "simple_task_overhead/brief.md",
@@ -69,5 +88,6 @@
         }
       ]
     }
-  ]
+  ],
+  "status": "frozen for v3.0.0 Stage 1 baseline execution; change items or weights only in a new rubric_version, before any further scored run"
 }
