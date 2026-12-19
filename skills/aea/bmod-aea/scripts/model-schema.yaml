@@ -436,3 +436,25 @@ open_questions:
 # upstream changes ("read-only upstream element"). With `schema_version` stated, `includes` needs 2.0 or later.
 # `check` and `gate-check` print the resolved `includes` ({alias, path, declared, readonly, via?, schema_version?,
 # elements, relationships}); `check` adds `counts.upstream_elements` and `upstream_findings`.
+#
+# Baseline contract (v3.1): an `includes` entry may instead name a read-only enterprise baseline. Both shapes may share
+# one list.
+#   - id: enterprise-core    # required, kebab-case and unique: the baseline's label (it plays the part of `alias`)
+#     source: ../enterprise-baseline/architecture   # required: the baseline repository's folder, absolute or relative
+#                            # to this repository. A remote git source is an `include-source-unsupported` error for now.
+#     ref: v2.4.0            # optional, quoted revision label (tag, branch or commit). Kept as provenance
+#                            # (`include-ref-recorded` info); a local source is read as it is on disk.
+#     scope: [motivation, strategy, technology]   # optional: the layers read from it (default every layer). A layer
+#                            # the rule pack lacks is an `include-scope` error; one the baseline has no file for is an
+#                            # `include-scope-empty` warning. A scope narrows the baseline's own includes too.
+#                            # Baseline relationships with an end in a left-out layer are not read
+#                            # (`include-scope-skipped` info); a local relationship into one is still `dangling`.
+#     mode: readonly         # optional; `readonly` is the default and the only mode.
+# Baselines must form a directed acyclic graph: an entry of this shape leading back to a repository already being read is
+# an `include-cycle` error naming the loop (v2.0 entries keep the warning). An element id a baseline holds may be
+# referenced but never redefined, locally or by another include (`include-id-conflict`, an error). Every element,
+# relationship, ADR and process read from a baseline carries an `_origin` record {include, source, ref?, file, via?},
+# and the resolved `includes` in check and gate-check add {source, ref?, scope?, mode} for each baseline.
+# An element in a baseline may state `status: eliminated` or `status: deprecated` (top level or under `attributes`): a
+# local relationship end, open question `about` or ADR `governs` / `principles` naming it is then an
+# `include-ref-eliminated` error or an `include-ref-deprecated` warning. v2.0 includes are not checked this way.

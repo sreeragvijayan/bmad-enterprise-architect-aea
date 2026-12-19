@@ -859,12 +859,15 @@ class Model:
         self.adrs = []
         self.processes = []
         self.index_manifest(findings)
+        aea_includes.scope_findings(self, pack, findings)
         # Upstream includes first, so a local element redefining an upstream id is the one reported.
         for include in self.includes:
             for layer, data in include["files"].items():
                 self._index_file(layer, data, f"{include['alias']}{INCLUDE_SEPARATOR}model/{layer}.yaml", findings, pack, include)
         for layer, data in self.files.items():
             self._index_file(layer, data, f"model/{layer}.yaml", findings, pack, None)
+        aea_includes.stamp_origins(self)
+        aea_includes.lifecycle_findings(self, findings)
 
     def _index_file(self, layer: str, data, file: str, findings: list, pack: RulePack, include: dict | None):
         """Index one layer file: the repository's own, or an included repository's (its items tagged `_included`)."""
@@ -941,12 +944,7 @@ class Model:
             findings.append(finding("error", "schema", "; ".join(problems), file=file, element=eid))
             return
         if eid in self.elements:
-            other = self.elements[eid]
-            if other.get("_included") and not element.get("_included"):
-                findings.append(finding("error", "schema", f"element id {eid!r} is already defined upstream in {other['_file']} (include "
-                                        f"`{other['_included']}`); reference it by id instead of redefining it here", file=file, element=eid))
-                return
-            findings.append(finding("error", "schema", f"duplicate element id {eid!r} (also in {other['_file']})", file=file, element=eid))
+            findings.append(aea_includes.id_conflict(self, self.elements[eid], element, eid, file))
             return
         self.elements[eid] = element
         findings += [finding("warning", "sensitivity-attribute", w, file=file, element=eid) for w in sensitivity_warnings]
@@ -1084,76 +1082,26 @@ def resolve_schema_version(raw) -> tuple[dict, list[str], list[str]]:
     return version, [], []
 
 
-def include_alias(raw_path: str) -> str:
-    """The default alias of an include: its folder's name, or the parent's when the folder is called `architecture`."""
-    path = Path(raw_path)
-    stem = path.name if path.name.lower() not in ("architecture", "") else path.parent.name
-    return re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-") or "upstream"
+INCLUDES_SCRIPT = Path(__file__).resolve().parent / "aea_includes.py"  # v3.1 baseline includes: resolution, cycles, id conflicts, origin
 
 
-def resolve_includes(repository: Path, raw, findings: list, chain: tuple = (), seen: dict | None = None, via: str | None = None) -> list[dict]:
-    """manifest.yaml `includes:` resolved to upstream repositories, each {alias, path, declared, readonly, via, files}.
-    Paths are absolute or relative to the repository naming them; an included repository's own includes are followed
-    (`via` names the include that brought one in). The same repository reached twice is read once; a cycle is skipped
-    with an `include-cycle` warning. Nothing is ever written into an included repository."""
-    seen = {} if seen is None else seen
-    here = repository.resolve()
-    chain = chain or (here,)
-    source = MANIFEST_FILE if via is None else f"{via}{INCLUDE_SEPARATOR}{MANIFEST_FILE}"
-    if not isinstance(raw, list):
-        findings.append(finding("error", "schema", "`includes` must be a list of {path, alias?, readonly?}", file=source))
-        return []
-    resolved = []
-    for i, entry in enumerate(raw):
-        entry = {"path": entry} if isinstance(entry, str) else entry
-        if not isinstance(entry, dict):
-            findings.append(finding("error", "schema", f"includes[{i}] must be a mapping of path, alias and readonly", file=source))
-            continue
-        problems = [f"`{k}` is not an include key; use {', '.join(INCLUDE_KEYS)}" for k in entry if k not in INCLUDE_KEYS]
-        raw_path, alias, readonly = entry.get("path"), entry.get("alias"), entry.get("readonly", True)
-        if not isinstance(raw_path, str) or not raw_path.strip():
-            problems.append("`path` is required: the included repository's folder, absolute or relative to this one")
-        if alias is not None and not (isinstance(alias, str) and ID_PATTERN.match(alias)):
-            problems.append(f"`alias` {alias!r} must be kebab-case")
-        if not isinstance(readonly, bool):
-            problems.append("`readonly` must be true or false")
-        if problems:
-            findings.append(finding("error", "schema", f"includes[{i}]: " + "; ".join(problems), file=source))
-            continue
-        alias = alias or include_alias(raw_path)
-        target = Path(raw_path).expanduser()
-        target = (target if target.is_absolute() else repository / target).resolve()
-        if target in chain:
-            findings.append(finding("warning", "include-cycle", f"includes[{i}] (`{alias}`) leads back to {target}, which is already being read; skipped",
-                                    file=source))
-            continue
-        if target in seen:
-            continue  # reached twice (a diamond): read once
-        if not (target / "model").is_dir():
-            findings.append(finding("error", "include-missing", f"includes[{i}] (`{alias}`): no model folder at {target / 'model'}", file=source))
-            continue
-        if any(other["alias"] == alias for other in seen.values()):
-            findings.append(finding("error", "schema", f"includes[{i}]: alias `{alias}` is used by another include; give each a unique `alias`", file=source))
-            continue
-        try:
-            files = {p.stem: (load_yaml(p) or {}) for p in sorted((target / "model").glob("*.yaml"))}
-            manifest = load_yaml(target / MANIFEST_FILE) if (target / MANIFEST_FILE).is_file() else None
-        except InputError as exc:
-            findings.append(finding("error", "include-missing", f"includes[{i}] (`{alias}`): {exc}", file=source))
-            continue
-        include = {"alias": alias, "path": str(target), "declared": raw_path, "readonly": readonly, "files": files}
-        if via:
-            include["via"] = via
-        if isinstance(manifest, dict) and manifest.get("schema_version") is not None:
-            version, problems, _ = resolve_schema_version(manifest["schema_version"])
-            include["schema_version"] = version["value"]
-            for problem in problems:
-                findings.append(finding("error", "schema", f"include `{alias}` schema_version: {problem}", file=f"{alias}{INCLUDE_SEPARATOR}{MANIFEST_FILE}"))
-        seen[target] = include
-        resolved.append(include)
-        if isinstance(manifest, dict) and manifest.get("includes") is not None:
-            resolved += resolve_includes(target, manifest["includes"], findings, chain + (target,), seen, alias)
-    return resolved
+def load_includes_module():
+    """aea_includes.py beside this script, loaded once under the name `aea_includes` (it never imports this module)."""
+    if "aea_includes" in sys.modules and getattr(sys.modules["aea_includes"], "__file__", None) == str(INCLUDES_SCRIPT):
+        return sys.modules["aea_includes"]
+    spec = importlib.util.spec_from_file_location("aea_includes", INCLUDES_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# `includes:` resolution (the v2.0 `{path, alias, readonly}` shape and the v3.1 `{id, source, ref, scope, mode}` baseline
+# contract), DAG cycle detection, read-only id conflicts and `_origin` provenance live in aea_includes.py beside this
+# script; it reads this module's helpers through `bind`, never by importing it.
+aea_includes = load_includes_module()
+aea_includes.bind(globals())
+from aea_includes import include_alias, resolve_includes  # noqa: E402  (re-exports)
 
 
 def readonly_aliases(model: "Model") -> set[str]:
@@ -1180,6 +1128,7 @@ def includes_summary(model: "Model") -> list[dict] | None:
     out = []
     for inc in includes:
         entry = {k: inc[k] for k in ("alias", "path", "declared", "readonly", "via", "schema_version") if k in inc}
+        entry.update(aea_includes.contract_fields(inc))
         entry["elements"] = sum(1 for el in full.elements.values() if el.get("_included") == inc["alias"])
         entry["relationships"] = sum(1 for r in full.relationships if r.get("_included") == inc["alias"])
         out.append(entry)
