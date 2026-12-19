@@ -226,6 +226,7 @@ class PackSectionTest(GateTestCase):
             self.assertIn(expected, text)
 
     def test_cover_shows_a_relative_repository_path(self):
+        (self.repo.parent / ".git").mkdir(exist_ok=True)
         self.write(phase_d_model(), None)
         rc, result = self.run_cli("publish", "--repository", str(self.repo))
         self.assertEqual(rc, 0, result)
