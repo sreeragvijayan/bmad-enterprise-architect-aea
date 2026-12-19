@@ -84,7 +84,7 @@ class IngestFacadeTest(unittest.TestCase):
     def test_module_size_and_line_endings(self):
         raw = INGEST_SCRIPT.read_bytes()
         self.assertNotIn(b"\r", raw)
-        self.assertTrue(650 <= raw.count(b"\n") <= 850, raw.count(b"\n"))  # v2.6.0 slice 4 adds the reconciliation helpers; Stage 2.2 single-home merge and confirmed_by
+        self.assertTrue(650 <= raw.count(b"\n") <= 950, raw.count(b"\n"))  # v2.6.0 slice 4 adds the reconciliation helpers; Stage 2.2 single-home merge and confirmed_by; Stage 2.3 change-sets
         for path in (Path(aea_model.__file__), BMOD_TOML, Path(__file__), base.ROOT / "README.md"):
             self.assertNotIn(b"\r", path.read_bytes(), path)
 

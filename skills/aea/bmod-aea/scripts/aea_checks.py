@@ -99,9 +99,25 @@ def check_relationships(model: core.Model, pack: core.RulePack, phase: str | Non
                 continue
         allowed = pack.allowing_rule(s_type, rel["type"], t_type, source["_layer"])
         if allowed is None:
-            findings.append(core.finding("error", "not-in-rule-pack", f"{label}: {s_type} -[{rel['type']}]-> {t_type} is not in the rule pack; if it is a valid ArchiMate® 3.2 relationship, add it to the pack with its rationale and sign-off", file=file, relationship=label))
+            hint, allowed_types, reverse_types = _relationship_hint(pack, s_type, t_type, source["_layer"], target["_layer"])
+            findings.append(core.finding("error", "not-in-rule-pack", f"{label}: {s_type} -[{rel['type']}]-> {t_type} is not in the rule pack; if it is a valid ArchiMate® 3.2 relationship, add it to the pack with its rationale and sign-off. {hint}",
+                                         file=file, relationship=label, allowed_types=allowed_types, reverse_allowed_types=reverse_types or None))
         elif not core.settled(allowed):
             findings.append(core.finding("info", "unverified-rule", f"{label}: allowed by rule {allowed['id']}, not yet signed off ({allowed['rationale']})", file=file, relationship=label, rule_id=allowed["id"], unverified_rule=True))
+
+
+def _relationship_hint(pack: core.RulePack, s_type: str, t_type: str, s_layer: str, t_layer: str) -> tuple[str, list, list]:
+    """Stage 2.4: (hint text, allowed types source->target, allowed types target->source) for a `not-in-rule-pack` finding."""
+    allowed = pack.allowed_relationship_types(s_type, t_type, s_layer)
+    reverse = pack.allowed_relationship_types(t_type, s_type, t_layer)
+    if allowed:
+        return f"Allowed from {s_type} to {t_type}: {', '.join(allowed)}.", allowed, reverse
+    hint = f"No direct relationship from {s_type} to {t_type} is allowed by the rule pack;"
+    if reverse:
+        hint += f" check the direction ({t_type} to {s_type} allows: {', '.join(reverse)}) or connect them through an intermediate element."
+    else:
+        hint += " check the direction or connect them through an intermediate element."
+    return hint, allowed, reverse
 
 
 def value_stream_parents(model: core.Model, pack: core.RulePack) -> dict[str, str]:

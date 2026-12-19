@@ -68,7 +68,7 @@ Commands, each printing one JSON object on stdout:
             requests), to --out as a .md file or folder, default <repository>/handoff/. A Phase H change request
             (CR<n>) is open unless its status is implemented or rejected; a work package's handoff lists those it
             implements (`implemented by`) or that apply to (`applies to`) an element in its scope
-  ingest    --source <file.json|file.csv> [--dry-run] [--strict-contradictions]: discovery findings (elements, relationships, open questions)
+  ingest    --source <file.json|file.csv> [--dry-run] [--strict-contradictions] [--changeset-out <file.md>]: discovery findings (elements, relationships, open questions)
             merged into model/*.yaml with ids normalized or derived, duplicates by id or by type and name updated
             rather than added, and relationship ends resolved by id or name; the merged model must pass `check` or
             nothing is written. --dry-run prints the plan, a YAML diff and the check, and writes nothing
@@ -656,6 +656,10 @@ class RulePack:
                 continue
             return rule
         return None
+
+    def allowed_relationship_types(self, source_type: str, target_type: str, source_layer: str) -> list[str]:
+        """Stage 2.4: the relationship types the pack allows from `source_type` to `target_type` (sorted), for hints."""
+        return sorted(t for t in RELATIONSHIP_TYPES if self.allowing_rule(source_type, t, target_type, source_layer) is not None)
 
     def forbidding_rule(self, phase: str, source_type: str, rel_type: str, target_type: str):
         for rule in (self.phases.get(phase) or {}).get("forbidden", []):
@@ -2760,6 +2764,8 @@ def main(argv=None) -> int:
     ingest.add_argument("--dry-run", action="store_true", help="preview the additions, updates and duplicates with a YAML diff and the post-merge check; write nothing")
     ingest.add_argument("--strict-contradictions", action="store_true", help="v2.7: refuse the intake (exit 1, nothing written) when the source contradicts the model "
                         "on a high-signal fact (owner, lifecycle, trust_zone, criticality, data_classification, pii, sunset_date, time_quadrant; relationship basis, access, evidence)")
+    ingest.add_argument("--changeset-out", metavar="path.md", help="Stage 2.3: also write a reviewable Markdown change-set (fingerprints, counts, contradictions, "
+                        "warnings, provenance, YAML diff) to this file; works with --dry-run")
     archimate_import = sub.add_parser("import-archimate", help="merge an Open Group ArchiMate® Model Exchange File (3.0, 3.1 or 3.2) into model/*.yaml, checked against the rule pack")
     archimate_import.add_argument("source", metavar="path.xml", help="the exchange file, such as one `export --format archimate-xml` or Archi wrote")
     archimate_import.add_argument("--repository", required=True)

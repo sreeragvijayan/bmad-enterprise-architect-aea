@@ -32,6 +32,12 @@ updates a top-level field in place from an incoming `attributes.<field>` instead
 may carry `source_excerpt` and `extraction_confidence` (reported, never written). `plan_ingest` lists every disagreement with the model on a high-signal fact in `contradictions`, read through
 `core` from aea_contradictions.py; `apply_intake(..., fail_on_contradictions=True)` (`ingest --strict-contradictions`)
 refuses to write them. By default the merge is unchanged and the contradictions are only reported.
+
+Stage 2.3 persistent provenance: every write `apply_intake` makes also writes `changeset.json` into the snapshot folder
+(`_build_changeset`): the command prefix, UTC timestamp, source, model fingerprints before and after, changed files, summary,
+contradictions, warnings and the provenance (`source_excerpt`, `extraction_confidence`) of each added or updated entry, so the
+model files stay free of provenance. `ingest --changeset-out <file.md>` (dry run or not) writes the same as a reviewable
+Markdown report with the unified YAML diff (`_changeset_markdown`).
 """
 
 from __future__ import annotations
@@ -652,7 +658,8 @@ def plan_ingest(model: core.Model, pack: core.RulePack, data, label: str) -> dic
         held_rels.setdefault(relationship_signature(rel), rel)
         layer = by_id[s][0]
         layer_data(files, layer)["relationships"].append(rel)
-        plan["relationships_added"].append({"relationship": text, "layer": layer})
+        plan["relationships_added"].append({"relationship": text, "layer": layer,
+                                            **({"provenance": core.provenance_of(entry)} if core.provenance_of(entry) else {})})
         plan["changed"].add(layer)
     asked = {(q.get("about", "model"), str(q.get("question", "")).strip().casefold()) for data in files.values() if isinstance(data, dict)
              for q in (data.get("open_questions") or []) if isinstance(q, dict)}
@@ -744,8 +751,83 @@ def archive_model(repository: Path, prefix: str, now) -> Path:
     return folder
 
 
+def _changeset_provenance(result: dict) -> list[dict]:
+    """Stage 2.3: one entry per added or updated element and added relationship that carries provenance:
+    {kind, action, id | relationship, source_excerpt?, extraction_confidence?}."""
+    out = []
+    for key, kind, action in (("added", "element", "added"), ("updated", "element", "updated"), ("relationships_added", "relationship", "added")):
+        for entry in result.get(key) or []:
+            prov = entry.get("provenance") if isinstance(entry, dict) else None
+            if not prov:
+                continue
+            item = {"kind": kind, "action": action}
+            item.update({"id": entry["id"]} if "id" in entry else {"relationship": entry.get("relationship")})
+            if "incoming_excerpt" in prov:
+                item["source_excerpt"] = prov["incoming_excerpt"]
+            if "extraction_confidence" in prov:
+                item["extraction_confidence"] = prov["extraction_confidence"]
+            out.append(item)
+    return out
+
+
+def _build_changeset(prefix: str, now, result: dict, before_fingerprint: str, after_fingerprint: str) -> dict:
+    """Stage 2.3: the persistent change-set and provenance manifest written as changeset.json in the snapshot folder."""
+    changeset = {"prefix": prefix, "timestamp": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "source": result.get("source"),
+                 "before_fingerprint": before_fingerprint, "after_fingerprint": after_fingerprint,
+                 "changed_files": list(result.get("changed_files") or []), "summary": result.get("summary")}
+    if result.get("contradictions"):
+        changeset["contradictions"] = result["contradictions"]
+    if result.get("warnings"):
+        changeset["warnings"] = list(result["warnings"])
+    changeset["provenance"] = _changeset_provenance(result)
+    return changeset
+
+
+def _md_cell(value) -> str:
+    return " ".join(str(value).split()).replace("|", "\\|")
+
+
+def _changeset_markdown(changeset: dict, preview: dict, dry_run: bool) -> str:
+    """Stage 2.3: a concise, reviewable Markdown change-set: fingerprints, counts, contradictions, warnings, provenance, diff."""
+    lines = [f"# Change-set: {changeset.get('source') or 'intake'}", "",
+             f"- **Mode:** {'dry run (nothing written)' if dry_run else 'applied'}",
+             f"- **Command:** {changeset.get('prefix')}",
+             f"- **Generated:** {changeset.get('timestamp')}",
+             f"- **Source:** `{changeset.get('source')}`",
+             f"- **Model fingerprint before:** `{changeset.get('before_fingerprint')}`",
+             f"- **Model fingerprint after:** `{changeset.get('after_fingerprint')}`",
+             f"- **Changed files:** {', '.join(f'`{f}`' for f in changeset.get('changed_files') or []) or 'none'}", ""]
+    summary = changeset.get("summary") or {}
+    if summary:
+        lines += ["## Summary", "", "| Item | Count |", "| --- | ---: |"]
+        lines += [f"| {_md_cell(k.replace('_', ' '))} | {v} |" for k, v in summary.items()]
+        lines.append("")
+    if changeset.get("contradictions"):
+        lines += ["## Contradictions", ""]
+        for c in changeset["contradictions"]:
+            if isinstance(c, dict):
+                what = c.get("element_id") or f"{c.get('source')} -[{c.get('type')}]-> {c.get('target')}"
+                lines.append(f"- `{_md_cell(what)}` {_md_cell(c.get('field', ''))}: model `{_md_cell(c.get('existing_value'))}` vs source "
+                             f"`{_md_cell(c.get('incoming_value'))}`")
+            else:
+                lines.append(f"- {_md_cell(c)}")
+        lines.append("")
+    if changeset.get("warnings"):
+        lines += ["## Warnings", ""] + [f"- {_md_cell(w)}" for w in changeset["warnings"]] + [""]
+    provenance = [p for p in changeset.get("provenance") or [] if "source_excerpt" in p or "extraction_confidence" in p]
+    if provenance:
+        lines += ["## Provenance", "", "| Kind | Action | Item | Confidence | Source excerpt |", "| --- | --- | --- | --- | --- |"]
+        lines += [f"| {p['kind']} | {p['action']} | `{_md_cell(p.get('id') or p.get('relationship'))}` | {_md_cell(p.get('extraction_confidence', ''))} | "
+                  f"{_md_cell(p.get('source_excerpt', ''))} |" for p in provenance]
+        lines.append("")
+    lines += ["## YAML diff", ""]
+    diff = "".join(text for _, text in sorted((preview or {}).items()))
+    lines += (["```diff", diff.rstrip("\n"), "```"] if diff.strip() else ["No layer file changes."]) + [""]
+    return "\n".join(lines)
+
+
 def apply_intake(repository: Path, pack: core.RulePack, model: core.Model, plan: dict, dry_run: bool, prefix: str, result: dict, gates: bool = False,
-                 fail_on_contradictions: bool = False) -> int:
+                 fail_on_contradictions: bool = False, changeset_out=None) -> int:
     """Checks the merged model against the rule pack; writes the changed layer files (after archiving model/) unless it fails or
     this is a dry run. Fills in `result` and prints it. v2.7.0: a plan's `contradictions` are always reported; with
     `fail_on_contradictions` any of them refuses the intake (exit 1) and nothing is written."""
@@ -774,22 +856,35 @@ def apply_intake(repository: Path, pack: core.RulePack, model: core.Model, plan:
         result["findings"] = [f for f in after if f["severity"] == "error"]
         print(json.dumps(core.with_pack_warning(result, pack), indent=2, default=str))
         return 1
+    now = dt.datetime.now(dt.timezone.utc)
+    preview = yaml_preview(model.files, plan["files"], plan["changed"])
+    if pack.warning:  # Stage 2.2: the pack warning comes first; warnings the caller already put in `result` are kept
+        result["warnings"] = [pack.warning] + [w for w in result.get("warnings") or [] if w != pack.warning]
+    # Stage 2.3: provenance lives in the change-set (never in model/*.yaml); fingerprints pin the before/after model versions
+    changeset = _build_changeset(prefix, now, result, core.model_fingerprint(model), core.model_fingerprint(merged))
     if dry_run:
-        result["preview"] = yaml_preview(model.files, plan["files"], plan["changed"])
+        result["preview"] = preview
     elif plan["changed"]:
-        now = dt.datetime.now(dt.timezone.utc)
         try:
             folder = archive_model(repository, prefix, now)
             for layer in sorted(plan["changed"]):
                 (repository / "model" / f"{layer}.yaml").write_text(core.dump_yaml(plan["files"][layer]), encoding="utf-8", newline="\n")
+            (folder / "changeset.json").write_text(json.dumps(changeset, indent=2, default=str) + "\n", encoding="utf-8", newline="\n")
         except OSError as exc:
             raise core.InputError(f"cannot write the {prefix.split('-', 1)[1]} into {repository / 'model'}: {exc}") from exc
         result["snapshot"] = str(folder)
+        result["changeset"] = str(folder / "changeset.json")
         result["notice"] = "rewritten layer files are re-serialized: YAML comments in them are not kept (the originals are in the snapshot folder)"
     else:
         result["notice"] = "nothing to change: every entry is already in the model; nothing was written"
-    if pack.warning:  # Stage 2.2: the pack warning comes first; warnings the caller already put in `result` are kept
-        result["warnings"] = [pack.warning] + [w for w in result.get("warnings") or [] if w != pack.warning]
+    if changeset_out:
+        out = Path(changeset_out)
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(_changeset_markdown(changeset, preview, dry_run), encoding="utf-8", newline="\n")
+        except OSError as exc:
+            raise core.InputError(f"cannot write the change-set to {out}: {exc}") from exc
+        result["changeset_markdown"] = str(out)
     print(json.dumps(result, indent=2, default=str))
     return 0
 
@@ -813,4 +908,5 @@ def run_ingest(args) -> int:
                                       "relationships_added", "relationships_skipped", "open_questions_added", "open_questions_skipped")},
               **({"warnings": list(plan["warnings"])} if plan["warnings"] else {})}
     return apply_intake(repository, pack, model, plan, args.dry_run, "pre-ingest", result,
-                        fail_on_contradictions=bool(getattr(args, "strict_contradictions", False)))
+                        fail_on_contradictions=bool(getattr(args, "strict_contradictions", False)),
+                        changeset_out=getattr(args, "changeset_out", None))
