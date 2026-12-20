@@ -109,7 +109,7 @@ class ViewsFacadeTest(unittest.TestCase):
         bmod = tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]
         self.assertIn("scripts/aea_views.py", bmod["scripts"])
         self.assertEqual(bmod["scripts"].index("scripts/aea_views.py"), bmod["scripts"].index("scripts/aea_opmodel.py") + 1)
-        self.assertEqual(bmod["version"], "3.1.0")
+        self.assertEqual(bmod["version"], "3.1.1")
 
     def test_trademark_wording(self):
         text = VIEWS_SCRIPT.read_text(encoding="utf-8")

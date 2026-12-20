@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.1.1 - 2026-12-20
+
+Lossless ArchiMate® 3.2 XML round-trips and a BMad return-receipt guide: `export --format archimate-xml` and `import-archimate` now carry the model-level lists and the top-level sensitivity keys they used to leave behind, and a short guide shows teams how to make BMad's delivery agents report decisions back without policing their sessions. A model without `processes:`, `adrs:`, `open_questions:` or a top-level `pii` / `data_classification` exports byte for byte as in 3.1.0.
+
+- **Lossless exchange for `processes:`, `adrs:` and `open_questions:`.** `export --format archimate-xml` writes each list as deterministic JSON in `<properties>` on `<model>` (`aea.processes`, `aea.adrs`, `aea.open_questions`), each record tagged with the layer file that held it. `import-archimate` merges them back by `id` (an open question without one by `about` and `question`): added, updated in place or skipped when unchanged, and reported as `processes_added`, `adrs_updated` and so on. An export imported into an empty repository now comes back with its ADRs, processes and open questions.
+- **Top-level `pii` and `data_classification` round-trip.** Both join the governance keys written as typed properties and restored top level or under `attributes`, as the model held them, on elements and relationships.
+- **Clean omission.** Each property is written only when the model holds it, so existing exports stay byte-identical.
+- **BMad return-receipt guide.** The new `docs/bmad-return-receipt-guide.md` explains the `## Return receipt (ingest-decision)` section and `base_model_fingerprint` that `handoff` and the guardrails pack already write, gives a copy-paste post-session instruction block for Winston, Amelia, Mary and John to emit a `receipt.yaml` when they create an ADR, close a work package or request a dispensation, and shows the two-step `ingest-decision --dry-run` then `ingest-decision` verification.
+- No rule pack change (still 0.9.0). No new scripts in `bmod.toml`.
+- Docs: README (guide link, release link, test count), the CLI reference (exchange boundaries, `export` and `import-archimate`, known limits) and the v3.1.1 release notes.
+- **Packaging:** module version 3.1.1 in `bmod.toml` (also the SARIF tool version for `pr-check` and `preflight`; the SARIF format itself stays 2.1.0).
+- Tests: 1733 in all, including `test_aea_xml_roundtrip_v311.py`.
+
 ## 3.1.0 - 2026-12-19
 
 Federated baselines and time-bound dispensations: an initiative repository can read a versioned, read-only enterprise baseline (from a folder or a pinned git revision), every element it reads carries where it came from, and a finding the repository has to live with for a while can be accepted by name, owner and expiry date instead of being ignored. A v3.0 repository loads, checks and exports as before: a repository with neither `includes:` nor `dispensations:` gives byte-identical `check`, `pr-check` and `publish` output.

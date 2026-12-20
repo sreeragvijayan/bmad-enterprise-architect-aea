@@ -101,7 +101,7 @@ class FacadeTest(unittest.TestCase):
     def test_bmod_toml_ships_the_script_at_2_1_0(self):
         bmod = tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]
         self.assertIn("scripts/aea_process.py", bmod["scripts"])
-        self.assertEqual(bmod["version"], "3.1.0")
+        self.assertEqual(bmod["version"], "3.1.1")
 
     def test_trademark_wording(self):
         schema = SCHEMA.read_text(encoding="utf-8")

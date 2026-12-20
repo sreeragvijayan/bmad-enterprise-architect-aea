@@ -130,7 +130,7 @@ class ChecksFacadeTest(unittest.TestCase):
         bmod = tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]
         self.assertIn("scripts/aea_checks.py", bmod["scripts"])
         self.assertEqual(bmod["scripts"].index("scripts/aea_checks.py"), bmod["scripts"].index("scripts/aea_views.py") + 1)
-        self.assertEqual(bmod["version"], "3.1.0")
+        self.assertEqual(bmod["version"], "3.1.1")
 
     def test_cli_reference_lists_the_module(self):
         # the sibling module table moved from README.md to docs/cli-reference.md in v3.0.0

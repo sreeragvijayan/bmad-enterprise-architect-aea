@@ -87,7 +87,7 @@ class PreflightFacadeTest(unittest.TestCase):
     def test_registered_in_bmod_toml_at_2_4_0(self):
         toml = (base.ROOT / "skills" / "aea" / "bmod-aea" / "bmod.toml").read_text(encoding="utf-8")
         self.assertIn('"scripts/aea_decision.py", "scripts/aea_preflight.py"', toml)
-        self.assertIn('version = "3.1.0"', toml)
+        self.assertIn('version = "3.1.1"', toml)
         self.assertIn("`preflight --target", toml)
         self.assertIn("TOGAF®", toml)
         self.assertIn("not affiliated with The Open Group", toml)
