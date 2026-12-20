@@ -787,7 +787,7 @@ def _md_cell(value) -> str:
     return " ".join(str(value).split()).replace("|", "\\|")
 
 
-def _changeset_markdown(changeset: dict, preview: dict, dry_run: bool) -> str:
+def _changeset_markdown(changeset: dict, preview: dict, dry_run: bool, extra_lines=None) -> str:
     """Stage 2.3: a concise, reviewable Markdown change-set: fingerprints, counts, contradictions, warnings, provenance, diff."""
     lines = [f"# Change-set: {changeset.get('source') or 'intake'}", "",
              f"- **Mode:** {'dry run (nothing written)' if dry_run else 'applied'}",
@@ -820,6 +820,7 @@ def _changeset_markdown(changeset: dict, preview: dict, dry_run: bool) -> str:
         lines += [f"| {p['kind']} | {p['action']} | `{_md_cell(p.get('id') or p.get('relationship'))}` | {_md_cell(p.get('extraction_confidence', ''))} | "
                   f"{_md_cell(p.get('source_excerpt', ''))} |" for p in provenance]
         lines.append("")
+    lines += list(extra_lines or [])  # v3.1.3: caller-formatted sections, such as `## Receipt changes` from ingest-decision
     lines += ["## YAML diff", ""]
     diff = "".join(text for _, text in sorted((preview or {}).items()))
     lines += (["```diff", diff.rstrip("\n"), "```"] if diff.strip() else ["No layer file changes."]) + [""]
@@ -827,7 +828,7 @@ def _changeset_markdown(changeset: dict, preview: dict, dry_run: bool) -> str:
 
 
 def apply_intake(repository: Path, pack: core.RulePack, model: core.Model, plan: dict, dry_run: bool, prefix: str, result: dict, gates: bool = False,
-                 fail_on_contradictions: bool = False, changeset_out=None) -> int:
+                 fail_on_contradictions: bool = False, changeset_out=None, changeset_lines=None) -> int:
     """Checks the merged model against the rule pack; writes the changed layer files (after archiving model/) unless it fails or
     this is a dry run. Fills in `result` and prints it. v2.7.0: a plan's `contradictions` are always reported; with
     `fail_on_contradictions` any of them refuses the intake (exit 1) and nothing is written."""
@@ -881,7 +882,7 @@ def apply_intake(repository: Path, pack: core.RulePack, model: core.Model, plan:
         out = Path(changeset_out)
         try:
             out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(_changeset_markdown(changeset, preview, dry_run), encoding="utf-8", newline="\n")
+            out.write_text(_changeset_markdown(changeset, preview, dry_run, changeset_lines), encoding="utf-8", newline="\n")
         except OSError as exc:
             raise core.InputError(f"cannot write the change-set to {out}: {exc}") from exc
         result["changeset_markdown"] = str(out)

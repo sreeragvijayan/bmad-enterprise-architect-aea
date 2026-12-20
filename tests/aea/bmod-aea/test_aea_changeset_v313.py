@@ -1,0 +1,215 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml>=6.0.2,<7"]
+# ///
+"""Tests for v3.1.3 slice 1: `--changeset-out <file.md>` on `ingest-decision` and `import-archimate`.
+
+1. `ingest-decision --changeset-out` (dry run or applied) writes the Markdown change-set with a `## Receipt changes`
+   section above `## YAML diff`, naming the ADRs, waivers, building block selections, work package status changes,
+   relationships and closed questions of the receipt.
+2. `import-archimate --changeset-out` (dry run or applied) writes the Markdown change-set, with no `## Receipt changes`.
+3. Without `--changeset-out` stdout, stderr and the exit code are as before: the only difference the flag makes to
+   stdout is the added `changeset_markdown` key.
+4. LF line endings on the files changed and the size guards of aea_ingest.py and aea_receipts.py.
+Run: .venv/Scripts/python.exe -m unittest discover -s tests/aea/bmod-aea -p test_aea_changeset_v313.py"""
+
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_aea_model as base  # noqa: E402
+from test_aea_handoff_ingest import RECEIPT, IntakeMixin, model_bytes, principled_model  # noqa: E402
+from test_aea_publish import PublishTestCase  # noqa: E402
+
+aea_model = base.aea_model
+SCRIPTS = Path(aea_model.__file__).resolve().parent
+
+
+def raw_cli(*argv):
+    """Runs the CLI and returns (exit code, raw stdout, raw stderr)."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = aea_model.main(list(argv))
+    return code, out.getvalue(), err.getvalue()
+
+
+def section(text: str, heading: str) -> str:
+    start = text.index(heading)
+    end = text.find("\n## ", start + len(heading))
+    return text[start:end if end != -1 else len(text)]
+
+
+class DecisionChangesetMarkdownTest(IntakeMixin, PublishTestCase):
+    def setUp(self):
+        PublishTestCase.setUp(self)
+        self.write(principled_model())
+
+    def decide(self, *extra):
+        return self.ingest(RECEIPT, *extra, name="receipt.yaml", command="ingest-decision")
+
+    def test_dry_run_writes_markdown_with_receipt_changes_and_nothing_to_the_model(self):
+        before_bytes = model_bytes(self.repo)
+        _, model, _ = aea_model.load(str(self.repo), None)
+        before = aea_model.model_fingerprint(model)
+        out = Path(self.tmp.name) / "review" / "receipt.md"
+        result = self.decide("--dry-run", "--changeset-out", str(out))
+        self.assertEqual(Path(result["changeset_markdown"]), out)
+        self.assertEqual(model_bytes(self.repo), before_bytes)
+        self.assertFalse((self.repo / "history").exists())
+        text = out.read_text(encoding="utf-8")
+        self.assertNotIn("\r", out.read_bytes().decode("utf-8"))
+        self.assertIn("dry run (nothing written)", text)
+        self.assertIn("- **Command:** pre-decision", text)
+        self.assertIn(f"**Model fingerprint before:** `{before}`", text)
+        self.assertRegex(text, r"\*\*Model fingerprint after:\*\* `[0-9a-f]{12}`")
+        self.assertIn("## Summary", text)
+        self.assertIn("| records added | 3 |", text)
+        self.assertIn("## YAML diff", text)
+        self.assertIn("```diff", text)
+        self.assertLess(text.index("## Summary"), text.index("## Receipt changes"))
+        self.assertLess(text.index("## Receipt changes"), text.index("## YAML diff"))
+        changes = section(text, "## Receipt changes")
+        self.assertIn("### Records added", changes)
+        self.assertIn("- `ADR1` (Architecture decisions): Event-driven KYC verdicts", changes)
+        self.assertIn("`con-sbb-identity-provider-selection` (", changes)
+        self.assertIn(", SBB1): Identity provider selection", changes)
+        self.assertIn("`con-waiver-manual-kyc-fallback` (", changes)
+        self.assertIn(", DS4): Manual KYC fallback [approved]", changes)
+        self.assertIn("### Relationships added", changes)
+        self.assertIn("-[association:", changes)
+        self.assertIn("### Work package status", changes)
+        self.assertIn("- `wp-kyc`: unset -> in_progress", changes)
+        self.assertIn("### Questions closed", changes)
+        self.assertIn("- `cap-kyc`: Is KYC owned centrally? - Yes, by Group Operations.", changes)
+
+    def test_applied_run_writes_markdown_in_applied_mode(self):
+        out = Path(self.tmp.name) / "receipt.md"
+        result = self.decide("--changeset-out", str(out))
+        self.assertIn("snapshot", result)
+        changeset = json.loads(Path(result["changeset"]).read_text(encoding="utf-8"))
+        text = out.read_text(encoding="utf-8")
+        self.assertIn("- **Mode:** applied", text)
+        self.assertIn(f"`{changeset['before_fingerprint']}`", text)
+        self.assertIn(f"`{changeset['after_fingerprint']}`", text)
+        self.assertIn("## Receipt changes", text)
+        self.assertIn("`ADR1`", section(text, "## Receipt changes"))
+        self.assertEqual(on_disk_adr_ids(self.repo), ["ADR1"])
+
+    def test_receipt_with_no_changes_omits_the_section(self):
+        self.decide()
+        out = Path(self.tmp.name) / "again.md"
+        noop = {"from": "sa", "by": "Winston", "date": "2026-12-12", "work_packages": [{"id": "wp-kyc", "status": "in_progress"}]}
+        result = self.ingest(noop, "--dry-run", "--changeset-out", str(out), name="noop.yaml", command="ingest-decision")
+        self.assertEqual(result["summary"], {"records_added": 0, "records_updated": 0, "relationships_added": 0, "work_packages": 0,
+                                             "questions_closed": 0, "unchanged": 1})
+        text = out.read_text(encoding="utf-8")
+        self.assertNotIn("## Receipt changes", text)
+        self.assertIn("## YAML diff", text)
+
+    def test_without_changeset_out_stdout_stderr_and_exit_code_are_unchanged(self):
+        args = ["ingest-decision", "--repository", str(self.repo), "--source", str(self.source(RECEIPT, "receipt.yaml")), "--dry-run"]
+        code, out, err = raw_cli(*args)
+        self.assertEqual(code, 0)
+        plain = json.loads(out)
+        self.assertNotIn("changeset_markdown", plain)
+        self.assertEqual(out, json.dumps(plain, indent=2, default=str) + "\n")
+        md = Path(self.tmp.name) / "receipt.md"
+        code2, out2, err2 = raw_cli(*args, "--changeset-out", str(md))
+        self.assertEqual((code2, err2), (code, err))
+        flagged = json.loads(out2)
+        self.assertEqual(flagged.pop("changeset_markdown"), str(md))
+        self.assertEqual(json.dumps(flagged, indent=2, default=str) + "\n", out)
+
+
+def on_disk_adr_ids(repo: Path) -> list:
+    from test_aea_handoff_ingest import on_disk
+    return [a["id"] for a in on_disk(repo)["motivation"].get("adrs") or []]
+
+
+class ImportArchimateChangesetMarkdownTest(unittest.TestCase):
+    write = base.AeaModelTest.write
+    run_cli = base.AeaModelTest.run_cli
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name) / "a"
+        self.repo.mkdir()
+        self.write(base.valid_model())
+        code, result = self.run_cli("export", "--repository", str(self.repo), "--format", "archimate-xml")
+        self.assertEqual(code, 0, result)
+        exported = self.repo / "exports" / "archimate-model.xml"
+        text = exported.read_text(encoding="utf-8")
+        self.assertIn(">Identity Verification<", text)
+        self.xml = Path(self.tmp.name) / "renamed.xml"
+        self.xml.write_text(text.replace(">Identity Verification<", ">Identity Verification Service<"), encoding="utf-8", newline="\n")
+
+    def test_dry_run_writes_markdown_and_nothing_to_the_model(self):
+        before = model_bytes(self.repo)
+        out = Path(self.tmp.name) / "review" / "import.md"
+        code, result = self.run_cli("import-archimate", str(self.xml), "--repository", str(self.repo), "--dry-run", "--changeset-out", str(out))
+        self.assertEqual(code, 0, result)
+        self.assertEqual(Path(result["changeset_markdown"]), out)
+        self.assertEqual(model_bytes(self.repo), before)
+        self.assertFalse((self.repo / "history").exists())
+        text = out.read_text(encoding="utf-8")
+        self.assertIn("dry run (nothing written)", text)
+        self.assertIn("- **Command:** pre-import-archimate", text)
+        self.assertIn("## Summary", text)
+        self.assertIn("| elements updated | 1 |", text)
+        self.assertIn("+    name: Identity Verification Service", text)
+        self.assertNotIn("## Receipt changes", text)
+
+    def test_applied_run_writes_markdown_in_applied_mode(self):
+        out = Path(self.tmp.name) / "import.md"
+        code, result = self.run_cli("import-archimate", str(self.xml), "--repository", str(self.repo), "--changeset-out", str(out))
+        self.assertEqual(code, 0, result)
+        self.assertIn("snapshot", result)
+        text = out.read_text(encoding="utf-8")
+        self.assertIn("- **Mode:** applied", text)
+        self.assertIn("## YAML diff", text)
+        self.assertNotIn("## Receipt changes", text)
+        changeset = json.loads(Path(result["changeset"]).read_text(encoding="utf-8"))
+        self.assertIn(f"`{changeset['after_fingerprint']}`", text)
+
+    def test_without_changeset_out_stdout_stderr_and_exit_code_are_unchanged(self):
+        args = ["import-archimate", str(self.xml), "--repository", str(self.repo), "--dry-run"]
+        code, out, err = raw_cli(*args)
+        self.assertEqual(code, 0)
+        plain = json.loads(out)
+        self.assertNotIn("changeset_markdown", plain)
+        md = Path(self.tmp.name) / "import.md"
+        code2, out2, err2 = raw_cli(*args, "--changeset-out", str(md))
+        self.assertEqual((code2, err2), (code, err))
+        flagged = json.loads(out2)
+        self.assertEqual(flagged.pop("changeset_markdown"), str(md))
+        self.assertEqual(json.dumps(flagged, indent=2, default=str) + "\n", out)
+
+
+class IngestChangesetUnaffectedTest(unittest.TestCase):
+    def test_ingest_markdown_has_no_receipt_changes(self):
+        md = aea_model.aea_ingest._changeset_markdown({"source": "x", "summary": {"elements_added": 1}}, {}, True)
+        self.assertNotIn("## Receipt changes", md)
+        self.assertEqual(md, aea_model.aea_ingest._changeset_markdown({"source": "x", "summary": {"elements_added": 1}}, {}, True, None))
+
+
+class FilesTest(unittest.TestCase):
+    def test_line_endings_and_size_guards(self):
+        for name in ("aea_model.py", "aea_ingest.py", "aea_receipts.py", "aea_xml.py"):
+            self.assertNotIn(b"\r", (SCRIPTS / name).read_bytes(), name)
+        self.assertNotIn(b"\r", Path(__file__).read_bytes())
+        self.assertLessEqual((SCRIPTS / "aea_ingest.py").read_bytes().count(b"\n"), 950)
+        self.assertLessEqual((SCRIPTS / "aea_receipts.py").read_bytes().count(b"\n"), 650)
+
+    def test_cli_parsers_accept_changeset_out(self):
+        for command in ("ingest", "ingest-decision", "import-archimate"):
+            self.assertIn("--changeset-out", aea_model.__doc__.split(f"  {command} ", 1)[1].split("\n", 1)[0], command)
+
+
+if __name__ == "__main__":
+    unittest.main()

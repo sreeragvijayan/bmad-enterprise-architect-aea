@@ -563,6 +563,31 @@ def plan_decisions(model: core.Model, pack: core.RulePack, data, label: str, tod
     return plan
 
 
+def _md(value) -> str:
+    return " ".join(str(value).split()).replace("|", "\\|").replace("`", "'")
+
+
+def _receipt_changes_markdown(plan: dict) -> list[str]:
+    """v3.1.3: the `## Receipt changes` section of an `ingest-decision --changeset-out` Markdown change-set: the records added
+    and updated (ADRs, building block selections, waivers, change requests), relationships added, work package status
+    changes and questions closed, so a reviewer need not read the YAML diff. Empty when the receipt changes nothing."""
+    lines = []
+    for title, items, fmt in (
+            ("Records added", plan.get("records_added"), lambda r: f"`{_md(r['id'])}` ({_md(r.get('section'))}"
+             + (f", {_md(r['ref'])}" if r.get("ref") and r.get("ref") != r["id"] else "") + f"): {_md(r.get('name'))}"
+             + (f" [{_md(r['status'])}]" if r.get("status") else "")),
+            ("Records updated", plan.get("records_updated"), lambda r: f"`{_md(r['id'])}` ({_md(r.get('section'))}): "
+             + (", ".join(f"`{_md(k)}`" for k in sorted(r.get("changes") or {})) or "links only")),
+            ("Relationships added", plan.get("relationships_added"), lambda r: f"`{_md(r.get('relationship'))}`"),
+            ("Work package status", plan.get("work_packages"), lambda w: f"`{_md(w['id'])}`: {_md(w.get('from') or 'unset')} -> {_md(w.get('to'))}"
+             + (f" ({_md(w['note'])})" if w.get("note") else "")),
+            ("Questions closed", plan.get("questions_closed"), lambda q: f"`{_md(q.get('about'))}`: {_md(q.get('question'))}"
+             + (f" (via `{_md(q['change_request'])}`)" if q.get("change_request") else "") + (f" - {_md(q['answer'])}" if q.get("answer") else ""))):
+        if items:
+            lines += [f"### {title}", ""] + [f"- {fmt(item)}" for item in items] + [""]
+    return ["## Receipt changes", ""] + lines if lines else []
+
+
 def run_ingest_decision(args) -> int:
     import datetime as dt
     import sys
@@ -593,4 +618,6 @@ def run_ingest_decision(args) -> int:
                                        "stale": receipt_fingerprint(data) != core.model_fingerprint(model)}
     if plan["warnings"]:
         result["warnings"] = plan["warnings"]
-    return core.apply_intake(repository, pack, model, plan, args.dry_run, "pre-decision", result, gates=True)
+    changeset_out = getattr(args, "changeset_out", None)
+    return core.apply_intake(repository, pack, model, plan, args.dry_run, "pre-decision", result, gates=True, changeset_out=changeset_out,
+                             changeset_lines=_receipt_changes_markdown(plan) if changeset_out else None)

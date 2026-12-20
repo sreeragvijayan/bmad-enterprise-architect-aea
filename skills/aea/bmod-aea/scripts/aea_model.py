@@ -72,7 +72,7 @@ Commands, each printing one JSON object on stdout:
             merged into model/*.yaml with ids normalized or derived, duplicates by id or by type and name updated
             rather than added, and relationship ends resolved by id or name; the merged model must pass `check` or
             nothing is written. --dry-run prints the plan, a YAML diff and the check, and writes nothing
-  import-archimate  <path.xml> [--dry-run]: an Open Group ArchiMate® Model Exchange File (3.0, 3.1 or 3.2 namespace), such
+  import-archimate  <path.xml> [--dry-run] [--changeset-out <file.md>]: an Open Group ArchiMate® Model Exchange File (3.0, 3.1 or 3.2 namespace), such
             as `export --format archimate-xml` or Archi writes, merged into model/*.yaml like `ingest`: each element is routed
             to the layer file of its TOGAF® entity (the `togaf_entity` property when the rule pack maps it to the element's
             ArchiMate® type, else the first entity the pack maps to that type) and matched by id (an `id-` prefix dropped)
@@ -83,7 +83,7 @@ Commands, each printing one JSON object on stdout:
             exits 2; element types the pack cannot map, and relationships to them, are skipped and listed. The merged model
             must pass `check` or nothing is written; model/ is archived to history/pre-import-archimate-<timestamp>/ first.
             --dry-run prints the plan, a YAML diff and the check, and writes nothing
-  ingest-decision  --source <file.json|file.yaml> [--dry-run] [--allow-stale]: a return receipt from Winston (sa), Sofia (po) or the
+  ingest-decision  --source <file.json|file.yaml> [--dry-run] [--allow-stale] [--changeset-out <file.md>]: a return receipt from Winston (sa), Sofia (po) or the
             review board (arb): ADRs and building block selections, waivers with expiries, work package status
             (planned -> in_progress -> completed) and closed open questions, written as Phase G governance records,
             and change requests ({id, title, kind: incremental | targeted_update | new_cycle, status: raised |
@@ -2784,6 +2784,8 @@ def main(argv=None) -> int:
     archimate_import.add_argument("--repository", required=True)
     archimate_import.add_argument("--rule-pack")
     archimate_import.add_argument("--dry-run", action="store_true", help="preview the additions and updates with a YAML diff and the post-merge check; write nothing")
+    archimate_import.add_argument("--changeset-out", metavar="path.md", help="v3.1.3: also write a reviewable Markdown change-set (fingerprints, counts, "
+                                  "warnings, YAML diff) to this file; works with --dry-run")
     decision = sub.add_parser("ingest-decision", help="import a return receipt (ADRs, building block selections, waivers, change requests, work package status, closed questions) from Winston, Sofia or the review board")
     decision.add_argument("--repository", required=True)
     decision.add_argument("--rule-pack")
@@ -2791,6 +2793,8 @@ def main(argv=None) -> int:
     decision.add_argument("--dry-run", action="store_true", help="preview the records and status changes with a YAML diff, the post-merge check and gate readiness; write nothing")
     decision.add_argument("--allow-stale", action="store_true", help="apply a receipt whose base_model_fingerprint names an older model version, "
                           "with a warning; only after checking its decisions still hold against the current model")
+    decision.add_argument("--changeset-out", metavar="path.md", help="v3.1.3: also write a reviewable Markdown change-set (fingerprints, counts, "
+                          "receipt changes, warnings, YAML diff) to this file; works with --dry-run")
     trace = sub.add_parser("trace", help="line a Phase A Architecture Vision up with the model")
     trace.add_argument("--repository", required=True)
     trace.add_argument("--rule-pack")

@@ -709,4 +709,5 @@ def run_import_archimate(args) -> int:
     result = {"ok": True, "dry_run": bool(args.dry_run), "source": str(source), "namespace": ns,
               "summary": {("elements_" + k if k in ("added", "updated", "unchanged", "skipped") else k): len(plan[k]) for k in lists},
               **{k: plan[k] for k in lists}}
-    return core.apply_intake(repository, pack, model, plan, args.dry_run, "pre-import-archimate", result)
+    return core.apply_intake(repository, pack, model, plan, args.dry_run, "pre-import-archimate", result,
+                             changeset_out=getattr(args, "changeset_out", None))
