@@ -334,7 +334,7 @@ class AuditFacadeTest(unittest.TestCase):
     def test_module_size_and_line_endings(self):
         raw = AUDIT_SCRIPT.read_bytes()
         self.assertNotIn(b"\r", raw)
-        self.assertTrue(300 <= raw.count(b"\n") <= 600, raw.count(b"\n"))
+        self.assertTrue(300 <= raw.count(b"\n") < 800, raw.count(b"\n"))  # v3.1.x SARIF ingestion: budget under 800
         for path in (Path(aea_model.__file__), BMOD_TOML, Path(__file__)):
             self.assertNotIn(b"\r", path.read_bytes(), path)
 

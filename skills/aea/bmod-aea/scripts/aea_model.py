@@ -2690,6 +2690,7 @@ from aea_audit import (  # noqa: E402  (re-exports)
     AUDIT_ALIAS_KEYS, AR_REF, ELEMENT_REF, ZONE_DECL, CONTRACT_SNIFF, PCI_WORDS, UNENCRYPTED, RESTRICTED_ZONE_WORDS,
     audit_key, service_keys, element_keys, attribute_strings, read_small, manifest_service_name, compose_services,
     scan_artifact, scan_workspace, restricted_zone, audit_finding, audit, audit_markdown, audit_text, run_audit,
+    SARIF_LEVELS, SARIF_CATEGORIES, SARIF_PATH_KEYS, load_sarif, sarif_results, sarif_findings,
 )
 
 
@@ -2867,6 +2868,7 @@ def main(argv=None) -> int:
     audit.add_argument("--initiative", help=INITIATIVE_HELP + "; names and zones are still matched against the whole repository")
     audit.add_argument("--format", default="json", choices=list(AUDIT_FORMATS), help="json (the default), text or md")
     audit.add_argument("--out", help="write the report to this file; stdout then carries a short JSON summary")
+    audit.add_argument("--sarif", action="append", default=None, metavar="FILE", help="a SARIF 2.1.0 file (Semgrep, CodeQL...) whose results are mapped to model elements and trust zones; repeatable")
     promote = sub.add_parser("promote", help="make delivered target elements the new baseline: clear `gap: new | enhanced`, remove `gap: eliminated` elements and their relationships, after archiving the model")
     promote.add_argument("--repository", required=True)
     promote.add_argument("--rule-pack")

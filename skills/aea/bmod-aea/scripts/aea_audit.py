@@ -6,6 +6,9 @@ history/ and views/) for service manifests, Dockerfiles and compose files, OpenA
 infrastructure-as-code; `audit` compares what it found with the model and returns findings in five categories
 (AUDIT_CATEGORIES): `unmodeled-service`, `contract-drift`, `iac-drift`, `trust-zone-violation` and
 `stale-work-package`; `audit_markdown` and `audit_text` render the result and `run_audit` is the `audit` command.
+With `--sarif` (repeatable), `load_sarif` and `sarif_findings` add SARIF 2.1.0 results from Semgrep, CodeQL or any
+other analyzer, each mapped by file path to a model element and its trust zone (`sarif-finding`,
+`sarif-restricted-zone`). Only the SARIF JSON is read; no source code is parsed.
 
 Extracted from aea_model.py in v2.5.0 without a change in behaviour. `core` is the aea_model namespace (its helper
 functions and constants), bound once by `bind` so this module never imports aea_model. aea_model re-exports every
@@ -21,6 +24,7 @@ import sys
 import tomllib
 from collections import Counter, defaultdict
 from pathlib import Path
+from urllib.parse import unquote
 
 import yaml
 
@@ -251,6 +255,11 @@ def audit_finding(severity: str, category: str, message: str, **where) -> dict:
     return core.finding(severity, category, message, category=category, **where)
 
 
+def sensitive_zone_keys(whole, zones: dict) -> set[str]:
+    """The zones holding an element whose sensitivity names cardholder data: restricted whatever they are called."""
+    return {audit_key(zones[e][0]) for e, el in whole.elements.items() if e in zones and PCI_WORDS.search(core.sensitivity([el]) or "")}
+
+
 def audit(model: core.Model, pack: core.RulePack, scan: dict) -> list[dict]:
     """Drift between the model and the workspace: services nothing models, contract and IaC references and zones the
     model does not hold, trust-zone boundaries the artifacts cross or contradict, and Work Packages whose status the
@@ -274,7 +283,7 @@ def audit(model: core.Model, pack: core.RulePack, scan: dict) -> list[dict]:
     zones = core.element_zones(whole, pack)
     crossings = core.trust_zone_crossings(whole, pack)
     zone_names = {audit_key(z) for z, _ in zones.values()} | {audit_key(z) for z in crossings["zones"]}
-    sensitive_zones = {audit_key(zones[e][0]) for e, el in whole.elements.items() if e in zones and PCI_WORDS.search(core.sensitivity([el]) or "")}
+    sensitive_zones = sensitive_zone_keys(whole, zones)
     crossing_of = {}
     for c in crossings["crossings"]:
         crossing_of.setdefault(frozenset((c["source"], c["target"])), c)
@@ -378,14 +387,174 @@ def audit(model: core.Model, pack: core.RulePack, scan: dict) -> list[dict]:
     return sorted(unique.values(), key=lambda f: (order[f["category"]], f["severity"] != "error", f.get("path", ""), f["message"]))
 
 
+# ---------------------------------------------------------------- SARIF 2.1.0 ingestion
+
+SARIF_LEVELS = {"error": "error", "warning": "warning", "note": "info", "none": "info"}  # anything else: warning
+SARIF_CATEGORIES = {"sarif-restricted-zone": "SARIF findings in restricted zones", "sarif-finding": "SARIF findings"}
+SARIF_PATH_KEYS = ("path", "paths", "repo_path", "code_paths")  # element attributes naming the code it owns
+SEVERITY_ORDER = {"error": 0, "warning": 1, "info": 2}
+
+
+def dig(value, *keys):
+    """value[k1][k2]... through dicts (str keys) and lists (int keys), None where a step is missing."""
+    for key in keys:
+        if isinstance(key, int):
+            value = value[key] if isinstance(value, list) and 0 <= key < len(value) else None
+        else:
+            value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
+def sarif_path(uri, workspace: Path | None = None) -> str | None:
+    """A SARIF artifact URI or an element path attribute as a POSIX path, relative to the workspace when it sits inside
+    it: the file:// scheme, percent escapes, backslashes, ./ and empty segments removed."""
+    if not isinstance(uri, str) or not uri.strip():
+        return None
+    text = unquote(uri.strip())
+    if text.lower().startswith("file://"):
+        text = re.sub(r"^/([A-Za-z]:)", r"\1", text[7:])
+    text = text.replace("\\", "/")
+    if workspace is not None and (text.startswith("/") or re.match(r"^[A-Za-z]:/", text)):
+        try:
+            text = Path(text).resolve().relative_to(workspace.resolve()).as_posix()
+        except (ValueError, OSError):
+            pass
+    return "/".join(p for p in text.split("/") if p not in ("", ".")) or None
+
+
+def load_sarif(paths) -> list[tuple[str, dict]]:
+    """Each SARIF file as (path, log). A missing or unreadable file, invalid JSON or a log without a `runs` list is an
+    InputError (exit 2), raised before anything is reported."""
+    logs = []
+    for p in paths:
+        try:
+            data = json.loads(Path(p).read_text(encoding="utf-8-sig"))
+        except OSError as exc:
+            raise core.InputError(f"cannot read SARIF file {p}: {exc.strerror or exc}") from exc
+        except ValueError as exc:
+            raise core.InputError(f"SARIF file {p} is not valid JSON: {exc}") from exc
+        if not isinstance(data, dict) or not isinstance(data.get("runs"), list):
+            raise core.InputError(f"SARIF file {p} holds no `runs` list; expected a SARIF 2.1.0 log")
+        logs.append((str(p), data))
+    return logs
+
+
+def sarif_results(logs, workspace: Path | None = None) -> list[dict]:
+    """Every unsuppressed result: tool, rule, severity, message and its first physical location. A result whose
+    suppressions are all `rejected` still counts; one with any other suppression is skipped."""
+    out = []
+    for _, log in logs:
+        for run in log["runs"]:
+            name = dig(run, "tool", "driver", "name")
+            tool = name.strip() if isinstance(name, str) and name.strip() else "unknown"
+            results = dig(run, "results")
+            for res in results if isinstance(results, list) else []:
+                if not isinstance(res, dict):
+                    continue
+                sup = res.get("suppressions")
+                if isinstance(sup, list) and sup and not all(dig(s, "status") == "rejected" for s in sup):
+                    continue
+                loc = dig(res, "locations", 0, "physicalLocation")
+                uri = dig(loc, "artifactLocation", "uri")
+                index = dig(loc, "artifactLocation", "index")
+                if not isinstance(uri, str) and isinstance(index, int):
+                    uri = dig(run, "artifacts", index, "location", "uri")
+                line = dig(loc, "region", "startLine")
+                rule = res.get("ruleId") or dig(res, "rule", "id")
+                text = dig(res, "message", "text") or dig(res, "message", "markdown")
+                out.append({"tool": tool, "rule_id": rule if isinstance(rule, str) and rule else "unknown",
+                            "severity": SARIF_LEVELS.get(res.get("level"), "warning"),
+                            "message": " ".join(text.split()) if isinstance(text, str) else "",
+                            "file": sarif_path(uri, workspace),
+                            "line": line if isinstance(line, int) and not isinstance(line, bool) and line > 0 else None})
+    return out
+
+
+def sarif_element_index(whole, pack) -> tuple[list[tuple[str, str]], dict[str, set[str]], dict[str, str]]:
+    """Explicit code path prefixes (attributes path, paths, repo_path, code_paths), comparison keys and type per element."""
+    prefixes, keys = [], defaultdict(set)
+    for eid, el in whole.elements.items():
+        values = core.attributes_of(el)
+        prefixes += [(p, eid) for k in SARIF_PATH_KEYS for p in map(sarif_path, attribute_strings(values.get(k))) if p]
+        for key in element_keys(el):
+            keys[key].add(eid)
+    return prefixes, keys, {e: core.archimate_type(el, pack) for e, el in whole.elements.items()}
+
+
+def sarif_element(file: str | None, prefixes, keys, kind) -> str | None:
+    """The element owning a file: the longest explicit path prefix it sits under, else the longest key a folder or file
+    name matches (a deployable service type first, then the deeper segment), ties broken by element id."""
+    if not file:
+        return None
+    hits = sorted((-len(p), eid) for p, eid in prefixes if file == p or file.startswith(p + "/"))
+    if hits:
+        return hits[0][1]
+    *folders, leaf = file.split("/")
+    segments = folders + [leaf.rsplit(".", 1)[0] if "." in leaf[1:] else leaf]
+    ranks = [(-len(key), kind.get(eid) not in SERVICE_TYPES, -depth, eid)
+             for depth, seg in enumerate(segments) for key in service_keys(seg) for eid in keys.get(key, ())]
+    return min(ranks)[-1] if ranks else None
+
+
+def sarif_findings(model, pack, logs, workspace: Path | None = None) -> list[dict]:
+    """SARIF results as audit findings, each mapped to the element owning its file (None when no element does) and
+    that element's trust zone: `sarif-restricted-zone` in a restricted (CDE) zone, `sarif-finding` otherwise. Names
+    and zones are matched against the whole repository. Sorted by severity, file, line, rule and tool."""
+    whole = model.full or model
+    zones = core.element_zones(whole, pack)
+    sensitive = sensitive_zone_keys(whole, zones)
+    prefixes, keys, kind = sarif_element_index(whole, pack)
+    found = {}
+    for r in sarif_results(logs, workspace):
+        eid = sarif_element(r["file"], prefixes, keys, kind)
+        zone = zones[eid][0] if eid in zones else None
+        hot = bool(zone) and restricted_zone(zone, sensitive)
+        where = f"{r['file']}:{r['line']}" if r["file"] and r["line"] else (r["file"] or "no location")
+        text = f"{r['tool']} {r['rule_id']} at {where}: {r['message'] or '(no message)'}; "
+        text += (f"in {core.name(whole, eid)}" + (f" ({zone}{', a restricted zone' if hot else ''})" if zone else "")) if eid else "maps to no modeled element"
+        f = audit_finding(r["severity"], "sarif-restricted-zone" if hot else "sarif-finding", text, path=r["file"], tool=r["tool"],
+                          rule_id=r["rule_id"], file=r["file"], line=r["line"], trust_zone=zone, restricted_zone=hot)
+        f["element"] = eid
+        found.setdefault(json.dumps(f, sort_keys=True), f)
+    return sorted(found.values(), key=lambda f: (SEVERITY_ORDER[f["severity"]], f.get("file") or "", f.get("line") or 0, f["rule_id"], f["tool"], f["message"]))
+
+
+def sarif_summary(logs, found: list[dict]) -> dict:
+    sarif = [f for f in found if f["category"] in SARIF_CATEGORIES]
+    mapped = sum(1 for f in sarif if f["element"])
+    return {"files": len(logs), "findings": len(sarif), "mapped": mapped, "unmapped": len(sarif) - mapped,
+            "restricted_zone_hits": sum(1 for f in sarif if f["restricted_zone"])}
+
+
+def sarif_report_lines(result: dict, md: bool) -> tuple[list[str], list[str]]:
+    """The SARIF line for a report's header and its SARIF section (empty without --sarif or SARIF findings)."""
+    s = result.get("sarif")
+    if s is None:
+        return [], []
+    head = [f"{'- ' if md else ''}SARIF: {s['files']} files, {s['findings']} findings ({s['mapped']} mapped, {s['unmapped']} unmapped, "
+            f"{s['restricted_zone_hits']} in restricted zones)"]
+    items = [f for f in result["findings"] if f["category"] in SARIF_CATEGORIES]
+    if not items:
+        return head, []
+    if not md:
+        return head, ["", f"SARIF findings ({len(items)}):"] + [f"  [{f['severity']}] {f['message']}" for f in items]
+    rows = ["", f"## SARIF findings ({len(items)})", "", "| Severity | Tool | Rule | File | Element | Trust zone | Finding |", "|---|---|---|---|---|---|---|"]
+    for f in items:
+        where = f"`{f['file']}{':' + str(f['line']) if f.get('line') else ''}`" if f.get("file") else ""
+        rows.append(f"| {f['severity']}{' (restricted zone)' if f['restricted_zone'] else ''} | {core.cell_text(f['tool'])} | {core.cell_text(f['rule_id'])} "
+                    f"| {where} | {f['element'] or ''} | {core.cell_text(f.get('trust_zone', ''))} | {core.cell_text(f['message'])} |")
+    return head, rows
+
+
 def audit_markdown(result: dict) -> str:
     c = result["counts"]
     lines = ["# Architecture drift audit", "", core.GENERATED_NOTE.format(command="audit"), "",
              f"- Repository: `{result['repository']}`", f"- Workspace: `{result['workspace']}`"]
     if result.get("initiative"):
         lines.append(f"- Initiative: {core.initiative_label(result['initiative'])}")
+    head, section = sarif_report_lines(result, md=True)
     lines += [f"- Scanned: {c['services']} services, {c['contracts']} contracts, {c['iac_files']} IaC files, {c['manifests']} service manifests",
-              f"- Findings: {c['findings']} ({c['error']} errors, {c['warning']} warnings)", ""]
+              f"- Findings: {c['findings']} ({c['error']} errors, {c['warning']} warnings)", *head, ""]
     if not result["findings"]:
         return "\n".join(lines + ["No drift found: the workspace matches the model.", ""])
     lines += ["## Summary", "", "| Category | Errors | Warnings | Total |", "|---|---|---|---|"]
@@ -396,7 +565,7 @@ def audit_markdown(result: dict) -> str:
             continue
         lines += ["", f"## {s['title']} ({len(items)})", "", "| Severity | Path | Element | Finding |", "|---|---|---|---|"]
         lines += [f"| {f['severity']} | `{f.get('path', '')}` | {f.get('element', '')} | {core.cell_text(f['message'])} |" for f in items]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines + section) + "\n"
 
 
 def audit_text(result: dict) -> str:
@@ -404,8 +573,9 @@ def audit_text(result: dict) -> str:
     lines = [f"Architecture drift audit: {result['repository']}", f"Workspace: {result['workspace']}"]
     if result.get("initiative"):
         lines.append(f"Initiative: {core.initiative_label(result['initiative'])}")
+    head, section = sarif_report_lines(result, md=False)
     lines += [f"Scanned: {c['services']} services, {c['contracts']} contracts, {c['iac_files']} IaC files, {c['manifests']} service manifests",
-              f"Findings: {c['findings']} ({c['error']} errors, {c['warning']} warnings)"]
+              f"Findings: {c['findings']} ({c['error']} errors, {c['warning']} warnings)", *head]
     if not result["findings"]:
         return "\n".join(lines + ["", "No drift found: the workspace matches the model."]) + "\n"
     for s in result["summary"]:
@@ -413,7 +583,7 @@ def audit_text(result: dict) -> str:
         if items:
             lines += ["", f"{s['title']} ({len(items)}):"]
             lines += [f"  [{f['severity']}] {f['message']}" for f in items]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines + section) + "\n"
 
 
 def run_audit(args) -> int:
@@ -423,6 +593,7 @@ def run_audit(args) -> int:
     workspace = Path(args.workspace) if args.workspace else repository.resolve().parent
     if not workspace.is_dir():
         raise core.InputError(f"no workspace folder at {workspace}")
+    logs = load_sarif(args.sarif) if getattr(args, "sarif", None) else None
     pack, model, findings = core.scoped_load(args, require_clean=True)
     errors = [f for f in findings if f["severity"] == "error"]
     if errors:
@@ -430,6 +601,8 @@ def run_audit(args) -> int:
         return 1
     scan = scan_workspace(workspace, {repository.resolve()})
     found = audit(model, pack, scan)
+    if logs is not None:
+        found = found + sarif_findings(model, pack, logs, workspace)
     kinds = Counter(a["kind"] for a in scan["artifacts"])
     summary = [{"category": cat, "title": title, "count": sum(1 for f in found if f["category"] == cat),
                 **{s: sum(1 for f in found if f["category"] == cat and f["severity"] == s) for s in ("error", "warning")}} for cat, title in AUDIT_CATEGORIES.items()]
@@ -437,7 +610,8 @@ def run_audit(args) -> int:
               **{s["category"]: s["count"] for s in summary}, "services": len(scan["services"]), "contracts": kinds["contract"],
               "iac_files": kinds["iac"], "manifests": kinds["manifest"], "work_packages": sum(1 for el in model.elements.values() if core.archimate_type(el, pack) == "Work Package")}
     result = {"ok": counts["error"] == 0, "repository": str(model.repository), "workspace": str(workspace),
-              **({"initiative": model.initiative} if model.initiative else {}), "counts": counts, "summary": summary, "findings": found}
+              **({"initiative": model.initiative} if model.initiative else {}), "counts": counts, "summary": summary,
+              **({"sarif": sarif_summary(logs, found)} if logs is not None else {}), "findings": found}
     code = 0 if result["ok"] else 1
     text = {"json": lambda r: json.dumps(r, indent=2, default=str) + "\n", "text": audit_text, "md": audit_markdown}[args.format](result)
     if not args.out:
@@ -452,5 +626,5 @@ def run_audit(args) -> int:
         Path(args.out).write_text(text, encoding="utf-8", newline="\n")
     except OSError as exc:
         raise core.InputError(f"cannot write {args.out}: {exc}") from exc
-    print(json.dumps({"ok": result["ok"], "format": args.format, "out": args.out, "counts": counts}, indent=2))
+    print(json.dumps({"ok": result["ok"], "format": args.format, "out": args.out, "counts": counts, **({"sarif": result["sarif"]} if "sarif" in result else {})}, indent=2))
     return code
