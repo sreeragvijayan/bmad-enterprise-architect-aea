@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.1.3 - 2026-12-20
+
+Markdown change-sets for receipts and ArchiMate® XML imports, and a runnable BMad loop example: `ingest-decision` and `import-archimate` can now write the same reviewable Markdown change-set `ingest` writes, and `examples/bmad-loop/` walks a fresh model through intake, handoff, return receipt and diff in five minutes, with the test suite running every step so the example cannot drift. Without `--changeset-out`, both commands print, report and exit exactly as in 3.1.2.
+
+- **`ingest-decision --changeset-out <path.md>`.** Writes the run, dry or applied, as a Markdown change-set: the mode, the model fingerprints before and after, a summary table, a `## Receipt changes` section and the YAML diff. The section lists the ADRs, building block selections, waivers and change requests added or updated, the relationships added, each work package status change (`wp-kyc: unset -> in_progress`) and each question closed with its answer, and is left out when the receipt changes nothing.
+- **`import-archimate --changeset-out <path.md>`.** Writes the same change-set for an ArchiMate® Model Exchange File merge, dry or applied, without a receipt section.
+- **No change without the flag.** The JSON result gains only a `changeset_markdown` key when the flag is given; stdout, stderr and the exit code are otherwise unchanged.
+- **`examples/bmad-loop/`.** A small discovery intake (`intake.yaml`: motivation, business, application and technology elements, a work package and an open question, check-clean with 0 errors and 0 warnings), Winston's matching return receipt (`receipt.yaml`, `from: sa`: one ADR, the work package moved to `in_progress`, the open question closed) and a copy-paste README running `init`, `ingest --dry-run --changeset-out`, `ingest`, `snapshot`, `handoff --target sa`, `ingest-decision --dry-run --changeset-out`, `ingest-decision` and `diff --format md`. No step edits `model/*.yaml` by hand.
+- No rule pack change (still 0.9.0). No new scripts in `bmod.toml`.
+- Docs: README (example link, release links, test count), the CLI reference (`--changeset-out` on `ingest`, `ingest-decision` and `import-archimate`, the example link, known limits) and the v3.1.3 release notes.
+- **Packaging:** module version 3.1.3 in `bmod.toml` (also the SARIF tool version for `pr-check` and `preflight`; the SARIF format itself stays 2.1.0).
+- Tests: 1764 in all, including `test_aea_changeset_v313.py`, which runs the `examples/bmad-loop/` walkthrough end to end.
+
 ## 3.1.2 - 2026-12-21
 
 SARIF 2.1.0 ingestion in `audit`: the drift audit now reads the findings Semgrep, CodeQL or any other scanner already writes, maps each one to the model element that owns its file and to that element's trust zone, and calls out the ones that land in a sensitive or restricted zone. Only the SARIF JSON is read; no source code is parsed. Without `--sarif`, `audit` adds no SARIF block, header line or section, and its findings are unchanged.

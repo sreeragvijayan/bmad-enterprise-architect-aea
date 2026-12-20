@@ -78,7 +78,7 @@ class BootstrapFacadeTest(unittest.TestCase):
         bmod = tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]
         self.assertIn("scripts/aea_bootstrap.py", bmod["scripts"])
         self.assertEqual(bmod["scripts"].index("scripts/aea_bootstrap.py"), bmod["scripts"].index("scripts/aea_handoffs.py") + 1)
-        self.assertEqual(bmod["version"], "3.1.2")
+        self.assertEqual(bmod["version"], "3.1.3")
 
     def test_trademark_wording(self):
         text = BOOTSTRAP_SCRIPT.read_text(encoding="utf-8")

@@ -112,10 +112,11 @@ Metamodel extensions are not built yet. Vijay states this explicitly and offers 
 
 - [**CLI & module reference**](docs/cli-reference.md): every `aea_model.py` command and flag, the sibling modules, the rule pack, the ArchiMate® 3.2 exchange boundaries, impact analysis, the architecture-first workspace convention and the known limits.
 - [**BMad return-receipt guide**](docs/bmad-return-receipt-guide.md): a copy-paste post-session block that makes Winston, Amelia, Mary and John write a `receipt.yaml` for `ingest-decision`.
+- [**BMad loop example (5 minutes)**](examples/bmad-loop/README.md): a runnable round trip on a fresh model, `init`, `ingest --dry-run --changeset-out`, `ingest`, `snapshot`, `handoff --target sa`, `ingest-decision --dry-run --changeset-out`, `ingest-decision` and `diff --format md`, with a sample intake and return receipt the test suite runs on every build.
 - [**Brownfield quickstart (5 minutes)**](docs/quickstart-brownfield.md): scaffold, ingest findings, `check`, `audit`, `handoff --target sa|ba|pm`, `ingest-decision --dry-run`, render and publish.
 - [**PilotEnterprise walkthrough**](docs/pilot-enterprise-walkthrough.md): a full omnichannel-retail model with multi-initiative governance and ARB gate readiness (PilotEnterprise is a separate reference repository, not shipped here).
 - **Examples** (illustrative sample data only; Northbridge Financial is fictional): [`examples/messy-memo/`](examples/messy-memo/) takes a CEO memo from Phase A through Phases E and F with zero reformatting, and [`examples/northbridge-business-architecture/`](examples/northbridge-business-architecture/) is a Phase B business architecture with an ARB Charter that also serves as the checker's regression baseline.
-- **Release notes:** [v3.1.2: SARIF 2.1.0 Ingestion in `audit`](docs/releases/v3.1.2.md), [v3.1.1: Lossless ArchiMate® 3.2 XML Round-Trips & BMad Return-Receipt Guide](docs/releases/v3.1.1.md) and [v3.1.0: Federated Baselines & Time-Bound Dispensations](docs/releases/v3.1.0.md), with every earlier version in [`docs/releases/`](docs/releases/) and [CHANGELOG.md](CHANGELOG.md).
+- **Release notes:** [v3.1.3: Markdown Change-Sets for Receipts & ArchiMate® XML Imports, and the BMad Loop Example](docs/releases/v3.1.3.md), [v3.1.2: SARIF 2.1.0 Ingestion in `audit`](docs/releases/v3.1.2.md) and [v3.1.1: Lossless ArchiMate® 3.2 XML Round-Trips & BMad Return-Receipt Guide](docs/releases/v3.1.1.md), with every earlier version in [`docs/releases/`](docs/releases/) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Development
 
@@ -126,7 +127,7 @@ python -m unittest discover -s tests/aea/bmod-aea
 python evals/run_evals.py --format md
 ```
 
-The suite holds 1752 tests.
+The suite holds 1764 tests.
 
 `evals/run_evals.py` drives the real CLI end to end against seven synthetic repositories; see [evals/README.md](evals/README.md) and the [reference](docs/cli-reference.md#benchmarks-and-evals) for the routing matrix and the A/B benchmark. [`.github/workflows/aea-ci.yml`](.github/workflows/aea-ci.yml) runs the unit suite and the evals on every push and pull request to `main`, then dogfoods `preflight` and `pr-check` as SARIF 2.1.0 on `examples/messy-memo/architecture` and uploads the results for code scanning. `docs/design/` keeps the build plans.
 

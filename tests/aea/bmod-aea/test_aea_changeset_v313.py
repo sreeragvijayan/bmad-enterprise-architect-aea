@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyyaml>=6.0.2,<7"]
 # ///
-"""Tests for v3.1.3 slice 1: `--changeset-out <file.md>` on `ingest-decision` and `import-archimate`.
+"""Tests for v3.1.3 slices 1 and 2: `--changeset-out <file.md>` on `ingest-decision` and `import-archimate`, and the runnable `examples/bmad-loop/`.
 
 1. `ingest-decision --changeset-out` (dry run or applied) writes the Markdown change-set with a `## Receipt changes`
    section above `## YAML diff`, naming the ADRs, waivers, building block selections, work package status changes,
@@ -11,6 +11,7 @@
 3. Without `--changeset-out` stdout, stderr and the exit code are as before: the only difference the flag makes to
    stdout is the added `changeset_markdown` key.
 4. LF line endings on the files changed and the size guards of aea_ingest.py and aea_receipts.py.
+5. Slice 2: the examples/bmad-loop/ walkthrough (init, ingest, snapshot, handoff, ingest-decision, diff) runs end to end.
 Run: .venv/Scripts/python.exe -m unittest discover -s tests/aea/bmod-aea -p test_aea_changeset_v313.py"""
 
 import contextlib
@@ -196,6 +197,75 @@ class IngestChangesetUnaffectedTest(unittest.TestCase):
         md = aea_model.aea_ingest._changeset_markdown({"source": "x", "summary": {"elements_added": 1}}, {}, True)
         self.assertNotIn("## Receipt changes", md)
         self.assertEqual(md, aea_model.aea_ingest._changeset_markdown({"source": "x", "summary": {"elements_added": 1}}, {}, True, None))
+
+
+EXAMPLE = Path(__file__).resolve().parents[3] / "examples" / "bmad-loop"
+EXAMPLE_WP = "wp-fraud-screening-rollout"
+
+
+class BmadLoopExampleTest(unittest.TestCase):
+    """Slice 2: runs every step of examples/bmad-loop/README.md, so the onboarding example cannot rot."""
+
+    def step(self, *argv):
+        code, out, err = raw_cli(*argv)
+        self.assertEqual(code, 0, (argv[0], out, err))
+        return out
+
+    def test_readme_walkthrough_runs_end_to_end(self):
+        intake, receipt = EXAMPLE / "intake.yaml", EXAMPLE / "receipt.yaml"
+        readme = (EXAMPLE / "README.md").read_text(encoding="utf-8")
+        for command in ("init", "ingest --", "--dry-run --changeset-out", "snapshot", f"handoff --repository $OUT/architecture --target sa --work-package {EXAMPLE_WP}",
+                        "ingest-decision", "diff --repository $OUT/architecture --since", "--format md"):
+            self.assertIn(command, readme, command)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            repo = str(out_dir / "architecture")
+            intake_md, receipt_md = out_dir / "review" / "intake.md", out_dir / "review" / "receipt.md"
+            snap = out_dir / "snapshots" / "after-intake.json"
+            self.step("init", "--repository", repo)
+            dry = json.loads(self.step("ingest", "--repository", repo, "--source", str(intake), "--dry-run", "--changeset-out", str(intake_md)))
+            self.assertTrue(dry["dry_run"])
+            self.assertEqual(Path(dry["changeset_markdown"]), intake_md)
+            self.assertFalse((out_dir / "architecture" / "history").exists())
+            self.step("ingest", "--repository", repo, "--source", str(intake))
+            check = json.loads(self.step("check", "--repository", repo))
+            self.assertTrue(check["ok"])
+            self.assertEqual((check["counts"]["error"], check["counts"]["warning"]), (0, 0))
+            self.assertGreaterEqual(check["counts"]["elements"], 9)
+            self.step("snapshot", "--repository", repo, "--out", str(snap))
+            self.step("handoff", "--repository", repo, "--target", "sa", "--work-package", EXAMPLE_WP, "--markdown-only")
+            handoff_md = out_dir / "architecture" / "handoff" / EXAMPLE_WP / f"Handoff-{EXAMPLE_WP}.md"
+            self.assertIn("Return receipt (`ingest-decision`)", handoff_md.read_text(encoding="utf-8"))
+            decided = json.loads(self.step("ingest-decision", "--repository", repo, "--source", str(receipt), "--dry-run", "--changeset-out", str(receipt_md)))
+            self.assertTrue(decided["dry_run"])
+            self.assertEqual(Path(decided["changeset_markdown"]), receipt_md)
+            self.step("ingest-decision", "--repository", repo, "--source", str(receipt))
+            self.assertEqual(on_disk_adr_ids(out_dir / "architecture"), ["ADR1"])
+            check = json.loads(self.step("check", "--repository", repo))
+            self.assertEqual((check["counts"]["error"], check["counts"]["warning"]), (0, 0))
+            diff = self.step("diff", "--repository", repo, "--since", str(snap), "--format", "md")
+            for path in (intake_md, receipt_md):
+                self.assertNotIn(b"\r", path.read_bytes(), path)
+            intake_text, receipt_text = intake_md.read_text(encoding="utf-8"), receipt_md.read_text(encoding="utf-8")
+        self.assertIn("## YAML diff", intake_text)
+        self.assertIn("cap-fraud-screening", intake_text)
+        self.assertNotIn("## Receipt changes", intake_text)
+        changes = section(receipt_text, "## Receipt changes")
+        self.assertIn("`ADR1`", changes)
+        self.assertIn(f"- `{EXAMPLE_WP}`: unset -> in_progress", changes)
+        self.assertIn("- `cap-fraud-screening`: Buy or build fraud scoring?", changes)
+        self.assertIn("# Model diff", diff)
+        self.assertIn("| changed | 1 |", diff)
+        self.assertIn("| open questions resolved | 1 |", diff)
+        self.assertIn(f"- {EXAMPLE_WP}", section(diff, "## Changed"))
+        self.assertIn("- cap-fraud-screening: Buy or build fraud scoring?", section(diff, "## Open questions resolved"))
+
+    def test_example_files_use_lf_and_carry_the_sample_data_notice(self):
+        for name in ("intake.yaml", "receipt.yaml", "README.md"):
+            raw = (EXAMPLE / name).read_bytes()
+            self.assertNotIn(b"\r", raw, name)
+            self.assertIn(b"llustrative sample data only", raw, name)
+        self.assertIn("from: sa", (EXAMPLE / "receipt.yaml").read_text(encoding="utf-8"))
 
 
 class FilesTest(unittest.TestCase):

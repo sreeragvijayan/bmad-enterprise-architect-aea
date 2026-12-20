@@ -1,0 +1,21 @@
+# BMad return receipt for the bmad-loop onboarding example (illustrative sample data only).
+# Winston (sa) writes it after the handoff session; `ingest-decision` validates and applies it.
+from: sa
+by: Winston (Solution Architect)
+date: 2026-12-20
+work_package: wp-fraud-screening-rollout
+decisions:
+  - kind: adr
+    title: Score fraud in a dedicated screening service
+    status: accepted
+    decision: Run fraud scoring as its own service that the Orders API calls synchronously before order confirmation.
+    rationale: Keeps scoring rules and vendor models out of the order path code and lets them change on their own release cycle.
+    applies_to: [app-orders-api, cap-fraud-screening]
+work_packages:
+  - id: wp-fraud-screening-rollout
+    status: in_progress
+    note: Screening service build started after the solution review.
+questions_closed:
+  - about: cap-fraud-screening
+    question: Buy or build fraud scoring?
+    answer: Buy a vendor scoring model and build the screening service around it.

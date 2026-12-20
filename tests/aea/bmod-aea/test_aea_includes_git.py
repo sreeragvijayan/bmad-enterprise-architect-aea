@@ -367,7 +367,7 @@ class GitHelperTest(unittest.TestCase):
         self.assertIn("commit", aea_includes.sync_mismatch(dict(key), key))
 
     def test_versions_stay_at_3_0_1(self):
-        self.assertEqual(base.MODULE_VERSION, "3.1.2")
+        self.assertEqual(base.MODULE_VERSION, "3.1.3")
 
 
 if __name__ == "__main__":

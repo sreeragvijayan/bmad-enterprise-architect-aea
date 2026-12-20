@@ -1,0 +1,47 @@
+# Discovery intake for the bmad-loop onboarding example (illustrative sample data only).
+# `ingest` reads it: names may stand in for ids, and ids are derived (cap-fraud-screening, app-orders-api).
+source: Discovery workshop, Mary (illustrative)
+elements:
+  - type: Driver
+    name: Rising chargeback losses
+  - type: Goal
+    name: Reduce chargeback losses
+  - type: Objective
+    name: Chargebacks down 30 percent
+    attributes:
+      measures:
+        - Chargeback rate -30% by Q4 2027
+  - type: Organization Unit
+    name: Digital Commerce
+  - type: Business Capability
+    name: Fraud Screening
+    gap: new
+  - type: Logical Application Component
+    name: Orders API
+    gap: enhanced
+    attributes:
+      trust_zone: dmz
+  - type: Data Entity
+    name: Customer Order
+    attributes:
+      trust_zone: internal
+      data_classification: confidential
+      pii: true
+  - type: Physical Technology Component
+    name: Orders Cluster
+    attributes:
+      trust_zone: internal
+  - type: Work Package
+    name: Fraud Screening Rollout
+relationships:
+  - {from: Rising chargeback losses, type: influence, to: Reduce chargeback losses}
+  - {from: Chargebacks down 30 percent, type: realization, to: Reduce chargeback losses}
+  - {from: Fraud Screening, type: realization, to: Chargebacks down 30 percent}
+  - {from: Digital Commerce, type: association, to: Fraud Screening, label: owns}
+  - {from: Orders API, type: access, to: Customer Order}
+  - {from: Orders Cluster, type: association, to: Orders API, label: hosts}
+  - {from: Fraud Screening Rollout, type: association, to: Fraud Screening, label: delivers}
+open_questions:
+  - about: cap-fraud-screening
+    question: Buy or build fraud scoring?
+    owner: CIO
