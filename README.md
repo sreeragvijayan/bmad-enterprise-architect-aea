@@ -103,7 +103,7 @@ The full description of each skill and every command they drive is in the [CLI &
 | `PK` | Publish the Word and PDF packs: Architecture Definition and Roadmap, Governance and Change Log, and the Executive Decision Brief (`--pack brief`) |
 | `HO` | Hand one work package to Sofia, Winston and Amelia as a scoped context package, with the open change requests tied to it |
 | `IA` | Impact analysis of a proposed change (`impact --target`): direct, indirect, potential and unknown impact, trust zone crossings, data lineage and PII exposure |
-| `AU` | Drift audit of the model against the codebase beside it (`audit`): unmodeled services, contract and IaC drift, trust-zone violations, stale work packages |
+| `AU` | Drift audit of the model against the codebase beside it (`audit`): unmodeled services, contract and IaC drift, trust-zone violations, stale work packages, and SARIF 2.1.0 scanner findings mapped to elements and trust zones (`--sarif`) |
 | `GR` | EA Guardrails & Capability Context Pack for Mary and John (`handoff --target ba\|pm`), before a product brief or PRD |
 
 Metamodel extensions are not built yet. Vijay states this explicitly and offers to record the request as an open question in the model.
@@ -115,7 +115,7 @@ Metamodel extensions are not built yet. Vijay states this explicitly and offers 
 - [**Brownfield quickstart (5 minutes)**](docs/quickstart-brownfield.md): scaffold, ingest findings, `check`, `audit`, `handoff --target sa|ba|pm`, `ingest-decision --dry-run`, render and publish.
 - [**PilotEnterprise walkthrough**](docs/pilot-enterprise-walkthrough.md): a full omnichannel-retail model with multi-initiative governance and ARB gate readiness (PilotEnterprise is a separate reference repository, not shipped here).
 - **Examples** (illustrative sample data only; Northbridge Financial is fictional): [`examples/messy-memo/`](examples/messy-memo/) takes a CEO memo from Phase A through Phases E and F with zero reformatting, and [`examples/northbridge-business-architecture/`](examples/northbridge-business-architecture/) is a Phase B business architecture with an ARB Charter that also serves as the checker's regression baseline.
-- **Release notes:** [v3.1.1: Lossless ArchiMate® 3.2 XML Round-Trips & BMad Return-Receipt Guide](docs/releases/v3.1.1.md), [v3.1.0: Federated Baselines & Time-Bound Dispensations](docs/releases/v3.1.0.md) and [v3.0.1: CI Severity Policy & Docs](docs/releases/v3.0.1.md), with every earlier version in [`docs/releases/`](docs/releases/) and [CHANGELOG.md](CHANGELOG.md).
+- **Release notes:** [v3.1.2: SARIF 2.1.0 Ingestion in `audit`](docs/releases/v3.1.2.md), [v3.1.1: Lossless ArchiMate® 3.2 XML Round-Trips & BMad Return-Receipt Guide](docs/releases/v3.1.1.md) and [v3.1.0: Federated Baselines & Time-Bound Dispensations](docs/releases/v3.1.0.md), with every earlier version in [`docs/releases/`](docs/releases/) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Development
 
@@ -126,7 +126,7 @@ python -m unittest discover -s tests/aea/bmod-aea
 python evals/run_evals.py --format md
 ```
 
-The suite holds 1733 tests.
+The suite holds 1752 tests.
 
 `evals/run_evals.py` drives the real CLI end to end against seven synthetic repositories; see [evals/README.md](evals/README.md) and the [reference](docs/cli-reference.md#benchmarks-and-evals) for the routing matrix and the A/B benchmark. [`.github/workflows/aea-ci.yml`](.github/workflows/aea-ci.yml) runs the unit suite and the evals on every push and pull request to `main`, then dogfoods `preflight` and `pr-check` as SARIF 2.1.0 on `examples/messy-memo/architecture` and uploads the results for code scanning. `docs/design/` keeps the build plans.
 

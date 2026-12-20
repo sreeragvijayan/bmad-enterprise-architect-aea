@@ -140,7 +140,7 @@ class SarifTest(unittest.TestCase):
         self.assertIn("sarif-2.1.0", log["$schema"])
         self.assertEqual(len(log["runs"]), 1)
         driver = log["runs"][0]["tool"]["driver"]
-        self.assertEqual((driver["name"], driver["version"]), ("bmad-aea", "3.1.1"))
+        self.assertEqual((driver["name"], driver["version"]), ("bmad-aea", "3.1.2"))
         self.assertEqual(len(log["runs"][0]["results"]), 5)
         for result in log["runs"][0]["results"]:
             self.assertEqual(driver["rules"][result["ruleIndex"]]["id"], result["ruleId"])
@@ -148,7 +148,7 @@ class SarifTest(unittest.TestCase):
         json.dumps(log)  # serialisable as is
 
     def test_tool_version(self):
-        self.assertEqual(self.sarif(tool_version="3.1.1")["runs"][0]["tool"]["driver"]["version"], "3.1.1")
+        self.assertEqual(self.sarif(tool_version="3.1.2")["runs"][0]["tool"]["driver"]["version"], "3.1.2")
 
     def test_severity_mapping(self):
         levels = {r["message"]["text"]: r["level"] for r in self.sarif()["runs"][0]["results"]}

@@ -73,7 +73,7 @@ class GatesFacadeTest(unittest.TestCase):
         bmod = tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]
         self.assertIn("scripts/aea_gates.py", bmod["scripts"])
         self.assertEqual(bmod["scripts"].index("scripts/aea_gates.py"), bmod["scripts"].index("scripts/aea_rulepack.py") + 1)
-        self.assertEqual(bmod["version"], "3.1.1")
+        self.assertEqual(bmod["version"], "3.1.2")
 
     def test_trademark_wording(self):
         text = GATES_SCRIPT.read_text(encoding="utf-8")

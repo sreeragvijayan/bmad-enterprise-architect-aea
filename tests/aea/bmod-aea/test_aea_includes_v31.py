@@ -410,7 +410,7 @@ class HelperTest(unittest.TestCase):
     def test_reexports(self):
         self.assertIs(aea_model.resolve_includes, aea_includes.resolve_includes)
         self.assertIs(aea_model.include_alias, aea_includes.include_alias)
-        self.assertEqual(base.MODULE_VERSION, "3.1.1")
+        self.assertEqual(base.MODULE_VERSION, "3.1.2")
 
 
 if __name__ == "__main__":

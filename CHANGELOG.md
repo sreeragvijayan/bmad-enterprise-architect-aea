@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.1.2 - 2026-12-21
+
+SARIF 2.1.0 ingestion in `audit`: the drift audit now reads the findings Semgrep, CodeQL or any other scanner already writes, maps each one to the model element that owns its file and to that element's trust zone, and calls out the ones that land in a sensitive or restricted zone. Only the SARIF JSON is read; no source code is parsed. Without `--sarif`, `audit` adds no SARIF block, header line or section, and its findings are unchanged.
+
+- **`audit --sarif <path>` (repeatable).** Reads one or more SARIF 2.1.0 logs and turns every result into an audit finding with its tool, rule id, file, line, element and trust zone. SARIF `error` stays an error (and fails `audit` with exit 1), `warning` stays a warning, `note` and `none` become `info`.
+- **Path-to-element mapping.** An element that declares the code it owns in `attributes.path`, `paths`, `repo_path` or `code_paths` claims every file under that path (the longest prefix wins). Otherwise, with no configuration, the file's folder and file names are matched against element ids, names and aliases, a deployable service type first. A finding no element owns still surfaces, with `element: null`.
+- **Trust-zone flagging.** A finding in an element whose trust zone is sensitive or restricted (a CDE, PCI or cardholder zone, or one holding cardholder data) is `sarif-restricted-zone`; any other is `sarif-finding`.
+- **Suppressions respected.** A suppressed SARIF result is skipped, unless every one of its suppressions has `status: "rejected"`.
+- **Reports.** JSON output gains a `"sarif"` summary block (`files`, `findings`, `mapped`, `unmapped`, `restricted_zone_hits`); Markdown and text reports gain a SARIF header line and a dedicated SARIF findings section. Without `--sarif` both are omitted cleanly.
+- **Input errors.** A missing, unreadable or malformed SARIF file (invalid JSON, or no `runs` list) exits 2 with a JSON error on stderr before anything is reported.
+- No rule pack change (still 0.9.0). No new scripts in `bmod.toml`; the logic lives in `aea_audit.py`.
+- Docs: README (release link, test count), the CLI reference (`audit --sarif`, known limits) and the v3.1.2 release notes.
+- **Packaging:** module version 3.1.2 in `bmod.toml` (also the SARIF tool version for `pr-check` and `preflight`; the SARIF format itself stays 2.1.0).
+- Tests: 1752 in all, including `test_aea_audit_sarif.py`.
+
 ## 3.1.1 - 2026-12-20
 
 Lossless ArchiMate® 3.2 XML round-trips and a BMad return-receipt guide: `export --format archimate-xml` and `import-archimate` now carry the model-level lists and the top-level sensitivity keys they used to leave behind, and a short guide shows teams how to make BMad's delivery agents report decisions back without policing their sessions. A model without `processes:`, `adrs:`, `open_questions:` or a top-level `pii` / `data_classification` exports byte for byte as in 3.1.0.
