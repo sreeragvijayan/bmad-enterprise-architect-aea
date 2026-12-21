@@ -417,7 +417,8 @@ def assess_completeness(analysis: dict, elements: dict, touched, *, evidence_in_
     # boundary and data facts
     zone_candidates = [e for e in touched if impact.is_zone_candidate(elements[e], pack)]
     data_candidates = [e for e in touched if impact.is_data_candidate(elements[e], pack)]
-    unzoned = [e for e in zone_candidates if impact.trust_zone(elements[e]) is None]
+    inherited = analysis.get("inherited_trust_zones") or {}  # v3.1.4: a zone taken from the hosting node counts as declared
+    unzoned = [e for e in zone_candidates if impact.trust_zone(elements[e]) is None and e not in inherited]
     unclassified = [e for e in data_candidates if impact.data_classification(elements[e]) is None
                     and impact.element_property(elements[e], "pii") is None]
     for eid in unzoned:

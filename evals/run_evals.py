@@ -534,7 +534,7 @@ def preflight_steps(s: Scenario):
     md = s.cli("preflight", "--repository", s.repo, "--proposal", warn_path, "--format", "md")
     s.expect("preflight --format md names the proposal, the verdict and the trademark notice",
              md.code == 0 and md.stdout.startswith("# Pre-flight: CR-13 Open the timetable to partners\n")
-             and "**Verdict: PASS**" in md.stdout and "## Principles and constraints in play" in md.stdout
+             and "**Verdict: PASS (review required: design-authority)**" in md.stdout and "## Principles and constraints in play" in md.stdout
              and "TOGAF® and ArchiMate® are registered trademarks" in md.stdout, f"exit {md.code}: {md.stderr.strip()[-200:]}")
 
     block = s.cli("preflight", "--repository", s.repo, "--proposal", block_path, "--format", "json")

@@ -392,6 +392,90 @@ def _unverified(item) -> bool:
     return isinstance(item, dict) and item.get("evidence") == "unknown"
 
 
+# ---------------------------------------------------------------- trust zones inherited from hosting (v3.1.4)
+
+# The placement edges aea_portfolio.element_zones reads, by normalized kind (DATA_TYPES style, ArchiMate® and the
+# TOGAF® names the shipped rule pack maps onto them): an element with no `trust_zone` of its own takes the zone of what
+# hosts it. Tier 1 is hosting and composition; tier 2, a serving Technology Service, applies only to what tier 1 left.
+_INFRA_KINDS = frozenset(("node", "device", "system_software", "physical_technology_component", "logical_technology_component"))
+_HOSTING_KINDS = _INFRA_KINDS | {"artifact", "technology_function"}
+_APP_KINDS = frozenset(("application_component", "physical_application_component", "logical_application_component"))
+_APP_PART_KINDS = frozenset(("application_interface", "application_service", "application_function", "application_process",
+                             "application_event", "data_object", "data_entity", "logical_data_component", "physical_data_component",
+                             "information_system_service"))
+_REALIZED_BY_HOST = _APP_KINDS | {"technology_service", "data_object", "technology_interface", "physical_data_component"}
+
+
+def _placement(rel: dict, kinds: dict) -> int | None:
+    """The tier of a placement edge (source hosts target), or None."""
+    s, t, typ = rel.get("source"), rel.get("target"), rel.get("type")
+    ks, kt = kinds.get(s), kinds.get(t)
+    if ks is None or kt is None or s == t:
+        return None
+    if typ in ("composition", "aggregation") and ks & _INFRA_KINDS and kt & _INFRA_KINDS:
+        return 1
+    if typ == "assignment" and ks & _INFRA_KINDS and kt & {"artifact", "technology_function", "system_software"}:
+        return 1
+    if typ == "realization" and ks & _HOSTING_KINDS and kt & _REALIZED_BY_HOST:
+        return 1
+    if typ == "realization" and ks & _APP_KINDS and kt & _APP_KINDS:
+        return 1
+    if typ in ("composition", "aggregation", "assignment", "realization") and ks & _APP_KINDS and kt & _APP_PART_KINDS:
+        return 1
+    if typ == "realization" and ks & {"application_function", "application_process"} and kt & {"application_service"}:
+        return 1
+    if typ in ("composition", "aggregation") and ks & {"data_object"} and kt & {"data_object"}:
+        return 1
+    if typ == "serving" and ks & {"technology_service"} and kt & _APP_KINDS:
+        return 2
+    return None
+
+
+def inherited_trust_zones(model, pack=None) -> dict[str, dict]:
+    """{id: {zone, via}} for each element that declares no `trust_zone` (or `zone`) of its own but sits on one it can
+    inherit deterministically: carried along placement edges (`_placement`) from what hosts it, as aea_portfolio's
+    `element_zones` reads them, hosting and composition first to a fixed point, then a serving Technology Service. An
+    element reached by two different zones in the same pass is ambiguous and inherits nothing. Pure; naturally sorted."""
+    elements = _elements(model)
+    relationships = _field(model, "relationships")
+    relationships = [r for r in relationships if isinstance(r, dict)] if isinstance(relationships, list) else []
+    kinds = {eid: _type_kinds(el, pack) for eid, el in elements.items() if isinstance(el, dict)}
+    zones = {eid: (z, None) for eid, el in elements.items() if isinstance(el, dict) and (z := trust_zone(el))}
+    ambiguous: set[str] = set()
+    edges = sorted({(r["source"], r["target"], tier) for r in relationships if (tier := _placement(r, kinds))},
+                   key=lambda e: (natural_key(e[0]), natural_key(e[1]), e[2]))
+
+    def spread(tier: int) -> bool:
+        found = defaultdict(dict)
+        for s, t, k in edges:
+            if k == tier and s in zones and t not in zones and t not in ambiguous:
+                found[t].setdefault(zones[s][0], s)
+        for eid, options in found.items():
+            if len(options) == 1:
+                (zone, via), = options.items()
+                zones[eid] = (zone, via)
+            else:
+                ambiguous.add(eid)
+        return any(len(o) == 1 for o in found.values())
+
+    while True:
+        while spread(1):
+            pass
+        if not spread(2):
+            break
+    return {eid: {"zone": z, "via": via} for eid, (z, via) in sorted(zones.items(), key=lambda i: natural_key(i[0])) if via is not None}
+
+
+def effective_trust_zone(element: dict, inherited: dict | None = None, eid: str | None = None) -> str | None:
+    """The element's own trust zone, else the one it inherits from its host (`inherited_trust_zones`), else None."""
+    own = trust_zone(element) if isinstance(element, dict) else None
+    if own is not None or not inherited:
+        return own
+    key = eid if eid is not None else (element.get("id") if isinstance(element, dict) else None)
+    found = inherited.get(key)
+    return found["zone"] if found else None
+
+
 # ---------------------------------------------------------------- evidence on impact rows (v2.6), orthogonal to buckets
 
 # Strongest first: the weakest status met across a row's element and path is its `evidence_status`. `missing` is an
@@ -509,6 +593,7 @@ def analyze_impact(model, target_ids, max_depth=DEFAULT_MAX_DEPTH, direction="bo
     targets = [t for t in wanted if t in elements]
     unknown_targets = [t for t in wanted if t not in elements]
     adjacency = _adjacency(model, elements, direction)
+    inherited = inherited_trust_zones(model, pack)
     best: dict[str, dict] = {}
     crossings: dict[tuple, dict] = {}
 
@@ -539,7 +624,7 @@ def analyze_impact(model, target_ids, max_depth=DEFAULT_MAX_DEPTH, direction="bo
             if other not in elements:
                 offer(make_record(other, "unknown", next_hop, next_path, True, next_rels))
                 continue
-            from_zone, to_zone = trust_zone(elements[node]), trust_zone(elements[other])
+            from_zone, to_zone = effective_trust_zone(elements[node], inherited, node), effective_trust_zone(elements[other], inherited, other)
             if from_zone and to_zone and from_zone != to_zone:
                 key = (node, other, rel_type)
                 if key not in crossings or next_hop < crossings[key]["hop"]:
@@ -577,7 +662,7 @@ def analyze_impact(model, target_ids, max_depth=DEFAULT_MAX_DEPTH, direction="bo
         if _is_data_type(el, pack) or is_pii(el) or data_classification(el) in SENSITIVE_CLASSIFICATIONS:
             record = best.get(eid)
             lineage.append({"id": eid, "name": el.get("name"), "type": el.get("type"), "pii": is_pii(el),
-                            "data_classification": data_classification(el), "trust_zone": trust_zone(el),
+                            "data_classification": data_classification(el), "trust_zone": effective_trust_zone(el, inherited, eid),
                             "hop": record["hop"] if record else 0, "path": [dict(s) for s in record["path"]] if record else []})
     lineage.sort(key=lambda r: (r["hop"], natural_key(r["id"])))
 
@@ -591,7 +676,9 @@ def analyze_impact(model, target_ids, max_depth=DEFAULT_MAX_DEPTH, direction="bo
             "impacted": impacted,
             "trust_zone_crossings": sorted(crossings.values(), key=lambda c: (c["hop"], natural_key(c["from_id"]), natural_key(c["to_id"]), c["relationship_type"])),
             "data_lineage": lineage, "affected_processes": affected(processes) if include_processes else [],
-            "affected_adrs": affected(adrs) if include_adrs else []}
+            "affected_adrs": affected(adrs) if include_adrs else [],
+            # v3.1.4: present only when a touched element takes its zone from its host, so other results keep their shape
+            **({"inherited_trust_zones": scoped} if (scoped := {e: dict(z) for e, z in inherited.items() if e in touched}) else {})}
 
 
 def _linked(records: list, link_fields: tuple, label_field: str) -> list[dict]:

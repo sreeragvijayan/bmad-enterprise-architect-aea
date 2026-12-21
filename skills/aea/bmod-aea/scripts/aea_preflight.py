@@ -120,6 +120,9 @@ UNDECLARED_GAPS = ("", "unchanged")
 PENDING_ADR_STATUSES = ("proposed", "under_review")
 SEVERITY_RANK = {"error": 0, "warning": 1, "info": 2}
 SECTION_STATES = ("pass", "warn", "fail")
+GROUPED_RULES = ("PF-40", "PF-41")  # v3.1.4: one Markdown row per (rule, reason) group; the JSON findings stay one per element
+GROUP_SAMPLE = 5
+REVIEW_ROUTES = ("full-board", "design-authority")  # a PASS on these routes is qualified in Markdown
 
 
 # ---------------------------------------------------------------- helpers
@@ -163,12 +166,21 @@ def _file(item) -> str | None:
 def normalize_proposal(proposal) -> dict:
     """{ok: True, proposal, ignored_keys} with every PROPOSAL_KEYS key present (copied, never shared with the input), or
     {ok: False, error} for a payload of the wrong shape. None is an empty proposal. A key outside PROPOSAL_KEYS, or a
-    change key outside CHANGE_KEYS (listed as `changes.<id>.<key>`), is ignored and listed in `ignored_keys`."""
+    change key outside CHANGE_KEYS (listed as `changes.<id>.<key>`), is ignored and listed in `ignored_keys`; but a
+    non-empty mapping with no PROPOSAL_KEYS key at all is refused ({ok: False, error, unrecognized_keys, expected_keys}),
+    since it is almost always another file (an intake `elements:` / `relationships:` payload) passed by mistake."""
     if proposal is None:
         return {"ok": True, "proposal": _empty_proposal(), "ignored_keys": []}
     if not isinstance(proposal, dict):
         return {"ok": False, "error": "a proposal must be a mapping of " + ", ".join(PROPOSAL_KEYS)}
     out, ignored = _empty_proposal(), sorted((str(k) for k in proposal if k not in PROPOSAL_KEYS), key=_natural)
+    if proposal and not any(k in PROPOSAL_KEYS for k in proposal):  # v3.1.4: e.g. an intake-shaped `elements:` file
+        return {"ok": False, "error": "invalid proposal: no recognized proposal key (found "
+                                      + ", ".join(f"`{k}`" for k in ignored) + "); expected one or more of "
+                                      + ", ".join(f"`{k}`" for k in PROPOSAL_KEYS)
+                                      + ". An intake file (`elements:` / `relationships:`) is not a proposal: name the change "
+                                      "with `targets`, `new_elements`, `add_relationships` or `changes`",
+                "unrecognized_keys": ignored, "expected_keys": list(PROPOSAL_KEYS)}
     try:
         for key in ("id", "title"):
             value = proposal.get(key)
@@ -530,14 +542,55 @@ def _cell(value) -> str:
     return "" if value is None else str(value).replace("|", "\\|").replace("\n", " ")
 
 
+def _verdict_label(result: dict) -> str:
+    """PASS or FAIL; a PASS whose review route still needs a board is qualified, so it never reads as no review."""
+    label = result["verdict"].upper()
+    route = (result.get("risk") or {}).get("route")
+    if result["verdict"] == "pass" and route in REVIEW_ROUTES:
+        label += f" (review required: {route})"
+    return label
+
+
+def _finding_rows(findings: list[dict]) -> list[str]:
+    """Markdown table rows: one per finding, except GROUPED_RULES, folded into one row per (rule, reasons) group at
+    the place of its first member, with the count and up to GROUP_SAMPLE element ids."""
+    groups: dict[tuple, list[dict]] = {}
+    for f in findings:
+        if f["rule"] in GROUPED_RULES:
+            groups.setdefault((f["rule"], tuple(f.get("reasons") or ())), []).append(f)
+    rows, emitted = [], set()
+    for f in findings:
+        if f["rule"] not in GROUPED_RULES:
+            subject = f.get("element") or f.get("adr") or f.get("key") or ""
+            rows.append(f"| {f['severity']} | {f['rule']}{' (' + f['signal'] + ')' if f.get('signal') else ''} | {f.get('section') or ''} | "
+                        f"{'`' + _cell(subject) + '`' if subject else ''} | {_cell(f['message'])} |")
+            continue
+        key = (f["rule"], tuple(f.get("reasons") or ()))
+        if key in emitted:
+            continue
+        emitted.add(key)
+        members = groups[key]
+        if len(members) == 1:
+            rows.append(f"| {f['severity']} | {f['rule']} |  | `{_cell(f.get('element') or '')}` | {_cell(f['message'])} |")
+            continue
+        ids = [m.get("element") or "" for m in members]
+        sample = ", ".join(f"`{_cell(i)}`" for i in ids[:GROUP_SAMPLE]) + (f" +{len(ids) - GROUP_SAMPLE} more" if len(ids) > GROUP_SAMPLE else "")
+        reason = ", ".join(key[1]) or "unspecified"
+        rows.append(f"| {f['severity']} | {f['rule']} (x{len(ids)}) |  | {sample} | {len(ids)} elements cannot be fully assessed "
+                    f"({_cell(reason)}); the risk tier and review route are provisional until the model declares it |")
+    return rows
+
+
 def format_preflight_markdown(result: dict) -> str:
-    """The pre-flight result as Markdown: the verdict, the four sections, the findings and the principles in play."""
+    """The pre-flight result as Markdown: the verdict, the four sections, the findings and the principles in play.
+    PF-40 and PF-41 rows are grouped by reason (the JSON keeps one finding per element), and a PASS that still routes to
+    a board says so."""
     if not result.get("ok"):
         return f"# Pre-flight\n\nError: {_cell(result.get('error'))}\n"
     proposal, counts, risk = result.get("proposal") or {}, result["counts"], result["risk"]
     subject = " ".join(x for x in (proposal.get("id"), proposal.get("title")) if x) or ", ".join(result["targets"])
     lines = [f"# Pre-flight: {_cell(subject)}", "",
-             f"**Verdict: {result['verdict'].upper()}**{' (strict)' if result['strict'] else ''}: {counts['error']} error(s), "
+             f"**Verdict: {_verdict_label(result)}**{' (strict)' if result['strict'] else ''}: {counts['error']} error(s), "
              f"{counts['warning']} warning(s), {counts['info']} info. Risk tier **{risk['tier']}** (score {risk['score']}), "
              f"review route **{risk['route']}**" + (f", held at this tier by {risk['floor_applied']}" if risk["floor_applied"] else ""), "",
              f"- Targets: {', '.join(f'`{t}`' for t in result['targets'])}",
@@ -557,10 +610,7 @@ def format_preflight_markdown(result: dict) -> str:
     lines += ["", "## Findings", ""]
     if result["findings"]:
         lines += ["| Severity | Rule | Section | Subject | Message |", "|---|---|---|---|---|"]
-        for f in result["findings"]:
-            subject = f.get("element") or f.get("adr") or f.get("key") or ""
-            lines.append(f"| {f['severity']} | {f['rule']}{' (' + f['signal'] + ')' if f.get('signal') else ''} | {f.get('section') or ''} | "
-                         f"{'`' + _cell(subject) + '`' if subject else ''} | {_cell(f['message'])} |")
+        lines += _finding_rows(result["findings"])
     else:
         lines.append("No finding.")
     lines += ["", "## Principles and constraints in play", ""]
