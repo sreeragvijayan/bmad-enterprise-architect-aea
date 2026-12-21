@@ -279,12 +279,14 @@ def return_receipt_template(origin: str, work_package: str | None = None, model_
         f"  - {{id: {wp}, status: in_progress, note: <note>}}",
         "questions_closed:         # answers an open question recorded in the model",
         "  - {about: <element-id>, question: <the open question as recorded>, answer: <the answer>}",
+        "flow_controls:            # optional: a flow's attested controls; type may be left out when one relationship links the pair",
+        "  - {source: <element-id>, target: <element-id>, type: flow, encryption: TLS 1.3, tokenized: true, security_reviewed: <review ref>}",
     ]) + "\n"
 
 
 RETURN_RECEIPT_STEPS = [
     "Report decisions back as one JSON or YAML receipt in this shape; keep only the sections you need, at least one of `decisions`, "
-    "`waivers`, `change_requests`, `work_packages` or `questions_closed`.",
+    "`waivers`, `change_requests`, `work_packages`, `questions_closed` or `flow_controls`.",
     "Validate it first, writing nothing: `aea_model.py ingest-decision --repository <repo> --source <receipt.json> --dry-run`. "
     "Fix every problem it reports, then rerun without `--dry-run` to apply it.",
     "A change request that closes questions records each answer under its `attributes.answers`; never edit `model/*.yaml` directly.",

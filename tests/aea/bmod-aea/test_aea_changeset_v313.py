@@ -274,7 +274,7 @@ class FilesTest(unittest.TestCase):
             self.assertNotIn(b"\r", (SCRIPTS / name).read_bytes(), name)
         self.assertNotIn(b"\r", Path(__file__).read_bytes())
         self.assertLessEqual((SCRIPTS / "aea_ingest.py").read_bytes().count(b"\n"), 950)
-        self.assertLessEqual((SCRIPTS / "aea_receipts.py").read_bytes().count(b"\n"), 650)
+        self.assertLessEqual((SCRIPTS / "aea_receipts.py").read_bytes().count(b"\n"), 720)  # v3.1.4 flow_controls
 
     def test_cli_parsers_accept_changeset_out(self):
         for command in ("ingest", "ingest-decision", "import-archimate"):

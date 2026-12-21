@@ -1923,7 +1923,8 @@ def conformance_checklist(r: Reader, scope: Scope) -> list[dict]:
         what = f"{r.ref(c['source'])} ({c['source_zone']}) {c['type']} {r.ref(c['target'])} ({c['target_zone']})"
         rule = "encrypted in transit and security reviewed before go-live"
         add("Trust-zone boundary", f"The {c['kind']} {what} is {rule}", f"{c['source_zone']} to {c['target_zone']}",
-            "; ".join(filter(None, [f"risk {c['risk']}", ", ".join(c["flags"])])))
+            "; ".join(filter(None, [f"risk {c['risk']}", ", ".join(c["flags"]),
+                                    "attested: " + ", ".join(c["controls"]) if c.get("controls") else ""])))  # v3.1.4 flow controls
     for on, key, value in nfr_rows(r, scope):
         add("Non-functional attribute", f"The solution meets `{key}`: {value}", on)
     for g in scope.governance:

@@ -81,6 +81,7 @@ TRUST_ZONE_KEYS = ("trust_zone", "zone", "security_zone", "network_zone")  # the
 CROSSING_TYPES = ("flow", "triggering", "serving", "access")
 ENCRYPTION_KEYS = ("encrypted", "encryption", "tls", "mtls", "in_transit_encryption", "encryption_in_transit")
 REVIEW_KEYS = ("security_review", "reviewed", "review", "review_status", "security_reviewed")
+_TOKENIZATION_KEYS = ("tokenized", "tokenised", "tokenization", "tokenisation")  # v3.1.4: a data-protection control alongside encryption
 CLASSIFICATION_KEYS = ("classification", "data_classification", "sensitivity")
 YES_WORDS = {"true", "yes", "y", "on", "required", "enforced", "enabled", "approved", "passed", "pass", "done", "complete", "completed", "reviewed", "signed off"}
 NO_WORDS = {"false", "no", "n", "off", "none", "plaintext", "plain text", "unencrypted", "disabled", "pending", "open", "not reviewed", "failed", "fail", "rejected", "tbd"}
@@ -290,6 +291,30 @@ def first_attribute(items: list[dict], keys: tuple):
     return None
 
 
+def _relationship_controls(rel: dict) -> dict:
+    """v3.1.4: the flow-level security controls a relationship attests, read as trust_zone_crossings reads them (the first
+    ENCRYPTION_KEYS, _TOKENIZATION_KEYS and REVIEW_KEYS value on the relationship or under its `attributes`, through
+    word_state's yes and no words): {encryption, tokenized, review: yes | no | unknown, protected: yes when encrypted or
+    tokenized, no when stated unencrypted and not tokenized, else unknown, controls: the attested ones by name}. Needs no
+    bound `core`, so aea_preflight reads crossings with the very same keys and words."""
+    values = rel.get("attributes") if isinstance(rel.get("attributes"), dict) else {}
+    values = {str(k): v for k, v in values.items() if v not in (None, "", [], {})}
+
+    def state(keys: tuple) -> str:
+        value = next((values[k] if k in values else rel[k] for k in keys if k in values or rel.get(k) not in (None, "", [], {})), None)
+        if value is None:
+            return "unknown"
+        if isinstance(value, bool):
+            return "yes" if value else "no"
+        text = (core.attribute_value(value) if core is not None else str(value)).strip().lower()
+        return "no" if text in NO_WORDS else "yes" if text else "unknown"
+
+    encryption, tokenized, review = state(ENCRYPTION_KEYS), state(_TOKENIZATION_KEYS), state(REVIEW_KEYS)
+    protected = "yes" if "yes" in (encryption, tokenized) else "no" if encryption == "no" else "unknown"
+    controls = [name for name, s in (("encrypted", encryption), ("tokenized", tokenized), ("security reviewed", review)) if s == "yes"]
+    return {"encryption": encryption, "tokenized": tokenized, "review": review, "protected": protected, "controls": controls}
+
+
 def sensitivity(items: list[dict]) -> str | None:
     value = first_attribute(items, CLASSIFICATION_KEYS)
     if value is not None and any(w in core.attribute_value(value).lower() for w in SENSITIVE_WORDS):
@@ -306,7 +331,8 @@ def trust_zone_crossings(model: core.Model, pack: core.RulePack) -> dict:
     """The interfaces, services and data flows that cross a trust-zone boundary: every `flow`, `triggering`, `serving`
     or `access` relationship whose two ends sit in different zones (element_zones). Each crossing carries its kind
     (interface, service, data flow, data access or trigger), whether it is encrypted and security reviewed (from the
-    relationship's `attributes`: encrypted, encryption, tls, mtls...; security_review, reviewed, review_status...),
+    relationship's `attributes`: encrypted, encryption, tls, mtls...; tokenized (v3.1.4, a data-protection control that
+    counts as encryption does); security_review, reviewed, review_status...; _relationship_controls),
     whether it touches sensitive data (a classification such as confidential or PCI on either end or the link), whether
     either end changes (`gap` new, enhanced or eliminated), its flags and a risk: high when stated unencrypted, or when
     encryption is not stated, it is not reviewed and it is gap-affected or touches sensitive data; low when encrypted
@@ -336,15 +362,17 @@ def trust_zone_crossings(model: core.Model, pack: core.RulePack) -> dict:
             what = "interface"
         else:
             what = {"flow": "data flow", "access": "data access", "serving": "service", "triggering": "trigger"}[typ]
-        encryption = word_state(first_attribute([rel], ENCRYPTION_KEYS))
-        review = word_state(first_attribute([rel], REVIEW_KEYS))
+        controls = _relationship_controls(rel)
+        encryption, review, protected = controls["encryption"], controls["review"], controls["protected"]
         sensitive = sensitivity([rel, model.elements[s], model.elements[t]])
         changing = [e for e in (s, t) if model.elements[e].get("gap") in ("new", "enhanced", "eliminated")]
         flags = []
-        if encryption == "no":
+        if protected == "no":
             flags.append("unencrypted")
-        elif encryption == "unknown":
+        elif protected == "unknown":
             flags.append("encryption not stated")
+        elif controls["tokenized"] == "yes" and encryption != "yes":
+            flags.append("tokenized")
         if review == "no":
             flags.append("review not passed")
         elif review == "unknown":
@@ -353,15 +381,15 @@ def trust_zone_crossings(model: core.Model, pack: core.RulePack) -> dict:
             flags.append("gap-affected")
         if sensitive:
             flags.append(f"sensitive data ({sensitive})")
-        if encryption == "no" or (encryption == "unknown" and review != "yes" and (changing or sensitive)):
+        if protected == "no" or (protected == "unknown" and review != "yes" and (changing or sensitive)):
             risk = "high"
-        elif encryption == "yes" and review == "yes":
+        elif protected == "yes" and review == "yes":
             risk = "low"
         else:
             risk = "medium"
         crossings.append({"source": s, "target": t, "type": typ, "label": rel.get("label") or "", "access": rel.get("access") or "", "kind": what,
                           "source_zone": zs[0], "target_zone": zt[0], "source_basis": zs[1], "target_basis": zt[1], "encryption": encryption,
-                          "review": review, "sensitive": sensitive, "gap_affected": changing, "flags": flags, "risk": risk})
+                          "tokenized": controls["tokenized"], "controls": controls["controls"], "review": review, "sensitive": sensitive, "gap_affected": changing, "flags": flags, "risk": risk})
     order = {r: i for i, r in enumerate(CROSSING_RISKS)}
     crossings.sort(key=lambda c: (order[c["risk"]], c["source_zone"], c["target_zone"], core.name(model, c["source"]), core.name(model, c["target"]), c["type"]))
     unresolved.sort(key=lambda u: (core.name(model, u["source"]), core.name(model, u["target"]), u["type"]))

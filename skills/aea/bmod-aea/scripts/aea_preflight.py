@@ -96,7 +96,8 @@ PREFLIGHT_RULES = (  # (rule, severity, section, decision pack signal or None, w
     ("PF-12", "error", "drift", None, "the change targets, or adds a relationship to, an element that is `gap: eliminated`"),
     ("PF-20", "warning", "boundaries", "DEC-4", "the change crosses between declared trust zones"),
     ("PF-21", "warning", "boundaries", "DEC-5", "the change reaches personal data, or data classified confidential or restricted"),
-    ("PF-22", "error", "boundaries", None, "that sensitive data is reached across a trust zone boundary"),
+    ("PF-22", "error", "boundaries", None, "that sensitive data is reached across a trust zone boundary (v3.1.4: a warning when every "
+                                           "crossing is encrypted or tokenized but not yet security reviewed, info when it is both)"),
     ("PF-23", "warning", "boundaries", None, "the proposal changes a `trust_zone`, `data_classification` or `pii`"),
     ("PF-30", "error", "sunset", "DEC-8", "a reached element is past its sunset date but not `gap: eliminated`"),
     ("PF-31", "warning", "sunset", "DEC-7", "a reached application's TIME disposition is Eliminate"),
@@ -291,6 +292,25 @@ def apply_proposal(model, proposal) -> dict:
 # ---------------------------------------------------------------- the linter
 
 
+def _crossing_controls(relationships: list, crossed: list[dict]) -> tuple[str, list[str]]:
+    """v3.1.4 flow-level control attestation for PF-22: reads every relationship behind the crossed steps (either direction,
+    of the step's type, including a proposal's `add_relationships`) with aea_portfolio._relationship_controls, the keys and
+    words `trust_zone_crossings` and `ingest-decision` use. ("attested", controls) when every one is encrypted or tokenized
+    and security reviewed; ("protected", controls) when every one is encrypted or tokenized but a review is pending;
+    ("none", []) otherwise, the unmitigated case that stays an error."""
+    portfolio = _sibling("aea_portfolio")
+    states = []
+    for step in crossed:
+        ends, typ = {step["from"], step["to"]}, step["relationship_type"]
+        rels = [r for r in relationships if isinstance(r, dict) and str(r.get("type") or "") == typ and {r.get("source"), r.get("target")} == ends]
+        states += [portfolio._relationship_controls(r) for r in rels] or [None]
+    if not states or any(c is None or c["protected"] != "yes" for c in states):
+        return "none", []
+    names = ("encrypted", "tokenized", "security reviewed")
+    controls = [n for n in names if any(n in c["controls"] for c in states)]
+    return ("attested" if all(c["review"] == "yes" for c in states) else "protected"), controls
+
+
 def _pf(rule: str, message: str, **where) -> dict:
     item = {"severity": RULE_SEVERITY[rule], "rule": rule, "section": RULE_SECTION[rule], "message": message}
     if RULE_SIGNAL[rule]:
@@ -458,7 +478,16 @@ def preflight(model, target_ids=(), proposal=None, *, pack=None, baseline=None, 
         findings.append(_pf("PF-21", f"the change reaches `{d['id']}`, {what}, at hop {d['hop']}", **where))
         if crossed:
             hops = "; ".join(f"{s['from']} -> {s['to']}" for s in crossed)
-            findings.append(_pf("PF-22", f"`{d['id']}`, {what}, is reached across a trust zone boundary ({hops})", **where))
+            state, controls = _crossing_controls(overlay["relationships"], crossed)
+            message = f"`{d['id']}`, {what}, is reached across a trust zone boundary ({hops})"
+            if state == "none":
+                findings.append(_pf("PF-22", message, **where))
+            else:  # v3.1.4: controls attested on every crossing soften the finding
+                done = ", ".join(controls)
+                tail = f"; every crossing attests {done}" if state == "attested" else f"; the crossings are {done} but the security review is pending"
+                finding = _pf("PF-22", message + tail, **where, controls=controls)
+                finding["severity"] = "info" if state == "attested" else "warning"
+                findings.append(finding)
     for eid, fields in p["changes"].items():
         for key in BOUNDARY_KEYS:
             if key not in fields:

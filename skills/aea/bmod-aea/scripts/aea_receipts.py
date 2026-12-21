@@ -53,12 +53,16 @@ def bind(namespace) -> None:
 
 DECISION_ORIGINS = {"sa": "Winston (Solution Architect)", "po": "Sofia (Product Owner)", "arb": "Architecture Review Board"}
 DECISION_TOP_KEYS = {"from", "by", "date", "work_package", "summary", "decisions", "waivers", "change_requests", "work_packages", "questions_closed",
-                     "base_model_fingerprint"}
-DECISION_SECTIONS = ("decisions", "waivers", "change_requests", "work_packages", "questions_closed")
+                     "flow_controls", "base_model_fingerprint"}
+DECISION_SECTIONS = ("decisions", "waivers", "change_requests", "work_packages", "questions_closed", "flow_controls")
 DECISION_KEYS = {"kind", "id", "ref", "title", "status", "decision", "rationale", "product", "applies_to", "principles", "date", "superseded_by"}
 WAIVER_KEYS = {"id", "ref", "title", "status", "expires", "principles", "applies_to", "rationale", "conditions", "date"}
 WP_STATUS_KEYS = {"id", "status", "note"}
 QUESTION_CLOSE_KEYS = {"about", "question", "answer"}
+# v3.1.4: attests the security controls of one relationship (a flow, serving, access...) between `source` and `target`,
+# merged into its `attributes` under the keys aea_portfolio.trust_zone_crossings and aea_preflight's PF-22 read.
+_FLOW_CONTROL_KEYS = {"source", "target", "type", "encryption", "tokenized", "security_reviewed", "note"}
+_FLOW_CONTROLS = (("encryption", "ENCRYPTION_KEYS"), ("tokenized", "_TOKENIZATION_KEYS"), ("security_reviewed", "REVIEW_KEYS"))
 CHANGE_REQUEST_KEYS = {"id", "ref", "title", "kind", "status", "rationale", "driver", "work_package", "applies_to", "date", "close_questions"}
 # Phase H triage: an incremental change the current architecture absorbs, a targeted update to the phase that owns it, or the
 # trigger for a new ADM cycle. The TOGAF® simplification and re-architecting change classes are accepted as their nearest kind.
@@ -198,7 +202,7 @@ def plan_decisions(model: core.Model, pack: core.RulePack, data, label: str, tod
     if default_wp is not None and kind_of(default_wp) != "Work Package":
         problems.append(f"`work_package` {default_wp!r} is not a Work Package in the model")
     plan = {"files": files, "changed": set(), "records_added": [], "records_updated": [], "relationships_added": [], "work_packages": [],
-            "questions_closed": [], "unchanged": []}
+            "questions_closed": [], "flow_controls": [], "unchanged": []}
     known = core.existing_relationships(files)
 
     def refs(at: str, entry: dict, key: str, kind: str | None = None) -> list[str]:
@@ -556,11 +560,75 @@ def plan_decisions(model: core.Model, pack: core.RulePack, data, label: str, tod
         if not found:
             continue
         close_question(found[0], found[1], entry.get("answer"), core.question_change_request(found[1], cr_index()), date)
+    for i, entry in enumerate(sections["flow_controls"]):
+        _flow_control(f"flow_controls[{i}]", entry, files, by_id, plan, problems, by, date)
     if problems:
         raise core.IntakeError(label, problems)
     plan["origin"] = {"from": origin, "by": by, "date": date}
     plan["warnings"] = warnings
     return plan
+
+
+def _flow_control(at: str, entry, files: dict, by_id: dict, plan: dict, problems: list, by: str, date: str | None) -> None:
+    """v3.1.4: one `flow_controls:` entry. Finds the one relationship from `source` to `target` (of `type` when given; none,
+    or more than one, is a problem) and merges the controls it attests into that relationship's `attributes`, each under
+    the key the relationship already reads it by (the first of aea_portfolio's ENCRYPTION_KEYS, _TOKENIZATION_KEYS or
+    REVIEW_KEYS it holds) or else `encryption`, `tokenized`, `security_reviewed`; other attributes are kept."""
+    if not isinstance(entry, dict):
+        problems.append(f"{at}: must be a mapping")
+        return
+    before = len(problems)
+    problems.extend(f"{at}: key {k!r} is not allowed here; use {', '.join(sorted(_FLOW_CONTROL_KEYS))}" for k in entry if k not in _FLOW_CONTROL_KEYS)
+    for key in ("source", "target"):
+        if not isinstance(entry.get(key), str) or not entry[key].strip():
+            problems.append(f"{at}: `{key}` is required, an element id")
+        elif entry[key] not in by_id:
+            problems.append(f"{at}: `{key}` names {entry[key]!r}, which is not an element in the model")
+    if entry.get("type") is not None and (not isinstance(entry["type"], str) or not entry["type"].strip()):
+        problems.append(f"{at}: `type` must be a relationship type such as flow, serving or access")
+    for key, kinds, what in (("encryption", (str, bool), "text or true/false"), ("tokenized", (bool,), "true or false"),
+                             ("security_reviewed", (str, bool), "text (a review reference) or true/false"), ("note", (str,), "text")):
+        if key in entry and (not isinstance(entry[key], kinds) or (isinstance(entry[key], str) and not entry[key].strip())):
+            problems.append(f"{at}: `{key}` must be {what}")
+    if not any(key in entry for key, _ in _FLOW_CONTROLS):
+        problems.append(f"{at}: attest at least one control: encryption, tokenized or security_reviewed")
+    if len(problems) > before:
+        return
+    source, target, typ = entry["source"], entry["target"], entry.get("type")
+    matches = [(layer, rel) for layer, data in files.items() if isinstance(data, dict) and isinstance(data.get("relationships"), list)
+               for rel in data["relationships"] if isinstance(rel, dict) and rel.get("source") == source and rel.get("target") == target
+               and (typ is None or str(rel.get("type", "")).strip().lower() == typ.strip().lower())]
+    sig = lambda rel: f"{source} -[{rel.get('type')}" + (f":{rel['label']}" if rel.get("label") else "") + f"]-> {target}"
+    if not matches:
+        problems.append(f"{at}: no relationship from {source!r} to {target!r}" + (f" of type {typ!r}" if typ else "") + " is in the model")
+        return
+    if len(matches) > 1:
+        problems.append(f"{at}: {len(matches)} relationships run from {source!r} to {target!r}, so the entry is ambiguous"
+                        + ("" if typ else "; give `type`") + ": " + "; ".join(sig(rel) for _, rel in matches))
+        return
+    layer, rel = matches[0]
+    if not isinstance(rel.get("attributes"), dict):
+        rel["attributes"] = {}
+    attrs, changes = rel["attributes"], {}
+    portfolio = core.aea_portfolio
+    for key, keys_name in _FLOW_CONTROLS:
+        if key not in entry:
+            continue
+        keys = getattr(portfolio, keys_name)
+        write = next((k for k in keys if attrs.get(k) not in (None, "", [], {}) or rel.get(k) not in (None, "", [], {})), key)
+        if attrs.get(write) != entry[key]:
+            changes[write] = {"from": attrs.get(write, rel.get(write)), "to": entry[key]}
+            attrs[write] = entry[key]
+    if entry.get("note") and attrs.get("controls_note") != entry["note"]:
+        changes["controls_note"] = {"from": attrs.get("controls_note"), "to": entry["note"]}
+        attrs["controls_note"] = entry["note"]
+    if not changes:
+        plan["unchanged"].append(sig(rel))
+        return
+    attrs.update({"controls_attested_by": by, **({"controls_attested_on": date} if date else {})})
+    plan["flow_controls"].append({"relationship": sig(rel), "layer": layer, "changes": changes,
+                                  "controls": portfolio._relationship_controls(rel)["controls"]})
+    plan["changed"].add(layer)
 
 
 def _md(value) -> str:
@@ -570,7 +638,8 @@ def _md(value) -> str:
 def _receipt_changes_markdown(plan: dict) -> list[str]:
     """v3.1.3: the `## Receipt changes` section of an `ingest-decision --changeset-out` Markdown change-set: the records added
     and updated (ADRs, building block selections, waivers, change requests), relationships added, work package status
-    changes and questions closed, so a reviewer need not read the YAML diff. Empty when the receipt changes nothing."""
+    changes, questions closed and (v3.1.4) flow controls updated, so a reviewer need not read the YAML diff. Empty when the
+    receipt changes nothing."""
     lines = []
     for title, items, fmt in (
             ("Records added", plan.get("records_added"), lambda r: f"`{_md(r['id'])}` ({_md(r.get('section'))}"
@@ -582,7 +651,10 @@ def _receipt_changes_markdown(plan: dict) -> list[str]:
             ("Work package status", plan.get("work_packages"), lambda w: f"`{_md(w['id'])}`: {_md(w.get('from') or 'unset')} -> {_md(w.get('to'))}"
              + (f" ({_md(w['note'])})" if w.get("note") else "")),
             ("Questions closed", plan.get("questions_closed"), lambda q: f"`{_md(q.get('about'))}`: {_md(q.get('question'))}"
-             + (f" (via `{_md(q['change_request'])}`)" if q.get("change_request") else "") + (f" - {_md(q['answer'])}" if q.get("answer") else ""))):
+             + (f" (via `{_md(q['change_request'])}`)" if q.get("change_request") else "") + (f" - {_md(q['answer'])}" if q.get("answer") else "")),
+            ("Flow controls updated", plan.get("flow_controls"), lambda f: f"`{_md(f['relationship'])}`: "
+             + ", ".join(f"`{_md(k)}` {_md(v['from'] if v['from'] is not None else 'unset')} -> {_md(v['to'])}" for k, v in sorted(f["changes"].items()))
+             + (f" (attested: {_md(', '.join(f['controls']))})" if f.get("controls") else ""))):
         if items:
             lines += [f"### {title}", ""] + [f"- {fmt(item)}" for item in items] + [""]
     return ["## Receipt changes", ""] + lines if lines else []
@@ -611,6 +683,8 @@ def run_ingest_decision(args) -> int:
     for warning in plan["warnings"]:
         print(f"warning: {warning}", file=sys.stderr)
     keys = ("records_added", "records_updated", "relationships_added", "work_packages", "questions_closed", "unchanged")
+    if data.get("flow_controls") is not None:  # v3.1.4: reported only for a receipt that carries the section
+        keys = keys[:-1] + ("flow_controls", "unchanged")
     result = {"ok": True, "dry_run": bool(args.dry_run), "source": str(source), "receipt": plan["origin"],
               "summary": {k: len(plan[k]) for k in keys}, **{k: plan[k] for k in keys}}
     if receipt_fingerprint(data) is not None:

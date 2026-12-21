@@ -89,7 +89,7 @@ class ReceiptsFacadeTest(unittest.TestCase):
     def test_module_size_and_line_endings(self):
         raw = RECEIPTS_SCRIPT.read_bytes()
         self.assertNotIn(b"\r", raw)
-        self.assertTrue(480 <= raw.count(b"\n") <= 650, raw.count(b"\n"))  # v2.6.0 slice 3 adds the first-class ADR write path; v3.1.3 the receipt-changes Markdown
+        self.assertTrue(480 <= raw.count(b"\n") <= 720, raw.count(b"\n"))  # v2.6.0 slice 3 adds the first-class ADR write path; v3.1.3 the receipt-changes Markdown; v3.1.4 flow_controls
         for path in (Path(aea_model.__file__), BMOD_TOML, Path(__file__), base.ROOT / "README.md"):
             self.assertNotIn(b"\r", path.read_bytes(), path)
 
