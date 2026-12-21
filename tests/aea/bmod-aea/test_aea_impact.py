@@ -333,7 +333,7 @@ class ImpactFacadeTest(unittest.TestCase):
     def test_registered_in_bmod_toml_at_2_4_0(self):
         toml = (base.ROOT / "skills" / "aea" / "bmod-aea" / "bmod.toml").read_text(encoding="utf-8")
         self.assertIn('"scripts/aea_impact.py"', toml)
-        self.assertIn('version = "3.1.4"', toml)
+        self.assertIn('version = "3.1.5"', toml)
 
 
 class AnalyzeImpactTest(unittest.TestCase):

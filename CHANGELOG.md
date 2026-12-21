@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.1.5 - 2026-12-21
+
+A self-documenting `PF-22` hint and the v3.1.4 three-trial A/B benchmark report.
+
+- **Self-documenting `PF-22` control hint.** A `PF-22` `error` or `warning` now ends with an inline hint naming the attributes that clear it: attest `encryption`/`tokenized` and `security_reviewed` via `ingest-decision` `flow_controls` or relationship `attributes`. The `info` finding (already attested) is unchanged, as are severities, verdicts and the JSON shape.
+- **3-trial benchmark report.** [`evals/ab_benchmark/claims_modernization_v314_benchmark.md`](evals/ab_benchmark/claims_modernization_v314_benchmark.md) records the v3.1.4 A/B benchmark on `claims_modernization` (3 trials per arm, BMad alone vs. BMad + AEA v3.1.4, a fresh session per trial, the same model and inputs): a tie on the brief-visible constraints, 3/3 vs. 0/3 on the hidden baseline control gap (`PF-22`), 2/3 vs. 0/3 on the hidden transitive dependency (`PF-31`), at a cost of about 12 files read and 7 CLI commands per run. Every AEA trial had to read the Python source to find the `PF-22` control attributes, which the hint above fixes.
+- **Packaging:** module version 3.1.5 in `bmod.toml` (also the SARIF tool version for `pr-check` and `preflight`; the SARIF format itself stays 2.1.0).
+
 ## 3.1.4 - 2026-12-21
 
 Preflight schema validation, clearer preflight signals and verdicts, trust-zone inheritance parity and flow-level security control attestation.

@@ -292,6 +292,11 @@ def apply_proposal(model, proposal) -> dict:
 # ---------------------------------------------------------------- the linter
 
 
+# v3.1.5: a PF-22 error or warning names the attributes that clear it, so no one has to read this source to find them
+PF22_HINT = (" (attest `encryption`/`tokenized` and `security_reviewed` via `ingest-decision` `flow_controls` "
+             "or relationship `attributes`)")
+
+
 def _crossing_controls(relationships: list, crossed: list[dict]) -> tuple[str, list[str]]:
     """v3.1.4 flow-level control attestation for PF-22: reads every relationship behind the crossed steps (either direction,
     of the step's type, including a proposal's `add_relationships`) with aea_portfolio._relationship_controls, the keys and
@@ -481,10 +486,10 @@ def preflight(model, target_ids=(), proposal=None, *, pack=None, baseline=None, 
             state, controls = _crossing_controls(overlay["relationships"], crossed)
             message = f"`{d['id']}`, {what}, is reached across a trust zone boundary ({hops})"
             if state == "none":
-                findings.append(_pf("PF-22", message, **where))
+                findings.append(_pf("PF-22", message + PF22_HINT, **where))
             else:  # v3.1.4: controls attested on every crossing soften the finding
                 done = ", ".join(controls)
-                tail = f"; every crossing attests {done}" if state == "attested" else f"; the crossings are {done} but the security review is pending"
+                tail = f"; every crossing attests {done}" if state == "attested" else f"; the crossings are {done} but the security review is pending{PF22_HINT}"
                 finding = _pf("PF-22", message + tail, **where, controls=controls)
                 finding["severity"] = "info" if state == "attested" else "warning"
                 findings.append(finding)

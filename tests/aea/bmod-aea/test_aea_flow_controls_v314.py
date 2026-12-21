@@ -178,6 +178,17 @@ class Pf22ControlsTest(unittest.TestCase):
             self.assertEqual(result["counts"]["error"], 0, result["findings"])
             self.assertEqual(result["verdict"], "pass")
 
+    def test_error_and_warning_name_the_clearing_attributes(self):  # v3.1.5 self-documenting hint
+        hint = "(attest `encryption`/`tokenized` and `security_reviewed` via `ingest-decision` `flow_controls` or relationship `attributes`)"
+        for attrs, severity in (({}, "error"), ({"tokenized": True}, "warning"),
+                                ({"encryption": True, "security_reviewed": True}, "info")):
+            finding = next(f for f in self.run_preflight(controlled(**attrs))["findings"] if f["rule"] == "PF-22")
+            self.assertEqual(finding["severity"], severity, attrs)
+            if severity == "info":
+                self.assertNotIn("attest `", finding["message"])
+            else:
+                self.assertTrue(finding["message"].endswith(hint), finding["message"])
+
     def test_proposal_add_relationships_attributes_are_read(self):
         model = decision_model("DS1", {"expires": "2027-12-31"})
         del model["relationships"][0]

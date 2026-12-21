@@ -85,6 +85,8 @@ _TOKENIZATION_KEYS = ("tokenized", "tokenised", "tokenization", "tokenisation") 
 CLASSIFICATION_KEYS = ("classification", "data_classification", "sensitivity")
 YES_WORDS = {"true", "yes", "y", "on", "required", "enforced", "enabled", "approved", "passed", "pass", "done", "complete", "completed", "reviewed", "signed off"}
 NO_WORDS = {"false", "no", "n", "off", "none", "plaintext", "plain text", "unencrypted", "disabled", "pending", "open", "not reviewed", "failed", "fail", "rejected", "tbd"}
+# v3.1.5: the protocols and ciphers `ingest-decision` `flow_controls` accepts as `encryption` text, alone or with a version (TLS 1.3, AES-256)
+CONTROL_PROTOCOL_WORDS = ("tls", "mtls", "ssl", "https", "ipsec", "ssh", "sftp", "aes", "pgp", "gpg", "vpn", "wireguard", "kms")
 SENSITIVE_WORDS = ("confidential", "restricted", "secret", "sensitive", "pii", "personal", "pci", "cardholder", "special category")
 CROSSING_RISKS = ("high", "medium", "low")
 INFRA_TYPES = ("Node", "Device", "System Software")

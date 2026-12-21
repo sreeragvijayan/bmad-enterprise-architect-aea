@@ -244,7 +244,7 @@ class IpNoticeTest(unittest.TestCase):
         self.assertNotIn(b"\r", raw)  # LF line endings
         text = raw.decode("utf-8")
         self.assertIn("](../README.md)", text)  # links back to the README
-        for heading in ("## `aea_model.py`", "## The rule pack", "## Known limits (v3.1.4)"):
+        for heading in ("## `aea_model.py`", "## The rule pack", "## Known limits (v3.1.5)"):
             self.assertIn(heading, text)
         self.assertEqual(TRADEMARK_MISUSE.findall(text), [])
         readme = (self.root / "README.md").read_text(encoding="utf-8")

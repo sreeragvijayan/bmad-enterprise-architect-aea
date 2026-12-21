@@ -569,6 +569,30 @@ def plan_decisions(model: core.Model, pack: core.RulePack, data, label: str, tod
     return plan
 
 
+_PROTOCOL_VALUE = re.compile(r"([a-z]+)(?:[\s_/-]*v?\d[a-z0-9._-]*)?")  # TLS, mTLS, TLS 1.3, AES-256-GCM
+_REVIEW_REFERENCE = re.compile(r"(?=.*\d)[a-z0-9][a-z0-9 #/._:-]{0,63}")  # SR-42, SEC 2026/17
+
+
+def _control_value_problem(key: str, value) -> str | None:
+    """v3.1.5 strict `flow_controls` values: None when ingest-decision accepts `value` for `key`, else the reason naming what
+    it accepts. `tokenized` takes true or false; `encryption` also an aea_portfolio yes/no word or a protocol or cipher from
+    CONTROL_PROTOCOL_WORDS (optionally versioned); `security_reviewed` also a yes/no word or a review reference with a number."""
+    portfolio = core.aea_portfolio
+    if isinstance(value, bool):
+        return None
+    text, words = (value.strip().lower() if isinstance(value, str) else ""), portfolio.YES_WORDS | portfolio.NO_WORDS
+    listed = f"a yes/no word ({', '.join(sorted(words))})"
+    if key == "encryption":
+        match = _PROTOCOL_VALUE.fullmatch(text)
+        ok = text in words or bool(match and match.group(1) in portfolio.CONTROL_PROTOCOL_WORDS)
+        accepted = f"true or false, {listed} or a protocol or cipher, optionally versioned ({', '.join(portfolio.CONTROL_PROTOCOL_WORDS)}; e.g. TLS 1.3, AES-256)"
+    elif key == "security_reviewed":
+        ok, accepted = text in words or bool(_REVIEW_REFERENCE.fullmatch(text)), f"true or false, {listed} or a review reference with a number (e.g. SR-42)"
+    else:
+        ok, accepted = False, "true or false"
+    return None if ok else f"`{key}` must be {accepted}; got {value!r}"
+
+
 def _flow_control(at: str, entry, files: dict, by_id: dict, plan: dict, problems: list, by: str, date: str | None) -> None:
     """v3.1.4: one `flow_controls:` entry. Finds the one relationship from `source` to `target` (of `type` when given; none,
     or more than one, is a problem) and merges the controls it attests into that relationship's `attributes`, each under
@@ -586,10 +610,9 @@ def _flow_control(at: str, entry, files: dict, by_id: dict, plan: dict, problems
             problems.append(f"{at}: `{key}` names {entry[key]!r}, which is not an element in the model")
     if entry.get("type") is not None and (not isinstance(entry["type"], str) or not entry["type"].strip()):
         problems.append(f"{at}: `type` must be a relationship type such as flow, serving or access")
-    for key, kinds, what in (("encryption", (str, bool), "text or true/false"), ("tokenized", (bool,), "true or false"),
-                             ("security_reviewed", (str, bool), "text (a review reference) or true/false"), ("note", (str,), "text")):
-        if key in entry and (not isinstance(entry[key], kinds) or (isinstance(entry[key], str) and not entry[key].strip())):
-            problems.append(f"{at}: `{key}` must be {what}")
+    problems.extend(f"{at}: {why}" for key, _ in _FLOW_CONTROLS if key in entry and (why := _control_value_problem(key, entry[key])))
+    if "note" in entry and (not isinstance(entry["note"], str) or not entry["note"].strip()):
+        problems.append(f"{at}: `note` must be text")
     if not any(key in entry for key, _ in _FLOW_CONTROLS):
         problems.append(f"{at}: attest at least one control: encryption, tokenized or security_reviewed")
     if len(problems) > before:

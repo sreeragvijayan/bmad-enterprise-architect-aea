@@ -14,7 +14,7 @@ The complete reference for `aea` v3.1.4: the skills and Vijay's phased workflow,
 - [Architecture-first workspace convention](#architecture-first-workspace-convention)
 - [Conversational walkthrough](#conversational-walkthrough)
 - [CI enforcement & severity policy](#ci-enforcement--severity-policy)
-- [Known limits (v3.1.4)](#known-limits-v314)
+- [Known limits (v3.1.5)](#known-limits-v315)
 - [Benchmarks and evals](#benchmarks-and-evals)
 
 ## Skills and agent
@@ -243,7 +243,7 @@ In the tool's own output the tiers are the `info`, `warning` and `error` severit
 
 The SARIF 2.1.0 logs from `--format sarif` are portable. [`.github/workflows/aea-ci.yml`](../.github/workflows/aea-ci.yml) uploads them to GitHub code scanning, but any SARIF-aware viewer or CI system (Azure DevOps, GitLab, a SARIF viewer in the IDE) reads the same file, and the exit code gates the build wherever it runs.
 
-## Known limits (v3.1.4)
+## Known limits (v3.1.5)
 
 - Evidence staleness, ADR `review_date` and dispensation expiry are judged against today's date. `adr-review-required` from a material change needs a baseline: `diff --since` or `pr-check --baseline` with a snapshot taken before the change; `check` alone flags only an overdue `review_date`.
 - `query --touches` walks one hop of neighbours only and leaves out prose and diagrams; for a wider view use `impact` or a work-package `handoff`.

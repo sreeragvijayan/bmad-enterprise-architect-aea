@@ -70,7 +70,7 @@ class FacadeTest(unittest.TestCase):
     def test_bmod_toml_ships_the_script_at_2_1_0(self):
         bmod = tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]
         self.assertIn("scripts/aea_tier.py", bmod["scripts"])
-        self.assertEqual(bmod["version"], "3.1.4")
+        self.assertEqual(bmod["version"], "3.1.5")
 
     def test_schema_documents_tier(self):
         text = SCHEMA.read_text(encoding="utf-8")
