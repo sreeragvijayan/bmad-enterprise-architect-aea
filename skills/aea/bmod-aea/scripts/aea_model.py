@@ -35,6 +35,8 @@ Commands, each printing one JSON object on stdout:
             Element and relationship `attributes` become <properties>, one property definition per key
   rules    lists rule pack entries with their ids; --status filters by status (--unverified is
             --status unverified), --entities lists the TOGAF® entity types a model may use
+            (v3.1.5) `rules <RULE_ID> --explain [--format md|json]` explains one preflight PF rule instead: what it
+            checks, the attributes it reads, its severities and how to clear it; an unknown id exits 2 listing the valid ids.
   snapshot  saves the model's elements and open questions to --out, for a later diff
   diff      elements added, removed, renamed and changed, and open questions resolved, since --since;
             with --phase, what was added or changed outside that phase's layers and types; with --phase h,
@@ -1952,6 +1954,19 @@ def read_json_or_yaml(path: str, what: str):
         raise InputError(f"cannot read {what} {path}: {exc}") from exc
 
 
+def run_rules_command(args) -> int:
+    """`rules`: the rule pack list (aea_rulepack.run_rules), or with RULE_ID (v3.1.5) one preflight rule explained by aea_preflight."""
+    if args.rule_id is None and not args.explain:
+        return run_rules(args)
+    result = aea_preflight.explain_rule(args.rule_id) if args.rule_id is not None else {
+        "ok": False, "error": "--explain needs a rule id, e.g. `rules PF-22 --explain`", "valid_rules": list(aea_preflight.RULE_IDS)}
+    if not result["ok"]:
+        print(json.dumps(result), file=sys.stderr)
+        return 2
+    write_or_print(json.dumps(result, indent=2) + "\n" if args.format == "json" else aea_preflight.format_rule_explanation_markdown(result), None, {})
+    return 0
+
+
 def run_preflight(args) -> int:
     """`preflight`: the pre-flight spec linter (aea_preflight.py). Exit 0 when it passes, 1 when it fails (any error, or
     any warning with --strict) or the model has schema errors, 2 on bad arguments or an unusable proposal."""
@@ -2742,6 +2757,9 @@ def main(argv=None) -> int:
     rules.add_argument("--status", choices=list(RULE_STATUSES), help="only entries with this status")
     rules.add_argument("--unverified", action="store_true", help="same as --status unverified")
     rules.add_argument("--entities", action="store_true", help="only the TOGAF® entity names a model may use, and the unmapped ones")
+    rules.add_argument("rule_id", nargs="?", metavar="RULE_ID", help="a preflight rule id such as PF-22 (case-insensitive): explain that rule instead of listing the pack")
+    rules.add_argument("--explain", action="store_true", help="with RULE_ID: what the rule checks, its severities and how to clear it")
+    rules.add_argument("--format", default="md", choices=("md", "json"), help="for --explain: md (the default) or json")
     snapshot = sub.add_parser("snapshot", help="save the model's elements and open questions for a later diff")
     snapshot.add_argument("--repository", required=True)
     snapshot.add_argument("--rule-pack")
@@ -2915,7 +2933,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.command == "handoff" and args.target not in ("ba", "pm") and not (args.work_package or args.all or args.list):
         handoff.error("one of the arguments --work-package --all --list is required (or --target ba or --target pm)")
-    commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff, "promote": run_promote, "gate-check": run_gate_check, "impact": run_impact, "audit": run_audit,
+    commands = {"init": run_init, "check": run_check, "render": run_render, "export": run_export, "rules": run_rules_command, "snapshot": run_snapshot, "diff": run_diff, "trace": run_trace, "schema": run_schema, "publish": run_publish, "handoff": run_handoff, "promote": run_promote, "gate-check": run_gate_check, "impact": run_impact, "audit": run_audit,
                 "ingest": run_ingest, "import-archimate": run_import_archimate, "ingest-decision": run_ingest_decision, "migrate-rules": run_migrate_rules,
                 "pr-check": run_pr_check, "query": run_query, "process": run_process, "tier": run_tier, "decision-pack": run_decision_pack,
                 "preflight": run_preflight, "explore": run_explore, "sync": run_sync}

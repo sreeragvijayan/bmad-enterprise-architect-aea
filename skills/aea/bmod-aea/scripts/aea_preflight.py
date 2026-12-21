@@ -653,3 +653,96 @@ def format_preflight_markdown(result: dict) -> str:
     lines += ["", "_A pre-flight aid generated from the model; the review board decides. TOGAF® and ArchiMate® are registered "
               "trademarks of The Open Group; aea is an independent project not affiliated with The Open Group._"]
     return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- rule explanations (v3.1.5, `rules <RULE_ID> --explain`)
+
+RULE_IDS = tuple(rule for rule, _, _, _, _ in PREFLIGHT_RULES)
+RULE_REMEDIATION = {  # one concrete next step per rule; PF-22 is detailed in _pf22_details
+    "PF-0": "Remove or rename the key; a proposal takes " + ", ".join(f"`{k}`" for k in PROPOSAL_KEYS) + ".",
+    "PF-1": "Record a dispensation (waiver) for the ADR through `ingest-decision` `waivers:`, or revise the ADR so it no longer departs from the principle.",
+    "PF-2": "Renew the dispensation with a new `expires` through `ingest-decision` `waivers:`, or bring the design back into line with the principle.",
+    "PF-3": "Renew the dispensation before it expires, or plan the work that removes the need for it.",
+    "PF-4": "Settle the ADR review (record the outcome through `ingest-decision` `decisions:`) before building on it.",
+    "PF-5": "Decide the ADR (status accepted or rejected) through `ingest-decision` `decisions:`.",
+    "PF-10": "Review what changed since the baseline snapshot and confirm the proposal still holds; take a new `snapshot` once accepted.",
+    "PF-11": "Declare the element's `gap` (new, enhanced or eliminated) in the proposal's `changes`.",
+    "PF-12": "Retarget the change to the element that replaces the eliminated one, or revisit the `gap: eliminated` decision.",
+    "PF-20": "Confirm the crossing is intended and attest its controls (see `rules PF-22 --explain`).",
+    "PF-21": "Confirm the data handling is intended; keep `pii` and `data_classification` accurate on the data entity.",
+    "PF-23": "Have the security owner review the `trust_zone`, `data_classification` or `pii` change before it is built.",
+    "PF-30": "Mark the element `gap: eliminated`, extend its `sunset`, or move the dependency to its replacement.",
+    "PF-31": "Avoid building on an application with TIME disposition Eliminate; depend on its successor instead.",
+    "PF-32": "Plan the dependency around the application's migration.",
+    "PF-33": "Plan for the element's sunset date: depend on its successor or confirm the retirement plan.",
+    "PF-40": "Declare the missing `trust_zone` / `data_classification`, resolve unknown targets, or verify the evidence, then rerun `preflight`.",
+    "PF-41": "Fill in the missing trust zone or data classification, or refresh the stale or assumed evidence, then rerun `preflight`.",
+}
+
+
+def _pf22_details() -> dict:
+    """PF-22 read from the code that raises it: _crossing_controls over aea_portfolio._relationship_controls, its keys and words."""
+    portfolio, receipts = _sibling("aea_portfolio"), "`ingest-decision` `flow_controls:`"
+    words = lambda s: ", ".join(sorted(s))
+    return {
+        "evaluated_attributes": [
+            {"attribute": "encryption", "aliases": list(portfolio.ENCRYPTION_KEYS), "meaning": "the flow is encrypted in transit"},
+            {"attribute": "tokenized", "aliases": list(portfolio._TOKENIZATION_KEYS), "meaning": "the sensitive data is tokenized; counts as protection, as encryption does"},
+            {"attribute": "security_reviewed", "aliases": list(portfolio.REVIEW_KEYS), "meaning": "the flow passed a security review"}],
+        "where_read": "every relationship of the crossed step's type between its two elements (either direction, including a proposal's "
+                      "`add_relationships`): the first alias found under its `attributes`, else on the relationship itself",
+        "accepted_values": {
+            "yes": f"true, or any other non-empty text, e.g. {words(portfolio.YES_WORDS)}, a protocol (TLS 1.3) or a review reference (SR-42)",
+            "no": f"false, or one of {words(portfolio.NO_WORDS)}",
+            "unknown": "missing, null or empty: treated as not attested",
+            "ingest_decision": f"{receipts} is stricter: `tokenized` takes true or false; `encryption` true/false, a yes/no word or a protocol "
+                               f"or cipher, optionally versioned ({', '.join(portfolio._CONTROL_PROTOCOL_WORDS)}); `security_reviewed` "
+                               "true/false, a yes/no word or a review reference with a number (SR-42). Anything else is refused."},
+        "severity_levels": [
+            {"severity": "error", "when": "no qualifying mitigation: some relationship on a crossed step is neither encrypted nor tokenized (or none is found)"},
+            {"severity": "warning", "when": "every relationship on every crossed step is encrypted or tokenized, but the security review is not yet yes"},
+            {"severity": "info", "when": "every relationship on every crossed step is encrypted or tokenized and security reviewed; the finding no longer fails `preflight`"}],
+        "remediation": [
+            f"Attest the flow's controls through a return receipt: {receipts} `{{source, target, type?, encryption?, tokenized?, security_reviewed?, note?}}`, "
+            "checked with `ingest-decision --dry-run`, then applied without it.",
+            "Or, for a relationship the proposal adds, set the controls under its `add_relationships` `attributes`.",
+            "Rerun `preflight`: PF-22 becomes a warning once encrypted or tokenized, and info once also security reviewed."],
+        "examples": {
+            "flow_controls": "flow_controls:\n  - {source: <source-id>, target: <target-id>, type: flow, encryption: TLS 1.3, security_reviewed: SR-42}",
+            "add_relationships": '{"add_relationships": [{"source": "<source-id>", "type": "flow", "target": "<target-id>", '
+                                 '"attributes": {"tokenized": true, "security_reviewed": true}}]}'},
+    }
+
+
+def explain_rule(rule_id) -> dict:
+    """What a PF rule checks, its default severity, section and decision pack signal, how to read its severities and how to
+    clear it; rich detail for PF-22. Case-insensitive; an unknown id is {ok: False, error, valid_rules}."""
+    rule = str(rule_id or "").strip().upper()
+    if rule not in RULE_SEVERITY:
+        return {"ok": False, "error": f"unknown rule id {str(rule_id)!r}; valid preflight rule ids: {', '.join(RULE_IDS)} "
+                                      "(run `rules` with no id to list the rule pack)", "valid_rules": list(RULE_IDS)}
+    result = {"ok": True, "rule": rule, "command": "preflight", "default_severity": RULE_SEVERITY[rule], "section": RULE_SECTION[rule],
+              "signal": RULE_SIGNAL[rule], "checks": RULE_BASIS[rule],
+              "severity_levels": [{"severity": RULE_SEVERITY[rule], "when": RULE_BASIS[rule]}], "remediation": [RULE_REMEDIATION[rule]] if rule in RULE_REMEDIATION else []}
+    if rule == "PF-22":
+        result.update(_pf22_details())
+    return result
+
+
+def format_rule_explanation_markdown(result: dict) -> str:
+    """An explain_rule result as Markdown."""
+    lines = [f"# {result['rule']} ({result['command']})", "", f"**Checks:** {result['checks']}", "",
+             f"- Default severity: {result['default_severity']}", f"- Section: {result['section'] or 'cross-cutting'}"]
+    if result["signal"]:
+        lines.append(f"- Decision pack signal: {result['signal']}")
+    if result.get("evaluated_attributes"):
+        lines += ["", "## Evaluated relationship attributes", "", "| Attribute | Also read as | Meaning |", "|---|---|---|"]
+        lines += [f"| `{a['attribute']}` | {', '.join(f'`{k}`' for k in a['aliases'] if k != a['attribute'])} | {a['meaning']} |"
+                  for a in result["evaluated_attributes"]]
+        lines += ["", f"Read from {result['where_read']}.", "", "## Accepted values", ""]
+        lines += [f"- **{k.replace('_', '-')}**: {v}" for k, v in result["accepted_values"].items()]
+    lines += ["", "## Severity", "", "| Severity | When |", "|---|---|"] + [f"| {s['severity']} | {s['when']} |" for s in result["severity_levels"]]
+    lines += ["", "## Remediation", ""] + [f"{i}. {step}" for i, step in enumerate(result["remediation"], 1)]
+    for name, example in (result.get("examples") or {}).items():
+        lines += ["", f"Example (`{name}`):", "", "```" + ("yaml" if name == "flow_controls" else "json"), example, "```"]
+    return "\n".join(lines) + "\n"

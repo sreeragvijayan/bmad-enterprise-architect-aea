@@ -576,7 +576,7 @@ _REVIEW_REFERENCE = re.compile(r"(?=.*\d)[a-z0-9][a-z0-9 #/._:-]{0,63}")  # SR-4
 def _control_value_problem(key: str, value) -> str | None:
     """v3.1.5 strict `flow_controls` values: None when ingest-decision accepts `value` for `key`, else the reason naming what
     it accepts. `tokenized` takes true or false; `encryption` also an aea_portfolio yes/no word or a protocol or cipher from
-    CONTROL_PROTOCOL_WORDS (optionally versioned); `security_reviewed` also a yes/no word or a review reference with a number."""
+    _CONTROL_PROTOCOL_WORDS (optionally versioned); `security_reviewed` also a yes/no word or a review reference with a number."""
     portfolio = core.aea_portfolio
     if isinstance(value, bool):
         return None
@@ -584,8 +584,8 @@ def _control_value_problem(key: str, value) -> str | None:
     listed = f"a yes/no word ({', '.join(sorted(words))})"
     if key == "encryption":
         match = _PROTOCOL_VALUE.fullmatch(text)
-        ok = text in words or bool(match and match.group(1) in portfolio.CONTROL_PROTOCOL_WORDS)
-        accepted = f"true or false, {listed} or a protocol or cipher, optionally versioned ({', '.join(portfolio.CONTROL_PROTOCOL_WORDS)}; e.g. TLS 1.3, AES-256)"
+        ok = text in words or bool(match and match.group(1) in portfolio._CONTROL_PROTOCOL_WORDS)
+        accepted = f"true or false, {listed} or a protocol or cipher, optionally versioned ({', '.join(portfolio._CONTROL_PROTOCOL_WORDS)}; e.g. TLS 1.3, AES-256)"
     elif key == "security_reviewed":
         ok, accepted = text in words or bool(_REVIEW_REFERENCE.fullmatch(text)), f"true or false, {listed} or a review reference with a number (e.g. SR-42)"
     else:

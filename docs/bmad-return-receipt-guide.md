@@ -52,6 +52,51 @@ uv run _bmad/aea/scripts/aea_model.py ingest-decision --repository architecture 
 
 ADRs become `adrs:` records, requested dispensations become Phase G governance Constraints, and work package status moves forward (`planned` → `in_progress` → `completed`, never back). Pass `--allow-stale` only after checking that the decisions still hold against the current model.
 
+## Worked example: clearing a `PF-22` finding (v3.1.5)
+
+A change to `app-kyc` reaches a personal-data record over the `app-kyc -> app-portal` flow, which crosses a trust zone boundary. `preflight` fails:
+
+```bash
+uv run _bmad/aea/scripts/aea_model.py preflight --repository architecture --target app-kyc --format md
+```
+
+```text
+**Verdict: FAIL**: 1 error(s), ...
+| error | PF-22 | boundaries | `data-session` | `data-session`, personal data, is reached across a trust zone boundary (app-kyc -> app-portal) (attest `encryption`/`tokenized` and `security_reviewed` via `ingest-decision` `flow_controls` or relationship `attributes`) |
+```
+
+Ask the CLI what clears it, rather than reading the source:
+
+```bash
+uv run _bmad/aea/scripts/aea_model.py rules PF-22 --explain            # Markdown; add --format json for agents
+```
+
+It lists the attributes `PF-22` reads (`encryption`, `tokenized`, `security_reviewed` and their aliases), the values it accepts, the severity table (`error`: no encryption or tokenization; `warning`: encrypted or tokenized, review pending; `info`: encrypted or tokenized and security reviewed) and the remediation. Write the attestation as a return receipt:
+
+```yaml
+from: sa
+by: Winston
+date: 2026-12-18
+flow_controls:
+  - {source: app-kyc, target: app-portal, type: flow, encryption: TLS 1.3, security_reviewed: SR-42, note: mTLS via the service mesh}
+```
+
+Validate it, then apply it:
+
+```bash
+uv run _bmad/aea/scripts/aea_model.py ingest-decision --repository architecture --source receipt.yaml --dry-run
+uv run _bmad/aea/scripts/aea_model.py ingest-decision --repository architecture --source receipt.yaml
+```
+
+The dry run reports `"flow_controls": 1` and the change to `app-kyc -[flow:verdict]-> app-portal` (`encryption` unset -> TLS 1.3, `security_reviewed` unset -> SR-42; attested: encrypted, security reviewed). Validation is strict: an unknown key (`cipher: AES`) or an unrecognized value (`encryption: maybe`, `tokenized: "yes"`, an empty string or a list) is refused with the allowed keys or accepted values, and nothing is written. Rerun `preflight`:
+
+```text
+**Verdict: PASS (review required: full-board)**: 0 error(s), ..., 1 info. ...
+| info | PF-22 | boundaries | `data-session` | `data-session`, personal data, is reached across a trust zone boundary (app-kyc -> app-portal); every crossing attests encrypted, security reviewed |
+```
+
+With `encryption` alone (no `security_reviewed`), `PF-22` would be a `warning` until the review is attested.
+
 ## Notes
 
 - Sofia (product owner) and the architecture review board use the same receipt with `from: po` and `from: arb`; the block above works for them unchanged.

@@ -13,8 +13,13 @@
    and reviewed is info, so the verdict passes.
 3. `aea_portfolio.trust_zone_crossings` counts `tokenized: true` as a data-protection control, and the `handoff --target sa`
    Phase G checklist's trust-zone `PG-` row shows the controls attested after `ingest-decision`.
+4. (v3.1.5) `rules <RULE_ID> --explain` documents every PF rule (PF-22 in depth) from the code, and `flow_controls` values
+   are strict: unknown keys and unreadable values are refused naming the allowed keys or accepted values.
 Run: .venv/Scripts/python.exe -m unittest tests/aea/bmod-aea/test_aea_flow_controls_v314.py"""
 
+import contextlib
+import io
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -132,6 +137,106 @@ class FlowControlsReceiptTest(IntakeMixin, PublishTestCase):
                                 ({"target": "app-portal", "encryption": True}, "`source` is required")):
             problems = self.refused(receipt(entry), name="r.yaml", command="ingest-decision")
             self.assertTrue(any(expected in p for p in problems), (entry, problems))
+
+
+    def test_unreadable_control_values_are_refused_naming_the_accepted_values(self):  # v3.1.5 strict flow_controls
+        before = model_bytes(self.repo)
+        for key, value in (("encryption", "maybe"), ("encryption", ""), ("encryption", "   "), ("encryption", ["TLS"]), ("encryption", 1),
+                           ("encryption", "SR-42"), ("tokenized", "yes"), ("tokenized", {"on": True}), ("tokenized", 0),
+                           ("security_reviewed", "looks fine"), ("security_reviewed", ""), ("security_reviewed", {"ref": "SR-42"})):
+            problems = self.refused(receipt({**FLOW, key: value}), name="r.yaml", command="ingest-decision")
+            [problem] = [p for p in problems if f"`{key}` must be" in p]
+            self.assertTrue(problem.startswith("flow_controls[0]: "), problem)
+            self.assertIn(f"; got {value!r}", problem)
+            self.assertIn("true or false", problem)
+            if key == "encryption":
+                self.assertIn("a protocol or cipher, optionally versioned (tls, mtls", problem)
+                self.assertIn("signed off", problem)  # the yes/no words are named
+            elif key == "security_reviewed":
+                self.assertIn("a review reference with a number (e.g. SR-42)", problem)
+        self.assertEqual(model_bytes(self.repo), before)
+
+    def test_unknown_keys_name_every_allowed_key(self):
+        problems = self.refused(receipt({**FLOW, "encryption": True, "cipher": "AES", "owner": "sec"}), name="r.yaml", command="ingest-decision")
+        allowed = "use encryption, note, security_reviewed, source, target, tokenized, type"
+        for key in ("cipher", "owner"):
+            self.assertIn(f"flow_controls[0]: key {key!r} is not allowed here; {allowed}", problems)
+
+    def test_readable_control_values_are_accepted(self):
+        for entry in ({"encryption": "TLS 1.3"}, {"encryption": "mTLS"}, {"encryption": "AES-256-GCM"}, {"encryption": "enforced"},
+                      {"encryption": "Unencrypted"}, {"encryption": False}, {"tokenized": True}, {"security_reviewed": "SR-42"},
+                      {"security_reviewed": "approved"}, {"security_reviewed": "pending"}, {"security_reviewed": "SEC 2026/17"}):
+            result = self.decide(receipt({**FLOW, **entry}), "--dry-run")
+            self.assertEqual(result["summary"]["flow_controls"], 1, entry)
+
+
+# ---------------------------------------------------------------- rules <RULE_ID> --explain (v3.1.5)
+
+
+def explain_cli(*argv) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = aea_model.main(["rules", *argv])
+    return code, out.getvalue(), err.getvalue()
+
+
+class RuleExplainTest(unittest.TestCase):
+    def test_pf22_json_is_verified_against_the_implementation(self):
+        code, out, err = explain_cli("pf-22", "--explain", "--format", "json")
+        self.assertEqual((code, err), (0, ""))
+        result = json.loads(out)
+        self.assertEqual((result["ok"], result["rule"], result["default_severity"], result["section"]), (True, "PF-22", "error", "boundaries"))
+        attrs = {a["attribute"]: a["aliases"] for a in result["evaluated_attributes"]}
+        self.assertEqual(attrs, {"encryption": list(aea_portfolio.ENCRYPTION_KEYS), "tokenized": list(aea_portfolio._TOKENIZATION_KEYS),
+                                 "security_reviewed": list(aea_portfolio.REVIEW_KEYS)})
+        self.assertEqual([s["severity"] for s in result["severity_levels"]], ["error", "warning", "info"])
+        for word in sorted(aea_portfolio.NO_WORDS):
+            self.assertIn(word, result["accepted_values"]["no"])
+        self.assertIn("approved", result["accepted_values"]["yes"])
+        self.assertIn("`tokenized` takes true or false", result["accepted_values"]["ingest_decision"])
+        self.assertTrue(any("flow_controls" in step and "--dry-run" in step for step in result["remediation"]))
+        self.assertTrue(any("add_relationships" in step and "attributes" in step for step in result["remediation"]))
+        self.assertIn("flow_controls:", result["examples"]["flow_controls"])
+        self.assertEqual(json.loads(result["examples"]["add_relationships"])["add_relationships"][0]["attributes"], {"tokenized": True, "security_reviewed": True})
+
+    def test_pf22_example_receipt_values_pass_strict_validation(self):
+        import yaml
+        [entry] = yaml.safe_load(aea_preflight.explain_rule("PF-22")["examples"]["flow_controls"])["flow_controls"]
+        for key in ("encryption", "security_reviewed"):
+            self.assertIsNone(aea_model.aea_receipts._control_value_problem(key, entry[key]), key)
+
+    def test_pf22_markdown(self):
+        code, out, _ = explain_cli("PF-22", "--explain")
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("# PF-22 (preflight)"), out[:80])
+        for heading in ("## Evaluated relationship attributes", "## Accepted values", "## Severity", "## Remediation"):
+            self.assertIn(heading, out)
+        self.assertIn("| `encryption` | `encrypted`, `tls`, `mtls`", out)
+        self.assertIn("| warning | every relationship on every crossed step is encrypted or tokenized, but the security review is not yet yes |", out)
+        self.assertIn("```yaml\nflow_controls:", out)
+        self.assertEqual(explain_cli("pf-22", "--explain", "--format", "md")[1], out)
+
+    def test_every_pf_rule_is_explained(self):
+        for rule in aea_preflight.RULE_IDS:
+            result = aea_preflight.explain_rule(rule.lower())
+            self.assertTrue(result["ok"], rule)
+            self.assertEqual((result["rule"], result["default_severity"]), (rule, aea_preflight.RULE_SEVERITY[rule]))
+            self.assertTrue(result["remediation"] and all(result["remediation"]), rule)
+            self.assertIn(f"# {rule} (preflight)", aea_preflight.format_rule_explanation_markdown(result))
+
+    def test_unknown_rule_id_is_a_clean_error(self):
+        for argv in (("PF-99", "--explain"), ("E-1", "--explain", "--format", "json"), ("--explain",)):
+            code, out, err = explain_cli(*argv)
+            self.assertEqual((code, out), (2, ""), argv)
+            result = json.loads(err)
+            self.assertIs(result["ok"], False)
+            self.assertEqual(result["valid_rules"], list(aea_preflight.RULE_IDS))
+            self.assertIn("PF-22", result["error"] if argv != ("--explain",) else result["valid_rules"])
+
+    def test_rules_without_an_id_still_lists_the_pack(self):
+        code, out, _ = explain_cli()
+        self.assertEqual(code, 0)
+        self.assertIn("entries", json.loads(out))
 
 
 # ---------------------------------------------------------------- preflight PF-22
