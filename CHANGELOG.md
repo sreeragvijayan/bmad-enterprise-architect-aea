@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.1.4 - 2026-12-21
+
+Preflight schema validation, clearer preflight signals and verdicts, trust-zone inheritance parity and flow-level security control attestation.
+
+- **Preflight schema validation.** `preflight --proposal` now rejects a non-empty proposal file with zero recognized keys (for example an intake-shaped file with `elements:` / `relationships:`) instead of silently passing with `PF-0`.
+- **Preflight signal and verdict clarity.** Repetitive `PF-40` / `PF-41` Markdown rows are grouped by `(rule, reason)`, and `PASS` is qualified on the `design-authority` and `full-board` review routes. JSON output is unchanged.
+- **Trust-zone inheritance parity.** `aea_impact.py` and `aea_decision.py` inherit an unambiguous `trust_zone` from the hosting technology nodes, matching `handoff`.
+- **Flow-level security control attestation.** `ingest-decision` return receipts accept an optional `flow_controls:` section (`source`, `target`, `type?`, `encryption`, `tokenized`, `security_reviewed`, `note?`) that records attested controls on the one matching relationship; `--changeset-out` lists them under `### Flow controls updated`. `handoff` reflects attested controls in its `PG-` boundary rows, and `PF-22` is control-aware: `error`, then `warning` when the flow is encrypted or tokenized without a security review, then `info` when it is encrypted or tokenized and security-reviewed.
+- **Packaging:** module version 3.1.4 in `bmod.toml` (also the SARIF tool version for `pr-check` and `preflight`; the SARIF format itself stays 2.1.0).
+
 ## 3.1.3 - 2026-12-20
 
 Markdown change-sets for receipts and ArchiMate® XML imports, and a runnable BMad loop example: `ingest-decision` and `import-archimate` can now write the same reviewable Markdown change-set `ingest` writes, and `examples/bmad-loop/` walks a fresh model through intake, handoff, return receipt and diff in five minutes, with the test suite running every step so the example cannot drift. Without `--changeset-out`, both commands print, report and exit exactly as in 3.1.2.

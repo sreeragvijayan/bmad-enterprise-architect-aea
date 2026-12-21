@@ -106,7 +106,7 @@ class LifecycleFacadeTest(unittest.TestCase):
         bmod = tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]
         self.assertIn("scripts/aea_lifecycle.py", bmod["scripts"])
         self.assertEqual(bmod["scripts"].index("scripts/aea_lifecycle.py"), bmod["scripts"].index("scripts/aea_receipts.py") + 1)
-        self.assertEqual(bmod["version"], "3.1.3")
+        self.assertEqual(bmod["version"], "3.1.4")
 
     def test_trademark_wording(self):
         text = LIFECYCLE_SCRIPT.read_text(encoding="utf-8")

@@ -55,5 +55,5 @@ ADRs become `adrs:` records, requested dispensations become Phase G governance C
 ## Notes
 
 - Sofia (product owner) and the architecture review board use the same receipt with `from: po` and `from: arb`; the block above works for them unchanged.
-- A receipt may also carry `change_requests:` and `questions_closed:`; see `ingest-decision` in the [CLI & module reference](cli-reference.md).
+- A receipt may also carry `change_requests:`, `questions_closed:` and (v3.1.4) `flow_controls:`, which attests `encryption`, `tokenized` or `security_reviewed` on the one relationship from `source` to `target`; see `ingest-decision` in the [CLI & module reference](cli-reference.md).
 - The instruction block is original guidance for this project. It contains no Open Group specification text; TOGAF® and ArchiMate® are registered trademarks of The Open Group, used here only as adjectives.

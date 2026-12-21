@@ -86,7 +86,7 @@ class FacadeAndPackagingTest(unittest.TestCase):
             self.assertNotIn(b"\r", path.read_bytes(), path)
         bmod = tomllib.loads(BMOD_TOML.read_text(encoding="utf-8"))["bmod"]
         self.assertIn("scripts/aea_contradictions.py", bmod["scripts"])
-        self.assertEqual(bmod["version"], "3.1.3")
+        self.assertEqual(bmod["version"], "3.1.4")
 
 
 class ElementContradictionTest(unittest.TestCase):
